@@ -4,9 +4,7 @@ Mailboxes on your own domains, running entirely in your own Cloudflare account.
 
 flaremail is open-source email you deploy once and own. Mail for any number of domains arrives through Cloudflare Email Routing, is stored in your account's Durable Objects and R2, and goes out through Cloudflare Email Sending. You read it in a web inbox, in any mail app over IMAP, POP3 and SMTP, or through an HTTP API. Nothing passes through a third-party service, and the project stores no mail or user data of its own.
 
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/YOUR-ACCOUNT/flaremail)
-
-> Replace `YOUR-ACCOUNT` with the account that hosts your public copy of this repository. The button needs a public GitHub or GitLab repository.
+[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/sakibhasandev/flaremail)
 
 - **Web inbox**: three-pane mail with threads, search, drafts, attachments, sender lists and live updates, behind Cloudflare Access.
 - **Mail apps**: an IMAP, POP3 and SMTP proxy you run as a container on any small server (`apps/proxy`).
