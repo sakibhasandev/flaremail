@@ -5,7 +5,18 @@ import type { ReactNode } from "react";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import { Radio } from "@base-ui/react/radio";
 import { Check, FileText, Mail, Star } from "./icons";
-import { BACKDROPS, chooseLook, density, inboxType, useLook, type Backdrop, type Density, type InboxType } from "../lib/display";
+import {
+  BACKDROPS,
+  chooseLook,
+  chooseTextBackground,
+  density,
+  inboxType,
+  textBackground,
+  useLook,
+  type Backdrop,
+  type Density,
+  type InboxType,
+} from "../lib/display";
 import { useTheme, type Theme } from "../lib/theme";
 import { cx, Tip } from "./ui";
 
@@ -149,14 +160,15 @@ interface LookOption {
   id: string;
   name: string;
   kind: "basic" | Backdrop["kind"];
-  theme: Theme;
+  /** For Light and Dark, the theme. */
+  theme?: Theme;
   backdrop?: Backdrop;
 }
 
 const LOOKS: LookOption[] = [
   { id: "light", name: "Light", kind: "basic", theme: "light" },
   { id: "dark", name: "Dark", kind: "basic", theme: "dark" },
-  ...BACKDROPS.map((b) => ({ id: b.id, name: b.name, kind: b.kind, theme: b.theme, backdrop: b })),
+  ...BACKDROPS.map((b) => ({ id: b.id, name: b.name, kind: b.kind, backdrop: b })),
 ];
 
 const GROUPS: { kind: LookOption["kind"]; title: string }[] = [
@@ -166,31 +178,71 @@ const GROUPS: { kind: LookOption["kind"]; title: string }[] = [
   { kind: "color", title: "Solid colors" },
 ];
 
-/** Themes as a grid of pictures: the first `limit`, or all of them under headings with `grouped`. */
+/**
+ * Themes as a grid of pictures: the first `limit`, or all of them under headings
+ * with `grouped`. With a background chosen, Gmail's text background follows.
+ */
 export function ThemeOptions({ limit, grouped, className }: { limit?: number; grouped?: boolean; className?: string }) {
   const look = useLook(useTheme());
+  const pane = textBackground.use();
   const grid = cx("grid gap-2.5", className);
   return (
-    <RadioGroup aria-label="Theme" value={look} onValueChange={(v) => chooseLook(v as string)} className={grouped ? "flex flex-col gap-5" : grid}>
-      {grouped
-        ? GROUPS.map((g) => (
-            <div key={g.kind} role="group" aria-labelledby={`theme-group-${g.kind}`}>
-              <h3 id={`theme-group-${g.kind}`} className="mb-2 text-[13px] font-medium text-muted">
-                {g.title}
-              </h3>
-              <div className={grid}>
-                {LOOKS.filter((l) => l.kind === g.kind).map((l) => (
-                  <LookTile key={l.id} look={l} />
-                ))}
+    <div className="flex flex-col gap-4">
+      <RadioGroup aria-label="Theme" value={look} onValueChange={(v) => chooseLook(v as string)} className={grouped ? "flex flex-col gap-5" : grid}>
+        {grouped
+          ? GROUPS.map((g) => (
+              <div key={g.kind} role="group" aria-labelledby={`theme-group-${g.kind}`}>
+                <h3 id={`theme-group-${g.kind}`} className="mb-2 text-[13px] font-medium text-muted">
+                  {g.title}
+                </h3>
+                <div className={grid}>
+                  {LOOKS.filter((l) => l.kind === g.kind).map((l) => (
+                    <LookTile key={l.id} look={l} pane={pane} />
+                  ))}
+                </div>
               </div>
-            </div>
-          ))
-        : LOOKS.slice(0, limit).map((l) => <LookTile key={l.id} look={l} />)}
-    </RadioGroup>
+            ))
+          : LOOKS.slice(0, limit).map((l) => <LookTile key={l.id} look={l} pane={pane} />)}
+      </RadioGroup>
+      {look !== "light" && look !== "dark" && <TextBackgroundOptions value={pane} className={grouped ? undefined : "px-2"} />}
+    </div>
   );
 }
 
-function LookTile({ look }: { look: LookOption }) {
+/** Gmail's "Text background": a light or a dark panel over the background. */
+function TextBackgroundOptions({ value, className }: { value: Theme; className?: string }) {
+  return (
+    <div className={cx("flex items-center justify-between gap-4", className)}>
+      <span id="text-background-label" className="text-sm">
+        Text background
+      </span>
+      <RadioGroup
+        aria-labelledby="text-background-label"
+        value={value}
+        onValueChange={(v) => chooseTextBackground(v as Theme)}
+        className="flex gap-2"
+      >
+        {(["light", "dark"] as const).map((t) => (
+          <Tip key={t} label={t === "light" ? "Light" : "Dark"}>
+            <Radio.Root
+              value={t}
+              aria-label={t === "light" ? "Light" : "Dark"}
+              className={cx(
+                "grid size-9 cursor-pointer place-items-center rounded-lg border border-line-strong text-base font-medium outline-offset-2",
+                "data-checked:ring-2 data-checked:ring-accent data-checked:ring-offset-2 data-checked:ring-offset-surface",
+                t === "light" ? "bg-white text-[#202124]" : "bg-[#202124] text-white",
+              )}
+            >
+              A
+            </Radio.Root>
+          </Tip>
+        ))}
+      </RadioGroup>
+    </div>
+  );
+}
+
+function LookTile({ look, pane }: { look: LookOption; pane: Theme }) {
   const b = look.backdrop;
   return (
     <Tip label={b?.credit ? `${look.name} · Photo by ${b.credit}` : look.name}>
@@ -200,16 +252,16 @@ function LookTile({ look }: { look: LookOption }) {
         className="relative aspect-[4/3] cursor-pointer overflow-hidden rounded-lg border border-line outline-offset-2 transition-shadow hover:shadow-md data-checked:ring-2 data-checked:ring-accent data-checked:ring-offset-2 data-checked:ring-offset-surface"
       >
         {!b ? (
-          <ThemePreview theme={look.theme} />
+          <ThemePreview theme={look.theme ?? "light"} />
         ) : b.thumb ? (
           <img src={b.thumb} alt="" loading="lazy" className="absolute inset-0 size-full object-cover" />
         ) : (
           <span className="absolute inset-0" style={{ backgroundColor: b.color, backgroundImage: b.image }}>
-            {/* The message list over it, in the theme it uses. */}
+            {/* The mail panel over it, in the text background chosen. */}
             <span
               className={cx(
                 "absolute top-[22%] right-[8%] bottom-[10%] left-[30%] rounded-sm",
-                b.theme === "dark" ? "bg-[#2b2b2b]/90" : "bg-white/90",
+                pane === "dark" ? "bg-[#1e1e1e]/80" : "bg-white/80",
               )}
             />
           </span>

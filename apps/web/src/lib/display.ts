@@ -6,6 +6,7 @@
 import { useSyncExternalStore } from "react";
 import { CATEGORIES, type Category } from "@flaremail/api";
 import { setTheme, type Theme } from "./theme";
+import { themePreference } from "./prefs";
 
 interface Pref<T> {
   get(): T;
@@ -103,8 +104,11 @@ export interface Backdrop {
   id: string;
   name: string;
   kind: "photo" | "gradient" | "color";
-  /** The theme the page uses over it, so text stays readable. */
-  theme: Theme;
+  /**
+   * How light the picture is. The sidebar and top bar over it take white text
+   * on a dark one and dark text on a light one, as in Gmail.
+   */
+  tone: Theme;
   /** Image layers: a photo under a shade, or gradients. None for a solid color. */
   image?: string;
   /** The color under the image, and all of a solid color. */
@@ -116,33 +120,34 @@ export interface Backdrop {
 }
 
 const base = import.meta.env.BASE_URL;
-// A shade over each photo, so the folder names and buttons on it stay readable.
+// A light shade over each photo, so the folder names over it stay readable
+// while the photo still shows through the mail panel.
 const SHADE: Record<Theme, string> = {
-  dark: "linear-gradient(rgb(0 0 0 / 0.38), rgb(0 0 0 / 0.38))",
-  light: "linear-gradient(rgb(255 255 255 / 0.45), rgb(255 255 255 / 0.45))",
+  dark: "linear-gradient(rgb(0 0 0 / 0.22), rgb(0 0 0 / 0.22))",
+  light: "linear-gradient(rgb(255 255 255 / 0.42), rgb(255 255 255 / 0.42))",
 };
 
-const photo = (id: string, name: string, theme: Theme, credit: string): Backdrop => ({
+const photo = (id: string, name: string, tone: Theme, credit: string): Backdrop => ({
   id,
   name,
   kind: "photo",
-  theme,
-  image: `${SHADE[theme]}, url(${base}backgrounds/${id}.jpg)`,
-  color: theme === "dark" ? "#121212" : "#f6f8fc",
+  tone,
+  image: `${SHADE[tone]}, url(${base}backgrounds/${id}.jpg)`,
+  color: tone === "dark" ? "#121212" : "#f6f8fc",
   thumb: `${base}backgrounds/${id}-thumb.jpg`,
   credit,
 });
 
-const gradient = (id: string, name: string, theme: Theme, image: string, color: string): Backdrop => ({
+const gradient = (id: string, name: string, tone: Theme, image: string, color: string): Backdrop => ({
   id,
   name,
   kind: "gradient",
-  theme,
+  tone,
   image,
   color,
 });
 
-const solid = (id: string, name: string, theme: Theme, color: string): Backdrop => ({ id, name, kind: "color", theme, color });
+const solid = (id: string, name: string, tone: Theme, color: string): Backdrop => ({ id, name, kind: "color", tone, color });
 
 export const BACKDROPS: Backdrop[] = [
   photo("aurora", "Aurora", "dark", "Vashishtha Jogi"),
@@ -189,18 +194,32 @@ export const BACKDROPS: Backdrop[] = [
 
 const backdrop = pref<string>("flaremail:backdrop", "none", oneOf(["none", ...BACKDROPS.map((b) => b.id)]));
 
-/** Puts the chosen background on the page. main.tsx calls it before the first render. */
-export function applyBackdrop() {
+/**
+ * Gmail's "text background": the color of the mail panel over a background,
+ * which the photo shows through. It is the page's theme while a background is
+ * chosen, and light unless changed, as in Gmail.
+ */
+export const textBackground = pref<Theme>("flaremail:text-background", "light", oneOf(["light", "dark"] as const));
+
+/**
+ * Puts the chosen theme and background on the page. main.tsx calls it before
+ * the first render.
+ */
+export function applyLook() {
   const root = document.documentElement;
   const chosen = BACKDROPS.find((b) => b.id === backdrop.get());
   if (chosen) {
+    root.dataset.theme = textBackground.get();
     root.dataset.backdrop = chosen.id;
     root.dataset.backdropKind = chosen.kind;
+    root.dataset.backdropTone = chosen.tone;
     root.style.setProperty("--app-backdrop-image", chosen.image ?? "none");
     root.style.setProperty("--app-backdrop-color", chosen.color);
   } else {
+    root.dataset.theme = themePreference.get() ?? "dark";
     delete root.dataset.backdrop;
     delete root.dataset.backdropKind;
+    delete root.dataset.backdropTone;
     root.style.removeProperty("--app-backdrop-image");
     root.style.removeProperty("--app-backdrop-color");
   }
@@ -217,8 +236,13 @@ export function useLook(theme: Theme): Look {
 export function chooseLook(look: Look) {
   const chosen = BACKDROPS.find((b) => b.id === look);
   backdrop.set(chosen ? chosen.id : "none");
-  setTheme(chosen ? chosen.theme : look === "light" ? "light" : "dark");
-  applyBackdrop();
+  setTheme(chosen ? textBackground.get() : look === "light" ? "light" : "dark");
+  applyLook();
+}
+
+export function chooseTextBackground(theme: Theme) {
+  textBackground.set(theme);
+  if (backdrop.get() !== "none") setTheme(theme);
 }
 
 // ---------------------------------------------------------------- categories

@@ -112,8 +112,41 @@ body {
 }
 
 /*
- * The background behind the sidebar and top bar. A chosen background image
- * shows on wide screens, and the sidebar's highlights turn translucent over it.
+ * The page's own colors, kept for the parts of the sidebar and top bar that go
+ * back to them over a background, such as the search box while it is in use.
+ * A custom property's value is worked out where it is declared, so these hold
+ * the theme's colors wherever --color-* is changed further down.
+ */
+:root {
+  --page-fg: var(--color-fg);
+  --page-muted: var(--color-muted);
+  --page-faint: var(--color-faint);
+  --page-hover: var(--color-hover);
+  --page-line: var(--color-line);
+  --page-line-strong: var(--color-line-strong);
+  --page-accent: var(--color-accent);
+  --page-accent-soft: var(--color-accent-soft);
+  --page-selected: var(--color-selected);
+  --page-surface: var(--color-surface);
+  --page-subtle: var(--color-subtle);
+  --page-read-row: var(--color-read-row);
+  --page-row-hover: var(--color-row-hover);
+  /* The mail panel over a background, which the photo shows through, as in Gmail. */
+  --pane-glass: rgb(255 255 255 / 0.8);
+  --pane-read-row: rgb(0 0 0 / 0.07);
+  --pane-row-hover: rgb(255 255 255 / 0.96);
+}
+:root[data-theme="dark"] {
+  --pane-glass: rgb(28 28 28 / 0.78);
+  --pane-read-row: rgb(0 0 0 / 0.22);
+  --pane-row-hover: rgb(48 48 48 / 0.97);
+}
+
+/*
+ * A chosen background shows on wide screens: behind the sidebar and top bar,
+ * and through the mail panel. The sidebar and top bar take their text color
+ * from how light the background is, as Gmail does: white over a dark picture,
+ * dark over a light one. The mail panel keeps the theme's colors.
  */
 .app-backdrop {
   background: var(--color-bg);
@@ -126,23 +159,101 @@ body {
     background-size: cover;
     background-repeat: no-repeat;
   }
-  /* A photo is busy behind the folder names: a soft shadow keeps them readable. */
-  :root[data-backdrop-kind="photo"] .app-chrome nav {
-    text-shadow: 0 1px 2px rgb(0 0 0 / 0.6), 0 0 10px rgb(0 0 0 / 0.35);
+
+  :root[data-backdrop] .app-chrome {
+    color: var(--color-fg);
+    --color-compose: #ffffff;
+    --color-compose-ink: #202124;
   }
-  :root[data-backdrop-kind="photo"] .app-chrome nav svg {
+  :root[data-backdrop-tone="dark"] .app-chrome {
+    --color-fg: #ffffff;
+    --color-muted: rgb(255 255 255 / 0.82);
+    --color-faint: rgb(255 255 255 / 0.7);
+    --color-hover: rgb(255 255 255 / 0.14);
+    --color-selected: rgb(255 255 255 / 0.3);
+    --color-subtle: rgb(241 243 244 / 0.24);
+    --color-line: rgb(255 255 255 / 0.22);
+    --color-line-strong: rgb(255 255 255 / 0.5);
+    --color-accent: #c2dcff;
+    --color-accent-soft: rgb(154 198 255 / 0.38);
+    color-scheme: dark;
+  }
+  :root[data-backdrop-tone="light"] .app-chrome {
+    --color-fg: #1f1f1f;
+    --color-muted: rgb(31 31 31 / 0.86);
+    --color-faint: rgb(31 31 31 / 0.68);
+    --color-hover: rgb(31 31 31 / 0.08);
+    --color-selected: rgb(31 31 31 / 0.14);
+    --color-subtle: rgb(255 255 255 / 0.55);
+    --color-line: rgb(31 31 31 / 0.15);
+    --color-line-strong: rgb(31 31 31 / 0.4);
+    --color-accent: #0b57d0;
+    --color-accent-soft: rgb(11 87 208 / 0.18);
+    color-scheme: light;
+  }
+  /* The search box turns solid while in use, in the page's own colors. */
+  :root[data-backdrop] .app-chrome .search-box:is(:focus-within, :has([data-popup-open])) {
+    --color-fg: var(--page-fg);
+    --color-muted: var(--page-muted);
+    --color-faint: var(--page-faint);
+    --color-hover: var(--page-hover);
+    --color-line: var(--page-line);
+    --color-line-strong: var(--page-line-strong);
+    --color-accent: var(--page-accent);
+    color: var(--color-fg);
+  }
+
+  /* A photo is busy behind the folder names: a soft shadow keeps them readable, as in Gmail. */
+  :root[data-backdrop-kind="photo"][data-backdrop-tone="dark"] .app-chrome :is(nav, .chrome-title) {
+    text-shadow: 0 1px 2px rgb(0 0 0 / 0.65);
+  }
+  :root[data-backdrop-kind="photo"][data-backdrop-tone="dark"] .app-chrome :is(nav, .chrome-title, .chrome-actions) svg {
     filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.55));
   }
-  :root[data-backdrop-kind="photo"][data-theme="light"] .app-chrome nav {
-    text-shadow: 0 1px 2px rgb(255 255 255 / 0.8), 0 0 10px rgb(255 255 255 / 0.5);
+  :root[data-backdrop-kind="photo"][data-backdrop-tone="light"] .app-chrome :is(nav, .chrome-title) {
+    text-shadow: 0 0 2px rgb(255 255 255 / 0.9), 0 0 8px rgb(255 255 255 / 0.75);
   }
-  :root[data-backdrop-kind="photo"][data-theme="light"] .app-chrome nav svg {
-    filter: drop-shadow(0 1px 1.5px rgb(255 255 255 / 0.7));
+  :root[data-backdrop-kind="photo"][data-backdrop-tone="light"] .app-chrome :is(nav, .chrome-title, .chrome-actions) svg {
+    filter: drop-shadow(0 0 2px rgb(255 255 255 / 0.9));
   }
-  :root[data-backdrop] .app-chrome {
-    --color-hover: color-mix(in srgb, var(--color-fg) 10%, transparent);
-    --color-selected: color-mix(in srgb, var(--color-fg) 18%, transparent);
-    --color-subtle: color-mix(in srgb, var(--color-fg) 12%, transparent);
+
+  /*
+   * The mail panel: one see-through layer, with what is on it clear or tinted
+   * so the background shows evenly. A row under the pointer turns solid, so
+   * its buttons cover the text they sit over.
+   */
+  :root[data-backdrop] .app-pane {
+    background-color: var(--pane-glass);
+    --color-surface: transparent;
+    --color-read-row: var(--pane-read-row);
+    --color-row-hover: var(--pane-row-hover);
+    --color-hover: color-mix(in srgb, var(--page-fg) 9%, transparent);
+    --color-subtle: color-mix(in srgb, var(--page-fg) 7%, transparent);
+    --color-line: color-mix(in srgb, var(--page-fg) 13%, transparent);
+    --color-line-strong: color-mix(in srgb, var(--page-fg) 32%, transparent);
+    --color-selected: color-mix(in srgb, var(--page-selected) 72%, transparent);
+    --color-accent-soft: color-mix(in srgb, var(--page-accent-soft) 70%, transparent);
+  }
+  :root[data-backdrop] .app-pane .mail-row:has(:focus-visible) {
+    background-color: var(--pane-row-hover);
+  }
+  /* A header that stays put as the list scrolls under it. */
+  :root[data-backdrop] .app-pane .pane-sticky {
+    background-color: var(--pane-glass);
+    backdrop-filter: blur(16px);
+  }
+  /* An open message and the settings pages stay solid, as in Gmail: only the list shows the background. */
+  :root[data-backdrop] .app-pane .pane-solid {
+    background-color: var(--page-surface);
+    --color-surface: var(--page-surface);
+    --color-subtle: var(--page-subtle);
+    --color-hover: var(--page-hover);
+    --color-line: var(--page-line);
+    --color-line-strong: var(--page-line-strong);
+    --color-selected: var(--page-selected);
+    --color-accent-soft: var(--page-accent-soft);
+    --color-read-row: var(--page-read-row);
+    --color-row-hover: var(--page-row-hover);
   }
 }
 

@@ -38,7 +38,7 @@ function AdminLayout() {
         </SectionNav>
       }
     >
-      <div className="scroll-pane flex-1 bg-surface">
+      <div className="pane-solid scroll-pane flex-1 bg-surface">
         <div className="mx-auto max-w-5xl px-4 py-6 sm:px-8 sm:py-8">
           <Outlet />
         </div>

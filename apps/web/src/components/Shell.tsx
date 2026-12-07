@@ -18,7 +18,7 @@ import { Drawer } from "@base-ui/react/drawer";
 import { ArrowLeft, Check, LogOut, Menu as MenuIcon, Moon, Shield, Sun, X, type IconComponent } from "./icons";
 import { sidebarPreference } from "../lib/prefs";
 import { useTheme } from "../lib/theme";
-import { chooseLook } from "../lib/display";
+import { chooseLook, chooseTextBackground, useLook } from "../lib/display";
 import { QuickSettingsButton, QuickSettingsContext, QuickSettingsPanel } from "./QuickSettings";
 import { meQuery } from "../lib/queries";
 import { Avatar, cx, IconButton, Menu, MenuItem, MenuLinkItem, MenuTrigger, Tip } from "./ui";
@@ -117,7 +117,7 @@ export function Shell({
             data-collapsed={collapsed}
             className="app-chrome flex w-64 shrink-0 flex-col"
           >
-            <div className="sidebar-header flex h-16 shrink-0 items-center gap-1 px-3">
+            <div className="sidebar-header chrome-title flex h-16 shrink-0 items-center gap-1 px-3">
               <IconButton
                 label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
                 aria-expanded={!collapsed}
@@ -159,7 +159,7 @@ export function Shell({
         {wide ? (
           <div className="app-chrome flex h-16 shrink-0 items-center gap-3 pr-3">
             <div className="flex min-w-0 max-w-[720px] flex-1">
-              {header ?? (title && <p className="px-2 text-[22px] leading-8 text-fg">{title}</p>)}
+              {header ?? (title && <p className="chrome-title px-2 text-[22px] leading-8 text-fg">{title}</p>)}
             </div>
             <AccountBar />
           </div>
@@ -182,7 +182,7 @@ export function Shell({
           </>
         )}
         <div className="flex min-h-0 flex-1 md:mr-3 md:mb-3 md:gap-3">
-          <div className="flex min-h-0 min-w-0 flex-1 md:overflow-hidden md:rounded-2xl md:bg-surface">{children}</div>
+          <div className="app-pane flex min-h-0 min-w-0 flex-1 md:overflow-hidden md:rounded-2xl md:bg-surface">{children}</div>
           <QuickSettingsPanel wide={wide} />
         </div>
       </main>
@@ -198,7 +198,7 @@ const barButton =
 function AccountBar() {
   const { data: me } = useSuspenseQuery(meQuery);
   return (
-    <div className="ml-auto flex shrink-0 items-center gap-0.5">
+    <div className="chrome-actions ml-auto flex shrink-0 items-center gap-0.5">
       <QuickSettingsButton className={barButton} />
       {me.can_admin && (
         <Tip label="Admin">
@@ -215,8 +215,11 @@ function AccountBar() {
 function AccountMenu() {
   const { data: me } = useSuspenseQuery(meQuery);
   const current = useParams({ strict: false }).mailboxId;
-  const dark = useTheme() === "dark";
-  const toggleTheme = () => chooseLook(dark ? "light" : "dark");
+  const theme = useTheme();
+  const look = useLook(theme);
+  const dark = theme === "dark";
+  // Over a background, the theme is the mail panel's color: switching it keeps the background.
+  const toggleTheme = () => (look === theme ? chooseLook : chooseTextBackground)(dark ? "light" : "dark");
   const email = me.user?.email ?? "Signed in";
   const mailbox = me.mailboxes.find((m) => m.id === current);
   return (

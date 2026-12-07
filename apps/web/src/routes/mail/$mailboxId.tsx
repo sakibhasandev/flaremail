@@ -106,7 +106,7 @@ function MailSearch({ mailboxId, slug, q, shown }: { mailboxId: string; slug: st
   });
   // The options panel is outside the form: its own form would otherwise submit this one too.
   return (
-    <div className="flex h-12 min-w-0 flex-1 items-center rounded-full bg-subtle pr-1 transition-shadow focus-within:bg-surface focus-within:shadow-md has-data-popup-open:bg-surface has-data-popup-open:shadow-md">
+    <div className="search-box flex h-12 min-w-0 flex-1 items-center rounded-full bg-subtle pr-1 transition-shadow focus-within:bg-surface focus-within:shadow-md has-data-popup-open:bg-surface has-data-popup-open:shadow-md">
       <Form role="search" onSubmit={() => search(value)} className="flex h-full min-w-0 flex-1 items-center gap-3 pl-4">
         <Search className="size-5 shrink-0 text-muted" />
         <PlainInput ref={searchRef} type="text" aria-label="Search mail" placeholder="Search mail"

@@ -128,7 +128,7 @@ function FolderView() {
       <section className={cx("@container min-h-0 flex-1 flex-col bg-surface md:rounded-2xl md:overflow-hidden", messageId === undefined ? "flex" : "hidden")}>
         {list}
       </section>
-      {messageId !== undefined && <section className="min-h-0 flex-1 bg-surface md:overflow-hidden md:rounded-2xl"><Outlet /></section>}
+      {messageId !== undefined && <section className="pane-solid min-h-0 flex-1 bg-surface md:overflow-hidden md:rounded-2xl"><Outlet /></section>}
     </div>
   );
 }
@@ -192,7 +192,7 @@ function SplitView({ direction, list, reader }: { direction: Exclude<ReadingPane
           {/* A wider grip than the line itself. */}
           <span aria-hidden className={cx("absolute", vertical ? "inset-y-0 -right-1.5 -left-1.5" : "inset-x-0 -top-1.5 -bottom-1.5")} />
         </div>
-        <section className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{reader}</section>
+        <section className="pane-solid flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">{reader}</section>
       </div>
     </div>
   );
@@ -505,11 +505,10 @@ function MessageList({
               setSelected((s) => new Set([...s].filter((id) => !ids.includes(id))));
             }}
           />
-        ) : category ? (
-          <h1 className="flex items-center gap-3 truncate px-2 pb-3 text-lg font-medium">
-            {CATEGORY_META[category].label}
-          </h1>
-        ) : <h1 className="truncate px-2 pb-3 text-lg font-medium">{title}</h1>}
+        ) : (
+          // Gmail shows no title over the list: the sidebar and the search box name the view.
+          <h1 className="sr-only">{category ? CATEGORY_META[category].label : title}</h1>
+        )}
       </header>
 
       <div className="scroll-pane flex min-h-0 flex-1 flex-col">
@@ -819,7 +818,7 @@ function ListSection({
   const [open, setOpen] = useState(true);
   return (
     <section aria-label={title}>
-      <div className="sticky top-0 z-20 flex h-11 items-center border-b border-line/70 bg-surface px-2">
+      <div className="pane-sticky sticky top-0 z-20 flex h-11 items-center border-b border-line/70 bg-surface px-2">
         <PlainButton
           aria-expanded={open}
           onClick={() => setOpen(!open)}

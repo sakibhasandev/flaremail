@@ -5,12 +5,10 @@ import { RouterProvider } from "@tanstack/react-router";
 import { queryClient, router } from "./router";
 import { Tooltip } from "@base-ui/react/tooltip";
 import { ConfirmProvider, ToastProvider } from "./components/ui";
-import { themePreference } from "./lib/prefs";
-import { applyBackdrop } from "./lib/display";
+import { applyLook } from "./lib/display";
 import "./index.css";
 
-document.documentElement.dataset.theme = themePreference.get() ?? "dark";
-applyBackdrop();
+applyLook();
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>
