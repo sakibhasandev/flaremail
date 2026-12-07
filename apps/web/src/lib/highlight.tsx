@@ -1,0 +1,154 @@
+// Marks what a search found, in yellow as Gmail does: in the rows of the
+// results, and in a message opened from them.
+//
+// The words match as the server's search matches them (buildFtsQuery in
+// apps/worker/src/mailbox/mailbox.ts): each word matches the start of a word,
+// ignoring case and accents, and a quoted phrase matches its words in order.
+// `from:`, `to:`, `cc:`, `subject:` and `body:` mark only their part of a
+// message; `in:`, `label:`, `is:` and `category:` narrow a search and mark
+// nothing.
+
+import { createContext, useContext, useMemo, type ReactNode } from "react";
+
+/** The parts of a message a search looks in. */
+export type Part = "sender" | "recipients" | "subject" | "body";
+
+/** For each part, what to mark in it, if anything. */
+export type Highlighter = Partial<Record<Part, RegExp>>;
+
+const PARTS: Part[] = ["sender", "recipients", "subject", "body"];
+const FIELDS: Record<string, Part> = { from: "sender", to: "recipients", cc: "recipients", subject: "subject", body: "body" };
+const NARROWING = new Set(["in", "label", "is", "category"]);
+// What the server's search counts as part of a word; anything else separates words.
+const WORD = "[\\p{L}\\p{N}_]";
+const BETWEEN = "[^\\p{L}\\p{N}_]+";
+
+/** Lower case without accents, as the search index compares words. */
+const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+
+/** What a search query marks in each part of a message, or null when it marks nothing. */
+export function highlighter(q: string | undefined): Highlighter | null {
+  if (!q?.trim()) return null;
+  const byPart: Record<Part, string[]> = { sender: [], recipients: [], subject: [], body: [] };
+  for (const m of q.matchAll(/(?:(\w+):)?(?:"([^"]*)"|(\S+))/g)) {
+    const field = m[1]?.toLowerCase();
+    if (field && NARROWING.has(field)) continue;
+    const part = field ? FIELDS[field] : undefined;
+    const phrase = m[2];
+    let text = phrase ?? m[3] ?? "";
+    if (field && !part) text = `${field}:${text}`;
+    const words = fold(text)
+      .split(new RegExp(BETWEEN, "u"))
+      .filter(Boolean)
+      .map(escape);
+    if (words.length === 0) continue;
+    // A word marks the whole word it starts; a phrase marks its words in order.
+    const patterns =
+      phrase !== undefined
+        ? [`(?<!${WORD})${words.join(BETWEEN)}(?!${WORD})`]
+        : words.map((w) => `(?<!${WORD})${w}${WORD}*`);
+    for (const p of part ? [part] : PARTS) byPart[p].push(...patterns);
+  }
+  const out: Highlighter = {};
+  for (const p of PARTS) if (byPart[p].length) out[p] = new RegExp(byPart[p].join("|"), "gu");
+  return Object.keys(out).length ? out : null;
+}
+
+/** Where `re` matches in `text`, as [start, end) offsets in `text`, comparing as `fold` does. */
+export function findMatches(text: string, re: RegExp): [number, number][] {
+  // The folded text, with where each of its characters came from in `text`.
+  let folded = "";
+  const starts: number[] = [];
+  const ends: number[] = [];
+  let i = 0;
+  for (const ch of text) {
+    const f = fold(ch);
+    if (f) {
+      for (const c of f) {
+        folded += c;
+        starts.push(i);
+        ends.push(i + ch.length);
+      }
+    } else if (ends.length) {
+      // An accent on its own belongs to the letter before it.
+      ends[ends.length - 1] = i + ch.length;
+    }
+    i += ch.length;
+  }
+  const out: [number, number][] = [];
+  for (const m of folded.matchAll(re)) {
+    if (!m[0]) continue;
+    const start = starts[m.index]!;
+    const end = ends[m.index + m[0].length - 1]!;
+    const last = out.at(-1);
+    // Marks with only punctuation between them, as in an address, read as one.
+    if (last && /^[^\p{L}\p{N}_\s]{1,2}$/u.test(text.slice(last[1], start))) last[1] = end;
+    else out.push([start, end]);
+  }
+  return out;
+}
+
+const HighlightContext = createContext<Highlighter | null>(null);
+
+/** Marks what the search `q` found in the parts of messages shown inside. */
+export function HighlightSearch({ q, children }: { q: string | undefined; children: ReactNode }) {
+  const value = useMemo(() => highlighter(q), [q]);
+  return <HighlightContext.Provider value={value}>{children}</HighlightContext.Provider>;
+}
+
+/** The current search's pattern for one part of a message, if it marks anything there. */
+export function useHighlight(part: Part): RegExp | undefined {
+  return useContext(HighlightContext)?.[part];
+}
+
+/** Text from one part of a message, with what the current search found in it marked. */
+export function Marked({ text, part }: { text: string; part: Part }) {
+  const re = useHighlight(part);
+  const ranges = useMemo(() => (re && text ? findMatches(text, re) : []), [text, re]);
+  if (ranges.length === 0) return <>{text}</>;
+  const out: ReactNode[] = [];
+  let at = 0;
+  for (const [start, end] of ranges) {
+    if (start > at) out.push(text.slice(at, start));
+    out.push(
+      <mark key={start} className="search-hit">
+        {text.slice(start, end)}
+      </mark>,
+    );
+    at = end;
+  }
+  if (at < text.length) out.push(text.slice(at));
+  return <>{out}</>;
+}
+
+/** Marks what `re` finds in the text of sanitized HTML. The marks are <mark class="search-hit">. */
+export function markHtml(html: string, re: RegExp): string {
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
+  const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
+    acceptNode: (node) =>
+      node.parentElement?.closest("style, title, textarea, noscript") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
+  });
+  const nodes: Text[] = [];
+  for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+  let marked = false;
+  for (const node of nodes) {
+    const text = node.data;
+    const ranges = findMatches(text, re);
+    if (ranges.length === 0) continue;
+    marked = true;
+    const parts = doc.createDocumentFragment();
+    let at = 0;
+    for (const [start, end] of ranges) {
+      if (start > at) parts.append(text.slice(at, start));
+      const mark = doc.createElement("mark");
+      mark.className = "search-hit";
+      mark.textContent = text.slice(start, end);
+      parts.append(mark);
+      at = end;
+    }
+    if (at < text.length) parts.append(text.slice(at));
+    node.replaceWith(parts);
+  }
+  return marked ? doc.body.innerHTML : html;
+}

@@ -62,6 +62,7 @@ import { MoveMenu } from "../../../components/MoveMenu";
 import { useUnsubscribe } from "../../../components/Unsubscribe";
 import { endMessageDrag, startMessageDrag, useDropTargets } from "../../../lib/drag";
 import { FileIcon } from "../../../components/FileIcon";
+import { HighlightSearch, Marked } from "../../../lib/highlight";
 
 interface ListSearch {
   q?: string;
@@ -511,6 +512,7 @@ function MessageList({
         )}
       </header>
 
+      <HighlightSearch q={q}>
       <div className="scroll-pane flex min-h-0 flex-1 flex-col">
         {sectioned ? (
           <>
@@ -556,6 +558,7 @@ function MessageList({
         )}
         <ListFooter mailboxId={mailboxId} folders={folders} />
       </div>
+      </HighlightSearch>
     </>
   );
 }
@@ -607,9 +610,11 @@ function MessageRow({
   const own = folders.find((f) => f.id === m.folder_id);
   // In search results each message shows what its own folder would show.
   const outgoing = showFolder ? own?.role === "sent" || own?.role === "drafts" : sentLike;
-  const who = outgoing
-    ? `To: ${m.to.map((a) => displayName(a)).join(", ") || "(no recipients)"}`
-    : displayName(m.from);
+  const who = outgoing ? (
+    m.to.length ? <>To: <Marked text={m.to.map((a) => displayName(a)).join(", ")} part="recipients" /></> : "To: (no recipients)"
+  ) : (
+    <Marked text={displayName(m.from)} part="sender" />
+  );
   const folder = showFolder ? own : undefined;
   // Only the default density shows attachments under the message.
   const files = density === "default" ? (m.attachment_preview ?? []) : [];
@@ -644,8 +649,8 @@ function MessageRow({
           {hasFlag(m.flags, "\\Draft") && !outgoing && <span className="text-xs text-danger">Draft</span>}
           {folder && <span className="truncate rounded bg-hover px-1.5 text-xs">{folderLabel(folder)}</span>}
           {chip && <span className="shrink-0 rounded bg-hover px-1.5 text-xs text-fg">{CATEGORY_META[chip].label}</span>}
-          <span className={cx("truncate", unread ? "font-semibold text-fg" : "text-read-fg")}>{m.subject || "(no subject)"}</span>
-          {m.snippet && <span className="hidden min-w-0 flex-1 truncate text-muted sm:block">– {m.snippet}</span>}
+          <span className={cx("truncate", unread ? "font-semibold text-fg" : "text-read-fg")}>{m.subject ? <Marked text={m.subject} part="subject" /> : "(no subject)"}</span>
+          {m.snippet && <span className="hidden min-w-0 flex-1 truncate text-muted sm:block">– <Marked text={m.snippet} part="body" /></span>}
         </span>
         <span className={cx("col-start-2 row-start-1 flex items-center gap-2 @2xl:col-start-3", hideForActions)}>
           {m.has_attachments && files.length === 0 && <Paperclip className="size-3.5 text-muted" aria-label="Has attachments" />}

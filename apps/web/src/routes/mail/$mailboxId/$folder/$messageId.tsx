@@ -47,6 +47,7 @@ import { HtmlBody, TextBody, RemoteImagesBanner, cidResolver, countBlocked } fro
 import { MoveMenu } from "../../../../components/MoveMenu";
 import { detailOption, useUnsubscribe } from "../../../../components/Unsubscribe";
 import { FileIcon } from "../../../../components/FileIcon";
+import { HighlightSearch, Marked } from "../../../../lib/highlight";
 import { Popover } from "@base-ui/react/popover";
 import { Toggle } from "@base-ui/react/toggle";
 import {
@@ -206,7 +207,10 @@ function Reader() {
 
       <div className="reader-paper flex min-h-0 flex-1 flex-col">
         <div key={m.id} className="reader-content scroll-pane min-h-0 flex-1 px-3 pb-5 sm:px-5">
-          <Conversation mailboxId={mailboxId} message={m} folder={folder} thread={thread.data ?? []} folders={folders} />
+          {/* Opened from search results, the message marks what the search found, as in Gmail. */}
+          <HighlightSearch q={search.q}>
+            <Conversation mailboxId={mailboxId} message={m} folder={folder} thread={thread.data ?? []} folders={folders} />
+          </HighlightSearch>
         </div>
         <div className="flex shrink-0 flex-wrap gap-2 border-t border-line px-3 py-3 sm:pl-[72px] print:hidden">
             <ComposeButton icon={<Reply className="size-4" />} label="Reply" onClick={() => compose("reply")} />
@@ -314,7 +318,7 @@ function Conversation({
     <>
       <div className="flex items-start gap-2 pt-5 pb-3 sm:ml-13">
         <div className="min-w-0 flex-1">
-          <h1 className="inline text-[22px] leading-snug font-normal wrap-anywhere">{m.subject || "(no subject)"}</h1>
+          <h1 className="inline text-[22px] leading-snug font-normal wrap-anywhere">{m.subject ? <Marked text={m.subject} part="subject" /> : "(no subject)"}</h1>
           {folder && <Link to="/mail/$mailboxId/$folder" params={{ mailboxId, folder: folderSlug(folder) }} className="ml-2 inline-block rounded bg-subtle px-1.5 py-0.5 align-middle text-xs text-muted hover:bg-hover">{folderLabel(folder)}</Link>}
         </div>
         <div className="flex print:hidden">
@@ -388,10 +392,10 @@ function ThreadItem({
       <Avatar name={displayName(summary.from)} />
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
-          <span className="truncate text-sm font-semibold">{displayName(summary.from)}</span>
+          <span className="truncate text-sm font-semibold"><Marked text={displayName(summary.from)} part="sender" /></span>
           {folder && folder.role !== "inbox" && <span className="text-xs text-muted">{folderLabel(folder)}</span>}
         </span>
-        <span className="block truncate text-[13px] text-muted">{open && detail.isPending ? "Loading…" : summary.snippet}</span>
+        <span className="block truncate text-[13px] text-muted">{open && detail.isPending ? "Loading…" : <Marked text={summary.snippet} part="body" />}</span>
       </span>
       <span className="shrink-0 text-xs text-muted">{listDate(summary.date ?? summary.received_at)}</span>
     </PlainButton>
@@ -556,8 +560,8 @@ function MessageCard({
         <Avatar name={displayName(m.from)} />
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-baseline gap-x-2">
-            <span className="font-semibold">{displayName(m.from)}</span>
-            {m.from?.name && <span className="break-all text-[13px] text-muted">&lt;{m.from.address}&gt;</span>}
+            <span className="font-semibold"><Marked text={displayName(m.from)} part="sender" /></span>
+            {m.from?.name && <span className="break-all text-[13px] text-muted">&lt;<Marked text={m.from.address} part="sender" />&gt;</span>}
             <UnsubscribeLink mailboxId={mailboxId} message={m} />
           </div>
           <div className="flex min-w-0 items-center gap-0.5 text-[13px] text-muted">

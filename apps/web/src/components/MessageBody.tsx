@@ -12,6 +12,7 @@ import { ImageOff } from "./icons";
 import type { AttachmentInfo } from "@flaremail/api";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Button, PlainButton, Tip } from "./ui";
+import { markHtml, Marked, useHighlight } from "../lib/highlight";
 
 interface Sanitized {
   html: string;
@@ -118,6 +119,8 @@ const FRAME_STYLE = `
   .postal-email-header-key::after { content: ":"; }
   .postal-email-header-value { min-width: 0; }
   .postal-email-header a { color: inherit; text-decoration: none; }
+  /* What the search found, as in Gmail. */
+  mark.search-hit { background: #fde293 !important; color: #222 !important; }
 `;
 
 export function HtmlBody({
@@ -133,10 +136,11 @@ export function HtmlBody({
   foldQuote?: boolean;
 }) {
   const [showQuoted, setShowQuoted] = useState(false);
-  const { html: clean, folded } = useMemo(
-    () => sanitize(html, { allowRemote, cidUrl, foldQuote: foldQuote && !showQuoted }),
-    [html, allowRemote, cidUrl, foldQuote, showQuoted],
-  );
+  const hits = useHighlight("body");
+  const { html: clean, folded } = useMemo(() => {
+    const out = sanitize(html, { allowRemote, cidUrl, foldQuote: foldQuote && !showQuoted });
+    return hits ? { ...out, html: markHtml(out.html, hits) } : out;
+  }, [html, allowRemote, cidUrl, foldQuote, showQuoted, hits]);
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(120);
 
@@ -219,10 +223,10 @@ function Linkified({ text }: { text: string }) {
       {parts.map((p, i) =>
         i % 2 === 1 ? (
           <a key={i} href={p} target="_blank" rel="noopener noreferrer" className="text-accent hover:underline">
-            {p}
+            <Marked text={p} part="body" />
           </a>
         ) : (
-          p
+          <Marked key={i} text={p} part="body" />
         ),
       )}
     </>

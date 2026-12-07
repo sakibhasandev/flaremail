@@ -257,6 +257,12 @@ body {
   }
 }
 
+/* What a search found, in its results and in a message opened from them, as in Gmail. */
+.search-hit {
+  background: #fde293;
+  color: #222222;
+}
+
 /* Thin, quiet scrollbars for the panes. */
 .scroll-pane {
   overflow-y: auto;
