@@ -52,6 +52,8 @@ import {
   type DomainRow,
 } from "../../directory/directory";
 import { hasApiToken, listZones } from "../../cloudflare/api";
+import { trySyncAccessPolicy } from "../../cloudflare/web";
+import { getConfig } from "../../config";
 import {
   createAddressRule,
   deleteAddressRule,
@@ -128,8 +130,9 @@ adminRoutes.post("/domains", async (c) => {
   const name = normalizeDomain(requireString(body.name, "name", 253));
   if (!isValidDomain(name)) throw badRequest("Invalid domain name.");
   if (await getDomain(c.env.DB, name)) throw conflict(`${name} is already added.`);
-  const mode = body.mode ?? (hasApiToken(c.env) ? "api" : "manual");
-  if (mode === "api" && !hasApiToken(c.env)) throw badRequest("No Cloudflare API token is set. Use manual mode.");
+  const tokenSet = await hasApiToken(c.env);
+  const mode = body.mode ?? (tokenSet ? "api" : "manual");
+  if (mode === "api" && !tokenSet) throw badRequest("No Cloudflare API token is set. Use manual mode.");
   if (body.catch_all_mailbox_id && !(await getMailbox(c.env.DB, body.catch_all_mailbox_id))) {
     throw badRequest("The catch-all mailbox does not exist.");
   }
@@ -173,7 +176,7 @@ adminRoutes.post("/domains/:domain/setup", async (c) => {
   requireOwner(c.get("auth"));
   const domain = await domainOr404(c.env, c.req.param("domain"));
   const body = (await c.req.json().catch(() => ({}))) as { mode?: "api" | "manual" };
-  await applySetup(c.env, domain, body.mode ?? (hasApiToken(c.env) ? "api" : "manual"));
+  await applySetup(c.env, domain, body.mode ?? ((await hasApiToken(c.env)) ? "api" : "manual"));
   return c.json(await domainResponse(c.env, domain.id));
 });
 
@@ -223,8 +226,11 @@ adminRoutes.post("/mailboxes", async (c) => {
   if (!domain) throw badRequest(`${parts.domain} is not a flaremail domain. Add it first.`);
   await requireDomainAdmin(c.env, auth, domain.id);
   if (await findAddress(c.env.DB, parts.local, parts.domain)) throw conflict(`${parts.local}@${parts.domain} already exists.`);
-  const quota = optionalNumber(body.quota_bytes, "quota_bytes") ?? null;
-  const limit = optionalNumber(body.daily_send_limit, "daily_send_limit") ?? 500;
+  // What the request leaves out comes from the deployment's defaults.
+  const defaults = (await getConfig(c.env)).defaults;
+  const givenQuota = optionalNumber(body.quota_bytes, "quota_bytes");
+  const quota = givenQuota === undefined ? defaults.mailbox_quota_bytes : givenQuota;
+  const limit = optionalNumber(body.daily_send_limit, "daily_send_limit") ?? defaults.mailbox_daily_send_limit;
   const userIds = stringArray(body.user_ids, "user_ids");
   for (const u of userIds) if (!(await getUser(c.env.DB, u))) throw badRequest(`User ${u} does not exist.`);
 
@@ -419,6 +425,7 @@ adminRoutes.post("/users", async (c) => {
     .bind(id, email, body.role, Date.now())
     .run();
   await setUserAccess(c.env.DB, id, mailboxIds, body.role === "domain_admin" ? domainIds : []);
+  await trySyncAccessPolicy(c.env);
   return c.json(await userResponse(c.env, id), 201);
 });
 
@@ -455,6 +462,7 @@ adminRoutes.delete("/users/:user", async (c) => {
     if ((owners?.n ?? 0) <= 1) throw conflict("A deployment needs at least one owner.");
   }
   await c.env.DB.prepare("DELETE FROM users WHERE id = ?").bind(id).run();
+  await trySyncAccessPolicy(c.env);
   return c.body(null, 204);
 });
 

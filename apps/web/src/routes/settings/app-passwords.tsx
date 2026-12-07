@@ -9,6 +9,7 @@ import { relativeTime } from "../../lib/format";
 import {
   Button,
   Card,
+  cx,
   Dialog,
   EmptyState,
   ErrorBox,
@@ -169,13 +170,17 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
               <dt className="text-muted">Password</dt>
               <dd>the app password above</dd>
               <dt className="text-muted">Server</dt>
-              <dd>your flaremail mail server, such as mail.{mailbox?.addresses[0]?.split("@")[1] ?? "example.com"}</dd>
+              <dd className={cx(me.mail_server && "font-mono text-[13px]")}>
+                {me.mail_server ?? `your flaremail mail server, such as mail.${mailbox?.addresses[0]?.split("@")[1] ?? "example.com"}`}
+              </dd>
               <dt className="text-muted">Incoming</dt>
               <dd>IMAP, port 993, SSL/TLS (or POP3, port 995)</dd>
               <dt className="text-muted">Outgoing</dt>
               <dd>SMTP, port 465 SSL/TLS (or 587 STARTTLS), with the same username and password</dd>
             </dl>
-            <p className="mt-2 text-xs text-muted">Ask whoever runs this flaremail for the mail server's name if you are not sure.</p>
+            {!me.mail_server && (
+              <p className="mt-2 text-xs text-muted">Ask whoever runs this flaremail for the mail server's name if you are not sure.</p>
+            )}
           </div>
         </>
       ) : (

@@ -2,11 +2,56 @@
 // list's density, the background behind it, the inbox type, and where mail
 // categories show. Each can be read once, or followed by a component so that
 // every control showing it stays in step.
+//
+// Until someone chooses for themselves, each follows the deployment's
+// defaults, which the owner sets during setup and under Admin. The defaults
+// come with /v1/me and are kept in this browser too, so the first paint of the
+// next visit already uses them.
 
 import { useSyncExternalStore } from "react";
-import { CATEGORIES, type Category } from "@flaremail/api";
+import { CATEGORIES, DEFAULT_DEPLOYMENT_DEFAULTS, type Category, type DeploymentDefaults } from "@flaremail/api";
 import { setTheme, type Theme } from "./theme";
 import { themePreference } from "./prefs";
+
+// ---------------------------------------------------------------- deployment defaults
+
+const DEFAULTS_KEY = "flaremail:defaults";
+
+function readDefaults(): DeploymentDefaults {
+  try {
+    const raw = localStorage.getItem(DEFAULTS_KEY);
+    if (raw) return { ...DEFAULT_DEPLOYMENT_DEFAULTS, ...(JSON.parse(raw) as Partial<DeploymentDefaults>) };
+  } catch {
+    // Storage can be unavailable, or hold something unreadable.
+  }
+  return DEFAULT_DEPLOYMENT_DEFAULTS;
+}
+
+let defaults = readDefaults();
+/** Bumped when the defaults change, so each preference works out its value again. */
+let defaultsVersion = 0;
+const defaultsListeners = new Set<() => void>();
+
+export function deploymentDefaults(): DeploymentDefaults {
+  return defaults;
+}
+
+/** Takes the deployment's defaults from /v1/me, and repaints if they changed. */
+export function setDeploymentDefaults(next: DeploymentDefaults) {
+  const merged = { ...DEFAULT_DEPLOYMENT_DEFAULTS, ...next };
+  if (JSON.stringify(merged) === JSON.stringify(defaults)) return;
+  defaults = merged;
+  defaultsVersion++;
+  try {
+    localStorage.setItem(DEFAULTS_KEY, JSON.stringify(merged));
+  } catch {
+    // Optional.
+  }
+  for (const listener of defaultsListeners) listener();
+  applyLook();
+}
+
+// ---------------------------------------------------------------- preferences
 
 interface Pref<T> {
   get(): T;
@@ -14,12 +59,16 @@ interface Pref<T> {
   use(): T;
 }
 
-/** A preference stored as text under `key`, or as JSON with `json`. */
-function pref<T>(key: string, fallback: T, read: (raw: string) => T | undefined): Pref<T> {
+/** A preference stored as text under `key`, or as JSON, falling back to the deployment's default. */
+function pref<T>(key: string, fallback: (d: DeploymentDefaults) => T, read: (raw: string) => T | undefined): Pref<T> {
   const listeners = new Set<() => void>();
-  // The same value each time while storage is unchanged, as useSyncExternalStore needs.
+  defaultsListeners.add(() => {
+    for (const listener of listeners) listener();
+  });
+  // The same value each time while storage and the defaults are unchanged, as useSyncExternalStore needs.
   let lastRaw: string | null | undefined;
-  let last = fallback;
+  let lastVersion = -1;
+  let last: T;
   const get = (): T => {
     let raw: string | null = null;
     try {
@@ -27,9 +76,10 @@ function pref<T>(key: string, fallback: T, read: (raw: string) => T | undefined)
     } catch {
       // Storage can be unavailable; preferences are optional.
     }
-    if (raw !== lastRaw) {
+    if (raw !== lastRaw || lastVersion !== defaultsVersion) {
       lastRaw = raw;
-      last = (raw !== null ? read(raw) : undefined) ?? fallback;
+      lastVersion = defaultsVersion;
+      last = (raw !== null ? read(raw) : undefined) ?? fallback(defaults);
     }
     return last;
   };
@@ -61,15 +111,23 @@ const oneOf =
 
 export type Density = "default" | "comfortable" | "compact";
 /** Default shows attachments under a message; Comfortable leaves them out; Compact also fits more rows. */
-export const density = pref<Density>("flaremail:density", "default", oneOf(["default", "comfortable", "compact"] as const));
+export const density = pref<Density>("flaremail:density", (d) => d.density, oneOf(["default", "comfortable", "compact"] as const));
 
 // ---------------------------------------------------------------- reading pane
 
 export type ReadingPane = "none" | "vertical" | "horizontal";
 /** Gmail's split: the open message beside the list (vertical) or below it (horizontal), or in its place (none). */
-export const readingPane = pref<ReadingPane>("flaremail:reading-pane", "none", oneOf(["none", "vertical", "horizontal"] as const));
+export const readingPane = pref<ReadingPane>(
+  "flaremail:reading-pane",
+  (d) => d.reading_pane,
+  oneOf(["none", "vertical", "horizontal"] as const),
+);
 /** The split the pane button turns back on. */
-export const lastSplit = pref<Exclude<ReadingPane, "none">>("flaremail:last-split", "vertical", oneOf(["vertical", "horizontal"] as const));
+export const lastSplit = pref<Exclude<ReadingPane, "none">>(
+  "flaremail:last-split",
+  (d) => (d.reading_pane === "horizontal" ? "horizontal" : "vertical"),
+  oneOf(["vertical", "horizontal"] as const),
+);
 
 export function setReadingPane(pane: ReadingPane) {
   if (pane !== "none") lastSplit.set(pane);
@@ -77,7 +135,7 @@ export function setReadingPane(pane: ReadingPane) {
 }
 
 /** How much of the split the list takes, in percent, for each direction. */
-export const paneSize = pref<Record<Exclude<ReadingPane, "none">, number>>("flaremail:pane-size", { vertical: 45, horizontal: 50 }, (raw) => {
+export const paneSize = pref<Record<Exclude<ReadingPane, "none">, number>>("flaremail:pane-size", () => ({ vertical: 45, horizontal: 50 }), (raw) => {
   try {
     const v = JSON.parse(raw) as Record<string, unknown>;
     const size = (n: unknown, fallback: number) => (typeof n === "number" && n >= 20 && n <= 80 ? n : fallback);
@@ -90,13 +148,13 @@ export const paneSize = pref<Record<Exclude<ReadingPane, "none">, number>>("flar
 // ---------------------------------------------------------------- sidebar
 
 /** Whether the sidebar's More is open, showing the folders Gmail keeps under it. */
-export const sidebarMore = pref<boolean>("flaremail:sidebar-more", false, (raw) => (raw === "true" ? true : raw === "false" ? false : undefined));
+export const sidebarMore = pref<boolean>("flaremail:sidebar-more", () => false, (raw) => (raw === "true" ? true : raw === "false" ? false : undefined));
 
 // ---------------------------------------------------------------- inbox type
 
 export type InboxType = "default" | "unread" | "starred";
 /** Unread first and Starred first split the inbox into two sections, as Gmail does. */
-export const inboxType = pref<InboxType>("flaremail:inbox-type", "default", oneOf(["default", "unread", "starred"] as const));
+export const inboxType = pref<InboxType>("flaremail:inbox-type", (d) => d.inbox_type, oneOf(["default", "unread", "starred"] as const));
 
 // ---------------------------------------------------------------- backgrounds
 
@@ -192,37 +250,45 @@ export const BACKDROPS: Backdrop[] = [
   solid("lavender", "Lavender", "light", "#e8e2f8"),
 ];
 
-const backdrop = pref<string>("flaremail:backdrop", "none", oneOf(["none", ...BACKDROPS.map((b) => b.id)]));
+const knownBackdrop = (id: string | null) => (id && BACKDROPS.some((b) => b.id === id) ? id : "none");
+
+const backdrop = pref<string>("flaremail:backdrop", (d) => knownBackdrop(d.background), oneOf(["none", ...BACKDROPS.map((b) => b.id)]));
 
 /**
  * Gmail's "text background": the color of the mail panel over a background,
  * which the photo shows through. It is the page's theme while a background is
  * chosen, and light unless changed, as in Gmail.
  */
-export const textBackground = pref<Theme>("flaremail:text-background", "light", oneOf(["light", "dark"] as const));
+export const textBackground = pref<Theme>("flaremail:text-background", (d) => (d.background ? d.theme : "light"), oneOf(["light", "dark"] as const));
 
-/**
- * Puts the chosen theme and background on the page. main.tsx calls it before
- * the first render.
- */
-export function applyLook() {
+/** Puts a theme and background on the page, without keeping them. */
+export function paintLook(backdropId: string | null, theme: Theme) {
   const root = document.documentElement;
-  const chosen = BACKDROPS.find((b) => b.id === backdrop.get());
+  const chosen = BACKDROPS.find((b) => b.id === backdropId);
+  root.dataset.theme = theme;
   if (chosen) {
-    root.dataset.theme = textBackground.get();
     root.dataset.backdrop = chosen.id;
     root.dataset.backdropKind = chosen.kind;
     root.dataset.backdropTone = chosen.tone;
     root.style.setProperty("--app-backdrop-image", chosen.image ?? "none");
     root.style.setProperty("--app-backdrop-color", chosen.color);
   } else {
-    root.dataset.theme = themePreference.get() ?? "dark";
     delete root.dataset.backdrop;
     delete root.dataset.backdropKind;
     delete root.dataset.backdropTone;
     root.style.removeProperty("--app-backdrop-image");
     root.style.removeProperty("--app-backdrop-color");
   }
+}
+
+/**
+ * Puts the chosen theme and background on the page, or the deployment's when
+ * this browser has chosen none. main.tsx calls it before the first render.
+ */
+export function applyLook() {
+  const chosen = backdrop.get();
+  if (chosen !== "none") paintLook(chosen, textBackground.get());
+  else paintLook(null, themePreference.get() ?? defaults.theme);
 }
 
 /** "light", "dark", or a background's ID. */
@@ -238,6 +304,16 @@ export function chooseLook(look: Look) {
   backdrop.set(chosen ? chosen.id : "none");
   setTheme(chosen ? textBackground.get() : look === "light" ? "light" : "dark");
   applyLook();
+}
+
+/** A look and its text background, as the deployment's defaults hold them. */
+export function lookOfDefaults(d: Pick<DeploymentDefaults, "theme" | "background">): { look: Look; pane: Theme } {
+  const id = knownBackdrop(d.background);
+  return id !== "none" ? { look: id, pane: d.theme } : { look: d.theme, pane: "light" };
+}
+
+export function defaultsOfLook(look: Look, pane: Theme): Pick<DeploymentDefaults, "theme" | "background"> {
+  return BACKDROPS.some((b) => b.id === look) ? { theme: pane, background: look } : { theme: look === "light" ? "light" : "dark", background: null };
 }
 
 export function chooseTextBackground(theme: Theme) {
@@ -261,13 +337,13 @@ export const TAB_CATEGORIES: Category[] = ["promotions", "social", "updates", "f
 
 const DEFAULT_CATEGORY_PREFS: CategoryPrefs = { tabs: ["promotions", "social", "updates"], label: ["purchases"], chips: [] };
 
-export const categoryPrefs = pref<CategoryPrefs>("flaremail:categories", DEFAULT_CATEGORY_PREFS, (raw) => {
+export const categoryPrefs = pref<CategoryPrefs>("flaremail:categories", (d) => ({ ...DEFAULT_CATEGORY_PREFS, tabs: d.inbox_tabs }), (raw) => {
   try {
     const v = JSON.parse(raw) as Partial<CategoryPrefs>;
     const list = (value: unknown, allowed: readonly Category[], fallback: Category[]) =>
       Array.isArray(value) ? (value as Category[]).filter((c) => allowed.includes(c)) : fallback;
     return {
-      tabs: list(v.tabs, TAB_CATEGORIES, DEFAULT_CATEGORY_PREFS.tabs),
+      tabs: list(v.tabs, TAB_CATEGORIES, defaults.inbox_tabs),
       label: list(v.label, CATEGORIES, DEFAULT_CATEGORY_PREFS.label),
       chips: list(v.chips, TAB_CATEGORIES, DEFAULT_CATEGORY_PREFS.chips),
     };

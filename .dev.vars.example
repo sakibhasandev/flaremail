@@ -1,0 +1,4 @@
+# Secrets. The Deploy to Cloudflare button asks for each one, using the
+# descriptions under "cloudflare.bindings" in package.json. For local
+# development, copy this file to .dev.vars (which git ignores) and fill it in.
+FLAREMAIL_CF_API_TOKEN=

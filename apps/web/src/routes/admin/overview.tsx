@@ -60,26 +60,43 @@ function Overview() {
                 the API.
               </>
             ) : (
-              "Set WEB_HOSTNAME to the hostname of the web inbox."
+              "Not set. Setup normally chooses it; the WEB_HOSTNAME variable overrides it."
             )}
           </Check>
           <Check ok={accessOk} title="Cloudflare Access">
             {accessOk
-              ? `Sign-in is checked against ${s.access.team_domain}.`
-              : "Set ACCESS_TEAM_DOMAIN and ACCESS_AUD from the Access application that protects the web hostname."}
+              ? `Sign-in is checked against ${s.access.team_domain}.${
+                  s.access.managed_policy ? " flaremail keeps the Access policy's list of people in step with People." : ""
+                }`
+              : "Not set. Setup normally creates the Access application; the ACCESS_TEAM_DOMAIN and ACCESS_AUD variables override it."}
           </Check>
           <Check ok={Boolean(s.owner_email)} title="Owner">
-            {s.owner_email ?? "Set OWNER_EMAIL."}
+            {s.owner_email ?? "No owner yet. Setup makes one, or set OWNER_EMAIL."}
           </Check>
           <Check ok={s.cloudflare_api.token_set} optional title="Cloudflare API token">
             {s.cloudflare_api.token_set
               ? `Domains are set up automatically${s.cloudflare_api.account_id ? ` in account ${s.cloudflare_api.account_id}` : ""}.`
-              : "Without the CF_API_TOKEN secret, you set up Email Routing and Email Sending for each domain by hand."}
+              : "Without the FLAREMAIL_CF_API_TOKEN secret, you set up Email Routing and Email Sending for each domain by hand."}
+          </Check>
+          <Check ok={Boolean(s.mail_server)} optional title="Mail apps">
+            {s.mail_server ? (
+              <>
+                Mail apps connect to <code className="font-mono">{s.mail_server}</code>, flaremail's proxy.
+              </>
+            ) : (
+              <>
+                To use Apple Mail, Outlook or a phone, set up the proxy under{" "}
+                <Link to="/admin/mail-apps" className="text-accent hover:underline">
+                  Mail apps
+                </Link>
+                .
+              </>
+            )}
           </Check>
           <Check ok={s.raw_send_mode === "rest"} optional title="Sending from mail apps">
             {s.raw_send_mode === "rest"
               ? "Mail apps' messages go out in one call for all recipients."
-              : "Mail apps' messages go out once per recipient. Setting CF_API_TOKEN sends them in one call."}
+              : "Mail apps' messages go out once per recipient. Setting FLAREMAIL_CF_API_TOKEN sends them in one call."}
           </Check>
         </ul>
       </Card>

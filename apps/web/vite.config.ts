@@ -2,6 +2,7 @@ import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 import tailwindcss from "@tailwindcss/vite";
 import { tanstackRouter } from "@tanstack/router-plugin/vite";
+import { proxySource } from "./proxy-source";
 
 // In development the web inbox runs on Vite and the API on `wrangler dev`
 // (port 8787, started with WEB_HOSTNAME=localhost). The Worker refuses
@@ -9,7 +10,8 @@ import { tanstackRouter } from "@tanstack/router-plugin/vite";
 const WORKER = process.env.FLAREMAIL_DEV_WORKER ?? "http://localhost:8787";
 
 export default defineConfig({
-  plugins: [tanstackRouter({ target: "react", autoCodeSplitting: true }), react(), tailwindcss()],
+  // proxySource packs apps/proxy into the build, for the proxy's install script.
+  plugins: [tanstackRouter({ target: "react", autoCodeSplitting: true }), react(), tailwindcss(), proxySource()],
   server: {
     port: 5173,
     proxy: {

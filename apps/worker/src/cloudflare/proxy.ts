@@ -1,0 +1,223 @@
+// Points the proxy's name, such as mail.example.com, at the server it runs on,
+// through the Cloudflare API, so the owner does not have to in the dashboard.
+// The records are DNS only: Cloudflare's HTTP proxy does not carry mail ports,
+// and the proxy needs the name to reach it for its Let's Encrypt certificate.
+
+import type { ProxyHostnameCheck, ProxyServerRequest } from "@flaremail/api";
+import type { AppEnv } from "../env";
+import { getConfig, saveSettings, SETTING } from "../config";
+import { badRequest } from "../lib/errors";
+import { cf, findZone, workerName } from "./api";
+import { requireAccount } from "./web";
+
+interface DnsRecord {
+  id: string;
+  type: string;
+  name: string;
+  content: string;
+  proxied?: boolean;
+  comment?: string | null;
+}
+
+/** Marks the records flaremail made, so a later change of name can remove them. */
+const COMMENT = "flaremail proxy for mail apps";
+
+const OCTET = "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
+const IPV4 = new RegExp(`^${OCTET}(\\.${OCTET}){3}$`);
+
+export const isIpv4 = (s: string) => IPV4.test(s);
+
+/** The address in its usual short form, or null when it is not an IPv6 address. */
+export function canonicalIpv6(s: string): string | null {
+  if (!s.includes(":") || !/^[0-9a-f:.]+$/i.test(s)) return null;
+  try {
+    return new URL(`http://[${s}]/`).hostname.slice(1, -1);
+  } catch {
+    return null;
+  }
+}
+
+/** Addresses that the internet cannot reach the server at. */
+function privateIpv4(ip: string): boolean {
+  const [a, b] = ip.split(".").map(Number) as [number, number];
+  return (
+    a === 0 ||
+    a === 10 ||
+    a === 127 ||
+    (a === 100 && b >= 64 && b <= 127) ||
+    (a === 169 && b === 254) ||
+    (a === 172 && b >= 16 && b <= 31) ||
+    (a === 192 && b === 168) ||
+    a >= 224
+  );
+}
+
+function privateIpv6(ip: string): boolean {
+  const first = ip.split(":")[0]!.toLowerCase();
+  return ip === "::1" || ip === "::" || /^f[cd]/.test(first) || /^fe[89ab]/.test(first);
+}
+
+export interface ProxyHostnameState extends ProxyHostnameCheck {
+  zone_id: string | null;
+  /** The records already at the name. */
+  records: DnsRecord[];
+}
+
+/** Whether the proxy's name can point at the server, and what that replaces. */
+export async function checkProxyHostname(
+  env: AppEnv,
+  hostname: string,
+  ipv4: string | null,
+  ipv6: string | null,
+): Promise<ProxyHostnameState> {
+  const out: ProxyHostnameState = { hostname, zone_name: null, zone_id: null, problems: [], warnings: [], records: [] };
+  if (ipv4 !== null && !isIpv4(ipv4)) out.problems.push(`${ipv4} is not an IPv4 address.`);
+  else if (ipv4 !== null && privateIpv4(ipv4)) {
+    out.problems.push(`${ipv4} is a private address. Use the server's public IPv4 address.`);
+  }
+  if (ipv6 !== null) {
+    const v6 = canonicalIpv6(ipv6);
+    if (!v6) out.problems.push(`${ipv6} is not an IPv6 address.`);
+    else if (privateIpv6(v6)) out.problems.push(`${ipv6} is a private address. Use the server's public IPv6 address, or none.`);
+  }
+
+  const config = await getConfig(env);
+  if (hostname === config.webHostname) {
+    out.problems.push(`${hostname} is the web inbox's address. Pick another name for the mail server.`);
+    return out;
+  }
+  if (hostname.endsWith(".workers.dev")) {
+    out.problems.push("Use a name on one of your own domains.");
+    return out;
+  }
+  const zone = await findZone(env, hostname);
+  if (!zone) {
+    out.problems.push(`No zone in this Cloudflare account contains ${hostname}.`);
+    return out;
+  }
+  out.zone_name = zone.name;
+  out.zone_id = zone.id;
+  if (zone.status !== "active") {
+    out.problems.push(`The zone ${zone.name} is ${zone.status}, not active.`);
+    return out;
+  }
+  const account = await requireAccount(env);
+  const workers = await cf<{ hostname: string; service: string }[]>(
+    env,
+    "GET",
+    `/accounts/${account}/workers/domains?hostname=${encodeURIComponent(hostname)}`,
+  );
+  const worker = workers.find((d) => d.hostname === hostname);
+  if (worker) {
+    const mine = worker.service === (await workerName(env));
+    out.problems.push(
+      mine
+        ? `${hostname} serves this flaremail Worker. Pick another name for the mail server.`
+        : `${hostname} serves the ${worker.service} Worker. Pick another name.`,
+    );
+    return out;
+  }
+
+  out.records = await cf<DnsRecord[]>(env, "GET", `/zones/${zone.id}/dns_records?name=${encodeURIComponent(hostname)}&per_page=50`);
+  const cname = out.records.find((r) => r.type === "CNAME");
+  if (cname) {
+    out.problems.push(`${hostname} has a CNAME record (${cname.content}). Remove it in the dashboard, or pick another name.`);
+    return out;
+  }
+  const v6 = ipv6 === null ? null : canonicalIpv6(ipv6);
+  for (const [type, wanted] of [
+    ["A", ipv4],
+    ["AAAA", v6],
+  ] as const) {
+    const existing = out.records.filter((r) => r.type === type);
+    const others = existing.filter((r) => r.content !== wanted);
+    if (wanted === null && type === "AAAA" && existing.length) {
+      out.warnings.push(
+        `flaremail removes its AAAA record (${existing.map((r) => r.content).join(", ")}), so mail apps on IPv6 do not reach another server. Enter the server's IPv6 address to keep one.`,
+      );
+    } else if (wanted !== null && others.length) {
+      out.warnings.push(
+        `Its ${type} record (${others.map((r) => r.content).join(", ")}) will point at ${wanted} instead.`,
+      );
+    }
+    if (existing.some((r) => r.content === wanted && r.proxied)) {
+      out.warnings.push(`Its ${type} record goes through Cloudflare's proxy; flaremail makes it DNS only, which mail needs.`);
+    }
+  }
+  return out;
+}
+
+/** Makes the name's A record, and AAAA record when given, the only ones and DNS only. */
+async function placeRecords(env: AppEnv, zoneId: string, hostname: string, type: "A" | "AAAA", wanted: string | null, existing: DnsRecord[]) {
+  const ofType = existing.filter((r) => r.type === type);
+  let keep = wanted === null ? undefined : ofType.find((r) => r.content === wanted);
+  if (wanted !== null) {
+    if (keep) {
+      if (keep.proxied) await cf(env, "PATCH", `/zones/${zoneId}/dns_records/${keep.id}`, { proxied: false });
+    } else if (ofType[0]) {
+      keep = ofType[0];
+      await cf(env, "PATCH", `/zones/${zoneId}/dns_records/${keep.id}`, { content: wanted, proxied: false, comment: COMMENT });
+    } else {
+      await cf(env, "POST", `/zones/${zoneId}/dns_records`, {
+        type,
+        name: hostname,
+        content: wanted,
+        ttl: 1,
+        proxied: false,
+        comment: COMMENT,
+      });
+    }
+  }
+  for (const r of ofType) {
+    if (r !== keep) await cf(env, "DELETE", `/zones/${zoneId}/dns_records/${r.id}`);
+  }
+}
+
+/** Removes the records flaremail made for a name the proxy no longer uses. */
+async function removeOldRecords(env: AppEnv, hostname: string): Promise<void> {
+  const zone = await findZone(env, hostname);
+  if (!zone) return;
+  const records = await cf<DnsRecord[]>(env, "GET", `/zones/${zone.id}/dns_records?name=${encodeURIComponent(hostname)}&per_page=50`);
+  for (const r of records) {
+    if (r.comment === COMMENT && (r.type === "A" || r.type === "AAAA")) {
+      await cf(env, "DELETE", `/zones/${zone.id}/dns_records/${r.id}`);
+    }
+  }
+}
+
+/** Points the proxy's name at the server and remembers it. */
+export async function setProxyServer(env: AppEnv, req: ProxyServerRequest): Promise<{ hostname: string; ipv4: string; ipv6: string | null }> {
+  const hostname = req.hostname;
+  const ipv4 = req.ipv4;
+  const ipv6 = req.ipv6 ? canonicalIpv6(req.ipv6) ?? req.ipv6 : null;
+  const check = await checkProxyHostname(env, hostname, ipv4, ipv6);
+  if (check.problems.length) throw badRequest(check.problems.join(" "));
+  await placeRecords(env, check.zone_id!, hostname, "A", ipv4, check.records);
+  await placeRecords(env, check.zone_id!, hostname, "AAAA", ipv6, check.records);
+
+  const previous = (await getConfig(env)).proxyHostname;
+  if (previous && previous !== hostname) {
+    try {
+      await removeOldRecords(env, previous);
+    } catch (err) {
+      console.error("removing the proxy's old records failed", err);
+    }
+  }
+  await saveSettings(env, {
+    [SETTING.proxyHostname]: hostname,
+    [SETTING.proxyIpv4]: ipv4,
+    [SETTING.proxyIpv6]: ipv6,
+  });
+  return { hostname, ipv4, ipv6 };
+}
+
+/** The Worker's workers.dev address, which serves the API, found through the API token. */
+export async function workersDevUrl(env: AppEnv): Promise<string | null> {
+  try {
+    const account = await requireAccount(env);
+    const sub = await cf<{ subdomain: string }>(env, "GET", `/accounts/${account}/workers/subdomain`);
+    return sub.subdomain ? `https://${await workerName(env)}.${sub.subdomain}.workers.dev` : null;
+  } catch {
+    return null;
+  }
+}

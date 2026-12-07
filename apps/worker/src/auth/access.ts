@@ -104,20 +104,22 @@ export async function verifyAccessToken(token: string, teamDomain: string, audie
 
 /** Reads and verifies the Access identity of a request to the web hostname. */
 export async function accessIdentity(
-  env: { ACCESS_TEAM_DOMAIN?: string; ACCESS_AUD?: string; WEB_HOSTNAME?: string; DEV_AUTH_EMAIL?: string },
+  config: { webHostname: string | null; accessTeamDomain: string | null; accessAud: string | null },
+  devAuthEmail: string | undefined,
   request: Request,
 ): Promise<AccessIdentity> {
   const url = new URL(request.url);
-  // Local development: `wrangler dev` serves the web inbox on localhost without Access.
-  if (env.DEV_AUTH_EMAIL && url.hostname === "localhost" && env.WEB_HOSTNAME === "localhost") {
-    return { email: env.DEV_AUTH_EMAIL.toLowerCase() };
+  // Local development: `wrangler dev` serves the web inbox on localhost, or a name under it, without Access.
+  const local = url.hostname === "localhost" || url.hostname.endsWith(".localhost");
+  if (devAuthEmail && local && config.webHostname === url.hostname) {
+    return { email: devAuthEmail.toLowerCase() };
   }
-  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) {
+  if (!config.accessTeamDomain || !config.accessAud) {
     throw notConfigured(
-      "Cloudflare Access is not configured for the web inbox. Set ACCESS_TEAM_DOMAIN and ACCESS_AUD.",
+      "Cloudflare Access is not configured for the web inbox. Finish setup on the Worker's workers.dev address, or set ACCESS_TEAM_DOMAIN and ACCESS_AUD.",
     );
   }
   const token = request.headers.get("Cf-Access-Jwt-Assertion");
   if (!token) throw unauthorized("Sign in through Cloudflare Access.");
-  return verifyAccessToken(token, env.ACCESS_TEAM_DOMAIN, env.ACCESS_AUD);
+  return verifyAccessToken(token, config.accessTeamDomain, config.accessAud);
 }

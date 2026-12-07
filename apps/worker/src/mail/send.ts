@@ -6,7 +6,7 @@ import { MAX_MESSAGE_BYTES, MAX_RECIPIENTS } from "@flaremail/api";
 import { mailboxStub, type AppEnv } from "../env";
 import type { MailboxRow } from "../directory/directory";
 import { mailboxAddresses } from "../directory/directory";
-import { accountId, CloudflareApiError, sendRawRest } from "../cloudflare/api";
+import { accountId, CloudflareApiError, hasApiToken, sendRawRest } from "../cloudflare/api";
 import { normalizeAddress, splitAddress } from "../lib/address";
 import { base64Decode } from "../lib/crypto";
 import { ApiError, badRequest } from "../lib/errors";
@@ -385,7 +385,7 @@ export async function sendRaw(
   const cloudflareIds: string[] = [];
   let dropped: string[] = [];
   try {
-    const account = env.CF_API_TOKEN ? await accountId(env) : null;
+    const account = (await hasApiToken(env)) ? await accountId(env) : null;
     if (account) {
       // One call for all recipients.
       const result = await sendRawRest(env, account, {

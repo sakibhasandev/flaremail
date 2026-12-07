@@ -46,6 +46,8 @@ A deployment-scoped key with `manage` acts as the owner.
 | `GET /v1/me` | `Me`: the credential's kind, user, the mailboxes it can open, and whether it can administer anything. |
 | `POST /v1/sessions` | API hostname only, no credential. `SessionRequest` → `SessionResponse`. Exchanges an address and app password for a proxy token. |
 | `GET /v1/setup` | Owner. `SetupStatus`: which configuration is in place. |
+| `GET /v1/defaults` | Anyone. `DeploymentDefaults`: how the web inbox starts out for people who have not chosen for themselves (theme, background, density, reading pane, inbox type and tabs, images), and what new mailboxes get (quota, daily send limit). Also in `Me.defaults`. |
+| `PUT /v1/defaults` | Owner. A partial `DeploymentDefaults` → the whole. |
 
 `POST /v1/sessions` counts failures in 15-minute windows and answers `429` after 10 failures for one address from one client IP, 30 from one client IP, 100 for one address, or 1000 from one connecting IP. The proxy passes the mail app's IP as `client_ip`. The address must be one of the app password's mailbox's own addresses (not a catch-all match); case and dashes in the password do not matter.
 
@@ -151,12 +153,12 @@ Owners can do everything. Domain administrators manage mailboxes and addresses o
 | Method and path | Who | Purpose |
 | --- | --- | --- |
 | `GET /v1/domains` | admins | `Page<Domain>`, with setup steps and warnings. |
-| `POST /v1/domains` | owner | `CreateDomainRequest`. `mode: "api"` turns on Email Routing and Email Sending with the Worker's `CF_API_TOKEN`; `manual` only records the domain. |
+| `POST /v1/domains` | owner | `CreateDomainRequest`. `mode: "api"` turns on Email Routing and Email Sending with the Worker's `FLAREMAIL_CF_API_TOKEN`; `manual` only records the domain. |
 | `GET /v1/domains/{domain}` | admins | `Domain`. `{domain}` is the ID or the name. |
 | `PATCH /v1/domains/{domain}` | admins | `{ "catch_all_mailbox_id": … \| null }`. |
 | `POST /v1/domains/{domain}/setup` | owner | Runs setup again. |
 | `DELETE /v1/domains/{domain}` | owner | Removes the domain and its addresses. Mailboxes stay. |
-| `GET /v1/cloudflare/zones` | owner | `Page<CloudflareZone>` visible to `CF_API_TOKEN`. |
+| `GET /v1/cloudflare/zones` | owner | `Page<CloudflareZone>` visible to `FLAREMAIL_CF_API_TOKEN`. |
 | `GET /v1/mailboxes[?scope=admin]` | anyone | Mailboxes the credential can open, or with `scope=admin` those it administers. |
 | `POST /v1/mailboxes` | admins | `CreateMailboxRequest` → `Mailbox`. |
 | `GET /v1/mailboxes/{mailbox}` | openers, admins | `MailboxDetail`, with usage and user IDs. |
@@ -166,7 +168,38 @@ Owners can do everything. Domain administrators manage mailboxes and addresses o
 | `POST /v1/addresses` | admins | `CreateAddressRequest`. An address can deliver to several mailboxes. `+` is not allowed in local parts: `name+tag@` always delivers to `name@`. |
 | `PATCH /v1/addresses/{address}` | admins | `{ "mailbox_ids": [...] }`. |
 | `DELETE /v1/addresses/{address}` | admins | Removes the address. |
-| `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{user}`, `DELETE /v1/users/{user}` | owner | People who can sign in to the web inbox, their role, mailboxes and domains. A deployment always keeps one owner. |
+| `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{user}`, `DELETE /v1/users/{user}` | owner | People who can sign in to the web inbox, their role, mailboxes and domains. A deployment always keeps one owner. When setup created the Access application, adding or removing someone also updates its Access policy. |
+| `GET /v1/proxy` | owner | `ProxySettings`: the proxy's hostname and server, the API address it uses, and the command that installs it. |
+| `GET /v1/proxy/hostname-check?hostname=&ipv4=[&ipv6=]` | owner | `ProxyHostnameCheck`: whether the name can point at the server, and which records that replaces. Changes nothing. |
+| `PUT /v1/proxy` | owner | `ProxyServerRequest` → `ProxySettings`. Points the name at the server with DNS-only A (and AAAA) records through `FLAREMAIL_CF_API_TOKEN`, replacing others of those types, and removes the records it made for a previous name. |
+| `POST /v1/proxy/test` | owner | `ProxyTestResult`. The Worker connects to the proxy on 993, 995, 465 and 587 (STARTTLS) with certificate checks, looks the name up in public DNS, and tries a login meant to fail, which the proxy can only refuse after reaching this API. Takes up to about 40 seconds the first time, while the proxy gets its certificate. |
+
+### The proxy's install script
+
+API hostnames serve two files without a credential, for `curl -fsSL https://<api hostname>/proxy/install.sh | sudo sh` on the proxy's server:
+
+| Path | Is |
+| --- | --- |
+| `GET /proxy/install.sh` | A shell script with the proxy's hostname and this API hostname filled in. It installs Docker if needed, builds the proxy's image from the source below, and starts the container on ports 80, 993, 995, 465 and 587. Running it again updates the proxy. |
+| `GET /proxy/source.tar.gz` | The proxy's source (`apps/proxy`), packed by the web build, as a Docker build context. |
+
+## Setup
+
+A new deployment is set up in the browser on its `workers.dev` address ([design, section 10.2](system-design.md#102-first-run-setup)). Until setup finishes, every hostname but the web hostname serves the setup pages, and `/` redirects to `/onboarding`.
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /v1/onboarding` | No credential. `OnboardingStatus`: whether setup is done, whether the token secret is set, and, for a browser with a setup session, `OnboardingSetup` (account, Zero Trust team, the token's permissions). |
+| `POST /v1/onboarding/session` | No credential. `{ "token" }`: the API token the Worker was deployed with, compared with `FLAREMAIL_CF_API_TOKEN` and never stored. Sets an `HttpOnly`, `SameSite=Strict` cookie for 24 hours that acts as the owner on this hostname until setup finishes. `403` for another token; 10 tries per client IP and 100 in all per 15 minutes. |
+| `PUT /v1/onboarding/owner` | `{ "email" }`: the owner, who signs in to the web inbox with that address. |
+| `GET /v1/onboarding/domain-check?name=` | `DomainCheck`: whether a domain can receive mail here. |
+| `GET /v1/onboarding/hostname-check?hostname=` | Whether the web inbox can be served at a hostname. |
+| `POST /v1/onboarding/team` | `CreateTeamRequest`: creates the account's Zero Trust team when it has none. |
+| `POST /v1/onboarding/web-address` | `WebAddressRequest`: makes the hostname a Custom Domain of the Worker and the web hostname. |
+| `POST /v1/onboarding/access` | `AccessSetupRequest`. Empty: creates the Access application on the web hostname, with a reusable policy listing flaremail's people, and turns on one-time PIN. With `team_domain` and `aud`: uses an application made by hand. |
+| `POST /v1/onboarding/finish` | Needs an owner, a web hostname and Access. Ends setup: the cookie is cleared and `workers.dev` serves only the API again. → `OnboardingFinishResponse`. |
+
+With the setup session the browser also uses the owner's endpoints: domains, mailboxes, people, defaults and the proxy. It cannot open mail. After setup, `POST /v1/onboarding/session` answers `409` and the cookie no longer works; on the web hostname, `/v1/onboarding/*` answers `403`.
 
 ## Credentials
 

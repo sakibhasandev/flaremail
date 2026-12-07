@@ -7,6 +7,7 @@ import type {
   ApiKey,
   AppPassword,
   CloudflareZone,
+  DeploymentDefaults,
   Domain,
   Folder,
   ImportJob,
@@ -15,8 +16,10 @@ import type {
   Me,
   MessageDetail,
   MessageSummary,
+  OnboardingStatus,
   OutboundMessage,
   Page,
+  ProxySettings,
   SenderRule,
   SetupStatus,
   User,
@@ -25,6 +28,7 @@ import type {
 import { CATEGORIES, type Category } from "@flaremail/api";
 import { api } from "./api";
 import { STARRED } from "./format";
+import { setDeploymentDefaults } from "./display";
 
 export const keys = {
   me: ["me"] as const,
@@ -40,7 +44,11 @@ const mbPath = (mb: string) => `/v1/mailboxes/${encodeURIComponent(mb)}`;
 
 export const meQuery = queryOptions({
   queryKey: keys.me,
-  queryFn: () => api<Me>("/v1/me"),
+  queryFn: async () => {
+    const me = await api<Me>("/v1/me");
+    setDeploymentDefaults(me.defaults);
+    return me;
+  },
   staleTime: 60_000,
 });
 
@@ -176,6 +184,22 @@ export const usersQuery = queryOptions({
 export const setupQuery = queryOptions({
   queryKey: [...keys.admin, "setup"] as const,
   queryFn: () => api<SetupStatus>("/v1/setup"),
+});
+
+export const defaultsQuery = queryOptions({
+  queryKey: [...keys.admin, "defaults"] as const,
+  queryFn: () => api<DeploymentDefaults>("/v1/defaults"),
+});
+
+export const proxyQuery = queryOptions({
+  queryKey: [...keys.admin, "proxy"] as const,
+  queryFn: () => api<ProxySettings>("/v1/proxy"),
+});
+
+export const onboardingQuery = queryOptions({
+  queryKey: ["onboarding"] as const,
+  queryFn: () => api<OnboardingStatus>("/v1/onboarding"),
+  staleTime: Infinity,
 });
 
 export const zonesQuery = queryOptions({

@@ -17,6 +17,12 @@
       "dependsOn": ["^build"],
       "outputs": []
     },
+    // The web build also packs the proxy's source (apps/web/proxy-source.ts).
+    "@flaremail/web#build": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", ".env*", "$TURBO_ROOT$/apps/proxy/**"],
+      "outputs": ["dist/**"]
+    },
     "@flaremail/worker#test": {
       "dependsOn": ["^build", "@flaremail/web#build"],
       "outputs": []

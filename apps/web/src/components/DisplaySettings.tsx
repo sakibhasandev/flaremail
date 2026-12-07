@@ -1,10 +1,12 @@
 // Pickers for how the inbox looks, with small drawings of each choice as in
-// Gmail's quick settings. Used in the quick settings panel and in Settings.
+// Gmail's quick settings. Used in the quick settings panel and in Settings,
+// where they change this browser's preferences, and in setup and Admin, where
+// they are given a `value` and `onChange` and change the deployment's defaults.
 
 import type { ReactNode } from "react";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import { Radio } from "@base-ui/react/radio";
-import { Check, FileText, Mail, Star } from "./icons";
+import { Check, FileText, Mail, SplitHorizontal, SplitVertical, Star } from "./icons";
 import {
   BACKDROPS,
   chooseLook,
@@ -16,6 +18,8 @@ import {
   type Backdrop,
   type Density,
   type InboxType,
+  type Look,
+  type ReadingPane,
 } from "../lib/display";
 import { useTheme, type Theme } from "../lib/theme";
 import { cx, Tip } from "./ui";
@@ -97,10 +101,12 @@ const DENSITIES: { value: Density; label: string; drawing: ReactNode }[] = [
   },
 ];
 
-export function DensityOptions() {
-  const value = density.use();
+/** This browser's density, or with `value` and `onChange`, any. */
+export function DensityOptions({ value, onChange }: { value?: Density; onChange?: (d: Density) => void }) {
+  const own = density.use();
+  const set = onChange ?? density.set;
   return (
-    <RadioGroup aria-label="Density" value={value} onValueChange={(v) => density.set(v as Density)} className="flex flex-col gap-0.5">
+    <RadioGroup aria-label="Density" value={value ?? own} onValueChange={(v) => set(v as Density)} className="flex flex-col gap-0.5">
       {DENSITIES.map((d) => (
         <OptionRow key={d.value} value={d.value} label={d.label}>
           {d.drawing}
@@ -143,13 +149,72 @@ const INBOX_TYPES: { value: InboxType; label: string; drawing: ReactNode }[] = [
   },
 ];
 
-export function InboxTypeOptions() {
-  const value = inboxType.use();
+export function InboxTypeOptions({ value, onChange }: { value?: InboxType; onChange?: (t: InboxType) => void }) {
+  const own = inboxType.use();
+  const set = onChange ?? inboxType.set;
   return (
-    <RadioGroup aria-label="Inbox type" value={value} onValueChange={(v) => inboxType.set(v as InboxType)} className="flex flex-col gap-0.5">
+    <RadioGroup aria-label="Inbox type" value={value ?? own} onValueChange={(v) => set(v as InboxType)} className="flex flex-col gap-0.5">
       {INBOX_TYPES.map((t) => (
         <OptionRow key={t.value} value={t.value} label={t.label}>
           {t.drawing}
+        </OptionRow>
+      ))}
+    </RadioGroup>
+  );
+}
+
+/** A drawing of the list and an open message side by side, one above the other, or the list alone. */
+function PaneDrawing({ split }: { split: ReadingPane }) {
+  if (split === "none") {
+    return (
+      <>
+        <RowDrawing width="75%" />
+        <RowDrawing width="60%" />
+        <RowDrawing width="70%" />
+      </>
+    );
+  }
+  return (
+    <span className={cx("flex flex-1", split === "vertical" ? "flex-row" : "flex-col")}>
+      <span className={cx("flex flex-1 flex-col", split === "vertical" ? "border-r border-line" : "border-b border-line")}>
+        <RowDrawing width="70%" />
+        <RowDrawing width="55%" />
+      </span>
+      <span className="flex flex-1 flex-col justify-center gap-1 px-2">
+        {bar("80%")}
+        {bar("60%")}
+      </span>
+    </span>
+  );
+}
+
+const PANES: { value: ReadingPane; label: ReactNode }[] = [
+  { value: "none", label: "No split" },
+  {
+    value: "vertical",
+    label: (
+      <span className="inline-flex items-center gap-1.5">
+        <SplitVertical className="size-4 text-muted" aria-hidden /> Right of inbox
+      </span>
+    ),
+  },
+  {
+    value: "horizontal",
+    label: (
+      <span className="inline-flex items-center gap-1.5">
+        <SplitHorizontal className="size-4 text-muted" aria-hidden /> Below inbox
+      </span>
+    ),
+  },
+];
+
+/** Where an open message shows, as Gmail's reading pane. Only for the deployment's defaults. */
+export function ReadingPaneOptions({ value, onChange }: { value: ReadingPane; onChange: (p: ReadingPane) => void }) {
+  return (
+    <RadioGroup aria-label="Reading pane" value={value} onValueChange={(v) => onChange(v as ReadingPane)} className="flex flex-col gap-0.5">
+      {PANES.map((p) => (
+        <OptionRow key={p.value} value={p.value} label={p.label}>
+          <PaneDrawing split={p.value} />
         </OptionRow>
       ))}
     </RadioGroup>
@@ -178,17 +243,40 @@ const GROUPS: { kind: LookOption["kind"]; title: string }[] = [
   { kind: "color", title: "Solid colors" },
 ];
 
+export interface LookValue {
+  look: Look;
+  /** The text background, while `look` is a background. */
+  pane: Theme;
+}
+
 /**
  * Themes as a grid of pictures: the first `limit`, or all of them under headings
  * with `grouped`. With a background chosen, Gmail's text background follows.
+ * Without `value` and `onChange`, it shows and changes this browser's theme.
  */
-export function ThemeOptions({ limit, grouped, className }: { limit?: number; grouped?: boolean; className?: string }) {
-  const look = useLook(useTheme());
-  const pane = textBackground.use();
+export function ThemeOptions({
+  limit,
+  grouped,
+  className,
+  value,
+  onChange,
+}: {
+  limit?: number;
+  grouped?: boolean;
+  className?: string;
+  value?: LookValue;
+  onChange?: (value: LookValue) => void;
+}) {
+  const ownLook = useLook(useTheme());
+  const ownPane = textBackground.use();
+  const look = value?.look ?? ownLook;
+  const pane = value?.pane ?? ownPane;
+  const pick = (v: string) => (onChange ? onChange({ look: v, pane }) : chooseLook(v));
+  const pickPane = (t: Theme) => (onChange ? onChange({ look, pane: t }) : chooseTextBackground(t));
   const grid = cx("grid gap-2.5", className);
   return (
     <div className="flex flex-col gap-4">
-      <RadioGroup aria-label="Theme" value={look} onValueChange={(v) => chooseLook(v as string)} className={grouped ? "flex flex-col gap-5" : grid}>
+      <RadioGroup aria-label="Theme" value={look} onValueChange={(v) => pick(v as string)} className={grouped ? "flex flex-col gap-5" : grid}>
         {grouped
           ? GROUPS.map((g) => (
               <div key={g.kind} role="group" aria-labelledby={`theme-group-${g.kind}`}>
@@ -204,13 +292,15 @@ export function ThemeOptions({ limit, grouped, className }: { limit?: number; gr
             ))
           : LOOKS.slice(0, limit).map((l) => <LookTile key={l.id} look={l} pane={pane} />)}
       </RadioGroup>
-      {look !== "light" && look !== "dark" && <TextBackgroundOptions value={pane} className={grouped ? undefined : "px-2"} />}
+      {look !== "light" && look !== "dark" && (
+        <TextBackgroundOptions value={pane} onChange={pickPane} className={grouped ? undefined : "px-2"} />
+      )}
     </div>
   );
 }
 
 /** Gmail's "Text background": a light or a dark panel over the background. */
-function TextBackgroundOptions({ value, className }: { value: Theme; className?: string }) {
+function TextBackgroundOptions({ value, onChange, className }: { value: Theme; onChange: (t: Theme) => void; className?: string }) {
   return (
     <div className={cx("flex items-center justify-between gap-4", className)}>
       <span id="text-background-label" className="text-sm">
@@ -219,7 +309,7 @@ function TextBackgroundOptions({ value, className }: { value: Theme; className?:
       <RadioGroup
         aria-labelledby="text-background-label"
         value={value}
-        onValueChange={(v) => chooseTextBackground(v as Theme)}
+        onValueChange={(v) => onChange(v as Theme)}
         className="flex gap-2"
       >
         {(["light", "dark"] as const).map((t) => (

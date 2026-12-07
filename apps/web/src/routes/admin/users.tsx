@@ -4,7 +4,7 @@ import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tansta
 import { AlertTriangle, Users } from "../../components/icons";
 import type { CreateUserRequest, Role, UpdateUserRequest, User } from "@flaremail/api";
 import { api } from "../../lib/api";
-import { adminMailboxesQuery, domainsQuery, keys, meQuery, usersQuery } from "../../lib/queries";
+import { adminMailboxesQuery, domainsQuery, keys, meQuery, setupQuery, usersQuery } from "../../lib/queries";
 import { relativeTime } from "../../lib/format";
 import {
   Avatar,
@@ -41,6 +41,7 @@ const ROLE_LABELS: Record<Role, string> = { owner: "Owner", domain_admin: "Domai
 function People() {
   const { data: me } = useSuspenseQuery(meQuery);
   const list = useQuery(usersQuery);
+  const managed = useQuery(setupQuery).data?.access.managed_policy ?? false;
   const mailboxes = useQuery(adminMailboxesQuery);
   const [editing, setEditing] = useState<User | "new" | null>(null);
   const mailboxName = (id: string) => mailboxes.data?.find((m) => m.id === id)?.display_name ?? id;
@@ -49,10 +50,17 @@ function People() {
       <PageHeader
         title="People"
         description={
-          <>
-            Who can sign in to the web inbox, and which mailboxes they can open. Also add each person's address to the Access policy of
-            the web hostname in Cloudflare Zero Trust, or Access will not let them in.
-          </>
+          managed ? (
+            <>
+              Who can sign in to the web inbox, and which mailboxes they can open. flaremail adds and removes them in the Cloudflare Access
+              policy too.
+            </>
+          ) : (
+            <>
+              Who can sign in to the web inbox, and which mailboxes they can open. Also add each person's address to the Access policy of
+              the web hostname in Cloudflare Zero Trust, or Access will not let them in.
+            </>
+          )
         }
         actions={
           <Button variant="primary" onClick={() => setEditing("new")}>
@@ -130,7 +138,7 @@ function UserDialog({ user, onClose }: { user: User | null; onClose: () => void 
       const body: CreateUserRequest = { email: email.trim().toLowerCase(), role, mailbox_ids: mailboxIds, domain_ids: domains };
       return api<User>("/v1/users", { method: "POST", body });
     },
-    onSuccess: (u) => done(user ? `Saved ${u.email}.` : `Added ${u.email}. Add the address to the Access policy too.`),
+    onSuccess: (u) => done(user ? `Saved ${u.email}.` : `Added ${u.email}.`),
   });
   const remove = useMutation({
     mutationFn: () => api(`/v1/users/${user!.id}`, { method: "DELETE" }),

@@ -6,7 +6,9 @@ import { ApiError, errorMessage } from "../lib/api";
 import { Button, Loading } from "../components/ui";
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
-  loader: ({ context }) => context.queryClient.ensureQueryData(meQuery),
+  // Setup runs before there is anyone to be: its page asks for nothing here.
+  loader: ({ context, location }) =>
+    location.pathname.startsWith("/onboarding") ? null : context.queryClient.ensureQueryData(meQuery),
   component: Outlet,
   pendingComponent: () => (
     <div className="flex h-full items-center justify-center">
@@ -47,7 +49,7 @@ function RootError({ error, reset }: ErrorComponentProps) {
     return (
       <FullPage icon={<Lock className="size-5" />} title="Sign-in is not set up yet">
         <p>{error.message}</p>
-        <p>The owner sets ACCESS_TEAM_DOMAIN and ACCESS_AUD on the Worker. See the README.</p>
+        <p>The owner finishes setup on the Worker's workers.dev address, which sets up sign-in. See the README.</p>
       </FullPage>
     );
   }

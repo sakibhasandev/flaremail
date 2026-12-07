@@ -1,10 +1,10 @@
 // Sets up a domain for flaremail with the Cloudflare API: Email Routing to
 // the Worker, Email Sending, its settings and its delivery events.
 
-import type { DomainSetupStep } from "@flaremail/api";
+import type { DomainCheck, DomainSetupStep } from "@flaremail/api";
 import type { AppEnv } from "../env";
 import type { DomainRow } from "../directory/directory";
-import { accountId, cf, CloudflareApiError, findZone, workerName } from "./api";
+import { accountId, cf, CloudflareApiError, findZone, hasApiToken, workerName } from "./api";
 
 export const EMAIL_EVENTS_QUEUE = "flaremail-email-events";
 
@@ -45,6 +45,44 @@ async function dnsRecords(env: AppEnv, zoneId: string, type: string, name: strin
 
 function alreadyDone(err: unknown): boolean {
   return err instanceof CloudflareApiError && /already|exist/i.test(err.message);
+}
+
+/**
+ * What setting a domain up would run into, without changing anything: the checks of the
+ * setup's first step, and the warnings it would give.
+ */
+export async function checkDomain(env: AppEnv, name: string): Promise<Omit<DomainCheck, "added">> {
+  const out = { name, zone_name: null as string | null, problems: [] as string[], warnings: [] as string[] };
+  const zone = await findZone(env, name);
+  if (!zone) {
+    out.problems.push(`No zone in this Cloudflare account contains ${name}.`);
+    return out;
+  }
+  out.zone_name = zone.name;
+  if (zone.status !== "active") {
+    out.problems.push(`The zone ${zone.name} is ${zone.status}, not active. Finish adding it to Cloudflare first.`);
+    return out;
+  }
+  const mx = await dnsRecords(env, zone.id, "MX", name);
+  const foreign = mx.filter((r) => !/\.mx\.cloudflare\.net\.?$/i.test(r.content));
+  if (foreign.length) {
+    out.problems.push(
+      `${name} receives mail elsewhere today (MX ${foreign.map((r) => r.content).join(", ")}). Email Routing needs to be its only mail server: remove those MX records in Cloudflare DNS first, once you are ready to move.`,
+    );
+  }
+  const spf = (await dnsRecords(env, zone.id, "TXT", name)).filter((r) => /v=spf1/i.test(r.content));
+  if (spf.length && !spf.some((r) => /_spf\.mx\.cloudflare\.net/i.test(r.content))) {
+    out.warnings.push(`${name} already has an SPF record. You will need to add "include:_spf.mx.cloudflare.net" to it by hand.`);
+  }
+  if ((await dnsRecords(env, zone.id, "TXT", `_dmarc.${name}`)).length === 0) {
+    out.warnings.push(
+      "Cloudflare will add a DMARC record with p=reject. If another service also sends mail for this domain, make sure its mail passes DMARC.",
+    );
+  }
+  if (zone.name !== name) {
+    out.warnings.push(`${name} is a subdomain, so flaremail adds a routing rule for each address instead of a catch-all.`);
+  }
+  return out;
 }
 
 export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<SetupOutcome> {
@@ -113,13 +151,14 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
     });
   } else {
     try {
+      const worker = await workerName(env);
       await cf(env, "PUT", `/zones/${zone.id}/email/routing/rules/catch_all`, {
         name: "flaremail",
         enabled: true,
         matchers: [{ type: "all" }],
-        actions: [{ type: "worker", value: [workerName(env)] }],
+        actions: [{ type: "worker", value: [worker] }],
       });
-      steps.push({ step: "routing_rule", status: "done", detail: `Catch-all to the ${workerName(env)} Worker.` });
+      steps.push({ step: "routing_rule", status: "done", detail: `Catch-all to the ${worker} Worker.` });
     } catch (err) {
       steps.push({ step: "routing_rule", status: "failed", detail: message(err) });
       return out;
@@ -238,7 +277,7 @@ export function manualSetup(domainName: string, zoneName: string | null): SetupO
 
 /** Turns off the domain's catch-all rule when the domain is removed. */
 export async function teardownDomain(env: AppEnv, domain: DomainRow): Promise<void> {
-  if (!env.CF_API_TOKEN || !domain.zone_id || domain.zone_name !== domain.name) return;
+  if (!(await hasApiToken(env)) || !domain.zone_id || domain.zone_name !== domain.name) return;
   await cf(env, "PUT", `/zones/${domain.zone_id}/email/routing/rules/catch_all`, {
     name: "flaremail",
     enabled: false,
@@ -248,18 +287,18 @@ export async function teardownDomain(env: AppEnv, domain: DomainRow): Promise<vo
 }
 
 export async function createAddressRule(env: AppEnv, domain: DomainRow, address: string): Promise<string | null> {
-  if (!env.CF_API_TOKEN || !domain.zone_id) return null;
+  if (!(await hasApiToken(env)) || !domain.zone_id) return null;
   const rule = await cf<{ id: string }>(env, "POST", `/zones/${domain.zone_id}/email/routing/rules`, {
     name: `flaremail ${address}`,
     enabled: true,
     matchers: [{ type: "literal", field: "to", value: address }],
-    actions: [{ type: "worker", value: [workerName(env)] }],
+    actions: [{ type: "worker", value: [await workerName(env)] }],
   });
   return rule.id;
 }
 
 export async function deleteAddressRule(env: AppEnv, domain: DomainRow, ruleId: string): Promise<void> {
-  if (!env.CF_API_TOKEN || !domain.zone_id) return;
+  if (!(await hasApiToken(env)) || !domain.zone_id) return;
   try {
     await cf(env, "DELETE", `/zones/${domain.zone_id}/email/routing/rules/${ruleId}`);
   } catch (err) {

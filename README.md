@@ -20,10 +20,21 @@ How it fits together, and why, is in [docs/system-design.md](docs/system-design.
 - A Cloudflare account on the **Workers Paid** plan. On the Free plan, Email Sending only delivers to verified addresses.
 - Each domain you want to use must be a zone in that account, using Cloudflare DNS, with no other mail provider's MX records.
 - Email Sending is in beta and meant for transactional mail. Cloudflare has not said whether person-to-person mail is acceptable use, and the daily quota is not published ([open question 8](docs/system-design.md#to-decide)). Keep that in mind before moving important mail.
+- For mail apps (optional): any small Linux server with a public IP address, such as a VPS.
 
 ## Deploy
 
-1. Click **Deploy to Cloudflare**. It copies the repository into your GitHub or GitLab account, creates the D1 database, R2 bucket, Durable Object and queues, builds the web inbox and deploys the Worker. It asks for `OWNER_EMAIL`: the address you will sign in with. Use an address **outside** the domains you will add to flaremail.
+1. **Create an API token.** flaremail sets itself up in your account with it. [Open Cloudflare's token page with flaremail's permissions ticked](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22zone_settings%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22queues%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access_acct%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=flaremail), then add **Email Routing Rules: Edit** and **Email Sending: Edit** yourself; the page cannot tick those two. Keep a copy of the token.
+
+   | Permission | Used to |
+   | --- | --- |
+   | Zone Read, DNS Edit | Find your domains, check their records, and point the mail server's name at your server. |
+   | Zone Settings Edit, Email Routing Rules Edit, Email Sending Edit | Turn on Email Routing and Email Sending for each domain. |
+   | Workers Scripts Edit, Workers Routes Edit | Serve the web inbox on a hostname of yours. |
+   | Queues Edit | Receive delivery events from Email Sending. |
+   | Access: Apps and Policies Edit; Access: Organizations, Identity Providers, and Groups Edit | Put Cloudflare Access in front of the web inbox, keep its list of people in step with flaremail's, and turn on one-time PIN sign-in. |
+
+2. **Deploy.** Click **Deploy to Cloudflare**. It copies the repository into your GitHub or GitLab account, creates the D1 database, R2 bucket, Durable Objects and queues, builds the web inbox and deploys the Worker. When it asks for `FLAREMAIL_CF_API_TOKEN`, paste the token. Leave the other variables empty.
 
    Or deploy from your machine:
 
@@ -35,44 +46,43 @@ How it fits together, and why, is in [docs/system-design.md](docs/system-design.
    npx wrangler queues create flaremail-events
    npx wrangler queues create flaremail-email-events
    pnpm run deploy                           # builds, applies D1 migrations, deploys
+   npx wrangler secret put FLAREMAIL_CF_API_TOKEN
    ```
 
-2. **Hostnames.** In the Worker's settings, add two Custom Domains on one of your zones, for example `webmail.example.com` for the web inbox and `mailapi.example.com` for the API. The web hostname accepts only Cloudflare Access; every other hostname, including `workers.dev`, accepts only API keys and proxy tokens.
+3. **Set up.** Open the Worker's `workers.dev` address, such as `https://flaremail.you.workers.dev`. Anyone could open it, so it first asks for the token again, to tell that it is you; it compares the two and stores neither. Then it asks for:
 
-3. **Access.** In Cloudflare Zero Trust, create a self-hosted Access application for the web hostname only, with an Allow policy that includes your email address. Set its cookie to `SameSite=Lax` and `HttpOnly`. Copy the application's audience (AUD) tag.
+   - **Domain**: the domain to receive mail on.
+   - **You**: the address you sign in with, outside that domain, and your own mailbox's address.
+   - **People**: others to add, each with a mailbox of their own or a share of yours.
+   - **Default settings** and **Theme**: how the web inbox starts out for everyone, and what new mailboxes get.
+   - **Sign-in**: the web inbox's address, such as `webmail.example.com`, and a Zero Trust team name if the account has none.
+   - **Mail apps** (optional): see below.
 
-4. **Variables.** In the Worker's settings, set:
+   Then it sets everything up while you watch: Email Routing and Email Sending for the domain, the people and mailboxes, a Custom Domain for the web inbox, and a Cloudflare Access application with one-time PIN sign-in whose policy lists your people. A step that fails says why and can be run again.
 
-   | Variable | Value |
-   | --- | --- |
-   | `WEB_HOSTNAME` | `webmail.example.com` |
-   | `ACCESS_TEAM_DOMAIN` | `yourteam.cloudflareaccess.com` |
-   | `ACCESS_AUD` | the audience tag from step 3 |
-   | `OWNER_EMAIL` | set by the button |
-   | `CF_ACCOUNT_ID` | optional; found from the API token otherwise |
+4. **Sign in.** Open the web inbox. Access emails you a code, and you are in. From now on the `workers.dev` address serves only the API.
 
-   Until these are set, the web hostname refuses every request.
+**People.** Add and remove them under **Admin → People**; flaremail updates the Access policy to match. Don't let people sign in with an address on a flaremail domain through one-time PIN: whoever can read that mailbox could sign in as them. The admin screen warns about it.
 
-5. **API token (optional, recommended).** Add a secret `CF_API_TOKEN` (`npx wrangler secret put CF_API_TOKEN`) so flaremail can set up each domain for you and send mail apps' messages in one call. It needs, for the zones you will use: Zone Read, DNS Read, Zone Settings Edit, Email Routing Rules Edit, Email Sending Edit; and for the account: Queues Read and Event Subscriptions Edit. Without it, you turn on Email Routing and Email Sending per domain in the dashboard, and the web inbox's domain page lists each step.
-
-6. **Sign in.** Open the web hostname. Access signs you in, and flaremail makes `OWNER_EMAIL` the owner. Under **Admin**, add your first domain and create a mailbox with yourself as one of its people.
-
-7. **More people.** Add them under **Admin → People**, and add the same addresses to the Access policy. Access needs an identity provider they can use, such as one-time PIN, Google or GitHub. Don't let people sign in with an address on a flaremail domain through one-time PIN: whoever can read that mailbox could sign in as them.
+**If something goes wrong.** Setup keeps what it chose in the D1 database, and Worker variables take precedence, so you can always override it: set `WEB_HOSTNAME`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD` (and `OWNER_EMAIL` to let a new owner sign in) in the Worker's settings. To run setup again, run `npx wrangler d1 execute flaremail --remote --command "DELETE FROM settings WHERE key = 'setup_completed_at'"` and open the `workers.dev` address. If you lose the token, create a new one and replace the secret.
 
 ## Mail apps
 
-Run the proxy on a server you control, with a DNS-only record (not proxied) such as `mail.example.com` pointing at it:
+Apple Mail, Outlook, Thunderbird and phones reach flaremail through its proxy, which you run on a server of yours. It stores no mail: it turns IMAP, POP3 and SMTP into calls to the Worker's API ([apps/proxy](apps/proxy/README.md)).
 
-```sh
-docker run -d --name flaremail-proxy --restart unless-stopped \
-  -p 993:993 -p 995:995 -p 465:465 -p 587:587 -p 80:80 \
-  -e PROXY_HOSTNAME=mail.example.com \
-  -e FLAREMAIL_API_URL=https://mailapi.example.com \
-  -v flaremail-proxy:/data \
-  flaremail/proxy
-```
+Set it up on setup's **Mail apps** page, or later under **Admin → Mail apps**:
 
-Build the image first with `docker build -t flaremail/proxy apps/proxy`. Its settings, including using a certificate you already have, are in [apps/proxy/README.md](apps/proxy/README.md). It obtains its own Let's Encrypt certificate on port 80 and stores nothing else. Then, in the web inbox, open **Settings → Mail apps**, create an app password, and set up the mail app with your full address as the username and `mail.example.com` as the server: IMAP on 993 (SSL/TLS) or POP3 on 995, and SMTP on 465 (SSL/TLS) or 587 (STARTTLS).
+1. Enter the server's public IP address. flaremail points a name such as `mail.example.com` at it, with a DNS-only record.
+2. Run the command it shows on the server, as root:
+
+   ```sh
+   curl -fsSL https://flaremail.you.workers.dev/proxy/install.sh | sudo sh
+   ```
+
+   It installs Docker if needed, builds the proxy from the source your deployment serves, and starts it on ports 80 (for its Let's Encrypt certificate), 993, 995, 465 and 587. If your provider has a firewall of its own, allow those ports there. Run it again later to update the proxy.
+3. Click **Test the proxy**. flaremail connects to it like a mail app on every port, checks the certificate, and checks that the proxy reaches the API.
+
+Each person then creates an app password in the web inbox under **Settings → Mail apps**, and sets up their mail app with their full address as the username and the proxy's name as the server: IMAP on 993 (SSL/TLS) or POP3 on 995, and SMTP on 465 (SSL/TLS) or 587 (STARTTLS).
 
 ## Develop
 
@@ -86,6 +96,8 @@ pnpm dev
 
 `pnpm dev` starts the Worker on http://localhost:8787 and the web inbox on http://localhost:5173. Locally, `localhost` is the web hostname and you are signed in as `owner@example.com` without Access (`DEV_AUTH_EMAIL`, which only works on `localhost`). `127.0.0.1:8787` acts as the API hostname.
 
+To try setup (onboarding) from the start, run `pnpm dev:setup`. It builds the web inbox and starts a second Worker on http://localhost:8788 with an empty database of its own, pointed at a stand-in for the Cloudflare API ([scripts/dev-cloudflare.mjs](scripts/dev-cloudflare.mjs)) that logs what setup would change in a real account; nothing reaches Cloudflare. Paste `local-setup-token` as the token, pick the zone `flaremail.localhost`, and keep `owner@example.com` as your sign-in address. Afterwards the inbox opens at http://webmail.flaremail.localhost:8788 (browsers send names under `.localhost` to your machine). Each run starts over; `pnpm dev` and its data are left alone.
+
 Deliver a test message to the local Worker:
 
 ```sh
@@ -97,6 +109,7 @@ Messages sent locally are written as `.eml` files under `.wrangler/tmp/`.
 
 | Command | Does |
 | --- | --- |
+| `pnpm dev:setup` | A fresh local Worker for trying setup, with a stand-in Cloudflare API. |
 | `pnpm test` | Worker tests in the Workers runtime (`apps/worker/test`). |
 | `pnpm check-types` | Type-checks every package. |
 | `pnpm build` | Builds the web inbox into `apps/web/dist`, which the Worker serves. |

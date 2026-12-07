@@ -181,7 +181,7 @@ function canSeeWebhook(auth: AuthContext, row: WebhookRow): boolean {
 }
 
 function requireWebhookManager(auth: AuthContext): void {
-  if (auth.kind === "proxy") throw forbidden();
+  if (auth.kind === "proxy" || auth.kind === "setup") throw forbidden();
   if (auth.kind === "access") requireUser(auth);
   if (auth.kind === "api_key" && !auth.permissions.has("manage")) throw forbidden("This API key lacks the manage permission.");
 }

@@ -3,6 +3,7 @@
 
 import type { Permission } from "@flaremail/api";
 import type { AppEnv } from "../env";
+import { getConfig, saveSettings, SETTING } from "../config";
 import {
   allMailboxIds,
   domainIdsOfMailbox,
@@ -23,7 +24,10 @@ import { verifyProxyToken } from "./tokens";
 export type AuthContext =
   | { kind: "access"; email: string; user: UserRow | null }
   | { kind: "api_key"; key: ApiKeyRow; permissions: Set<Permission> }
-  | { kind: "proxy"; mailboxId: string; appPasswordId: string; userId: string };
+  | { kind: "proxy"; mailboxId: string; appPasswordId: string; userId: string }
+  // The browser setting up a new deployment (see http/routes/onboarding.ts). It administers
+  // domains, mailboxes and people like the owner, and opens no mail.
+  | { kind: "setup" };
 
 /** What a mailbox operation needs: `write` covers flags, moves, deletes, folders and imports. */
 export type MailboxNeed = "read" | "send" | "write";
@@ -33,8 +37,9 @@ export const API_KEY_PREFIX = "fmk_";
 /** Resolves an Access identity to a flaremail user, creating the owner at the owner's first sign-in. */
 export async function accessAuth(env: AppEnv, email: string): Promise<AuthContext> {
   let user = await getUserByEmail(env.DB, email);
-  const ownerEmail = env.OWNER_EMAIL?.trim().toLowerCase();
-  if (!user && ownerEmail && email === ownerEmail) {
+  const config = await getConfig(env);
+  // A deployment set up by hand, without onboarding: OWNER_EMAIL becomes the owner at first sign-in.
+  if (!user && config.ownerEmail && email === config.ownerEmail) {
     const hasOwner = await env.DB.prepare("SELECT 1 FROM users WHERE role = 'owner' LIMIT 1").first();
     if (!hasOwner) {
       const now = Date.now();
@@ -45,6 +50,11 @@ export async function accessAuth(env: AppEnv, email: string): Promise<AuthContex
         .run();
       user = await getUserByEmail(env.DB, email);
     }
+  }
+  // The owner got here through Access, so the deployment works: setup, if it ever ran, is over,
+  // and the workers.dev address must no longer offer it.
+  if (user?.role === "owner" && !config.setupComplete) {
+    await saveSettings(env, { [SETTING.setupCompletedAt]: String(Date.now()) });
   }
   if (user && (!user.last_sign_in_at || Date.now() - user.last_sign_in_at > 60 * 60 * 1000)) {
     await env.DB.prepare("UPDATE users SET last_sign_in_at = ? WHERE id = ?").bind(Date.now(), user.id).run();
@@ -77,6 +87,7 @@ export function requireUser(auth: AuthContext): UserRow {
 }
 
 export function isOwner(auth: AuthContext): boolean {
+  if (auth.kind === "setup") return true;
   if (auth.kind === "access") return auth.user?.role === "owner";
   if (auth.kind === "api_key") return auth.key.scope_type === "deployment" && auth.permissions.has("manage");
   return false;
@@ -120,6 +131,8 @@ export async function openableMailboxIds(env: AppEnv, auth: AuthContext): Promis
       return auth.user ? userMailboxIds(env.DB, auth.user.id) : [];
     case "proxy":
       return [auth.mailboxId];
+    case "setup":
+      return [];
     case "api_key":
       if (auth.key.scope_type === "deployment") return allMailboxIds(env.DB);
       if (auth.key.scope_type === "domain") return mailboxIdsOnDomains(env.DB, auth.key.scope_id ? [auth.key.scope_id] : []);
@@ -129,6 +142,7 @@ export async function openableMailboxIds(env: AppEnv, auth: AuthContext): Promis
 
 export function credentialPermissions(auth: AuthContext): Permission[] {
   if (auth.kind === "api_key") return [...auth.permissions];
+  if (auth.kind === "setup") return ["manage"];
   return ["read", "send", "manage"];
 }
 
@@ -143,6 +157,7 @@ export async function requireMailbox(
     const perm: Permission = need === "read" ? "read" : need === "send" ? "send" : "manage";
     if (!auth.permissions.has(perm)) throw forbidden(`This API key lacks the ${perm} permission.`);
   }
+  if (auth.kind === "setup") throw forbidden("Mail opens in the web inbox once setup is finished.");
   if (auth.kind === "access") requireUser(auth);
   let allowed: boolean;
   if (auth.kind === "proxy") allowed = auth.mailboxId === mailboxId;

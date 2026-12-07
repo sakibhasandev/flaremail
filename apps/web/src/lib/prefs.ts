@@ -24,7 +24,16 @@ export const themePreference = stored<"dark" | "light">("flaremail:theme");
 export const lastMailbox = stored<string>("flaremail:last-mailbox");
 /** Whether opening a message loads its remote images ("always", the default) or waits to be asked ("ask"). */
 export const imagePreference = stored<"always" | "ask">("flaremail:images");
-export const showImagesByDefault = () => imagePreference.get() !== "ask";
+/** This browser's choice, or the deployment's default (kept in this browser by lib/display). */
+export const showImagesByDefault = () => {
+  const own = imagePreference.get();
+  if (own) return own !== "ask";
+  try {
+    return (JSON.parse(localStorage.getItem("flaremail:defaults") ?? "{}") as { show_images?: boolean }).show_images !== false;
+  } catch {
+    return true;
+  }
+};
 /** Senders whose remote images this browser always shows, when images otherwise wait to be asked. */
 export const trustedImageSenders = {
   list(): string[] {

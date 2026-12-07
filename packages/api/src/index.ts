@@ -45,7 +45,12 @@ export interface Page<T> {
 export type Role = "owner" | "domain_admin" | "member";
 export type Permission = "read" | "send" | "manage";
 export type ScopeType = "deployment" | "domain" | "mailbox";
-export type CredentialType = "access" | "api_key" | "proxy";
+/**
+ * `setup` is the browser that is setting up a new deployment: it proved that it is the owner by
+ * giving the Cloudflare API token set as the Worker's FLAREMAIL_CF_API_TOKEN secret, and acts as the owner
+ * until setup is finished.
+ */
+export type CredentialType = "access" | "api_key" | "proxy" | "setup";
 
 export interface User {
   id: Id;
@@ -85,6 +90,10 @@ export interface Me {
   /** Domains this credential administers. All domains for the owner. */
   admin_domain_ids: Id[];
   permissions: Permission[];
+  /** How the web inbox looks and behaves for people who have not chosen for themselves. */
+  defaults: DeploymentDefaults;
+  /** The proxy's hostname, which mail apps use as their server, once the owner has set it up. */
+  mail_server: string | null;
 }
 
 export interface AppPassword {
@@ -938,7 +947,12 @@ export interface ImportMessageResult {
 /** `GET /v1/setup`: configuration checks for the admin screen. Owner only. */
 export interface SetupStatus {
   web_hostname: string | null;
-  access: { team_domain: string | null; audience_set: boolean };
+  access: {
+    team_domain: string | null;
+    audience_set: boolean;
+    /** flaremail keeps the Access policy's list of people in step with its own. */
+    managed_policy: boolean;
+  };
   owner_email: string | null;
   cloudflare_api: {
     token_set: boolean;
@@ -946,9 +960,186 @@ export interface SetupStatus {
   };
   /** How raw MIME is sent: one REST call for all recipients, or one binding call per recipient. */
   raw_send_mode: "rest" | "binding";
+  /** The proxy's hostname, once set up. */
+  mail_server: string | null;
   domain_count: number;
   mailbox_count: number;
   user_count: number;
+}
+
+// ---------------------------------------------------------------- deployment defaults
+
+/**
+ * `GET`, `PUT /v1/defaults`: how the web inbox looks and behaves for everyone who has not chosen
+ * for themselves in their browser, and what new mailboxes get. Only the owner can change them.
+ */
+export interface DeploymentDefaults {
+  theme: "light" | "dark";
+  /** A background from the web inbox's list, by ID, or null for none. With one, `theme` is its text background. */
+  background: string | null;
+  density: "default" | "comfortable" | "compact";
+  reading_pane: "none" | "vertical" | "horizontal";
+  inbox_type: "default" | "unread" | "starred";
+  /** Categories with their own inbox tab. */
+  inbox_tabs: Category[];
+  /** Whether opening a message loads its remote images, or waits to be asked. */
+  show_images: boolean;
+  /** For new mailboxes. Null means no quota. */
+  mailbox_quota_bytes: number | null;
+  mailbox_daily_send_limit: number;
+}
+
+export const DEFAULT_DEPLOYMENT_DEFAULTS: DeploymentDefaults = {
+  theme: "dark",
+  background: null,
+  density: "default",
+  reading_pane: "none",
+  inbox_type: "default",
+  inbox_tabs: ["promotions", "social", "updates"],
+  show_images: true,
+  mailbox_quota_bytes: null,
+  mailbox_daily_send_limit: 500,
+};
+
+// ---------------------------------------------------------------- onboarding
+
+/**
+ * `GET /v1/onboarding`: where setting up a new deployment stands. Open to anyone on any
+ * hostname but the web inbox's; `setup` is filled in only for the browser that connected.
+ */
+export interface OnboardingStatus {
+  complete: boolean;
+  /** The FLAREMAIL_CF_API_TOKEN secret is set. Onboarding needs it. */
+  token_set: boolean;
+  /** This browser has a setup session. */
+  connected: boolean;
+  setup: OnboardingSetup | null;
+  /** After setup, the web inbox's address. */
+  web_url: string | null;
+}
+
+export interface OnboardingSetup {
+  account: { id: string; name: string };
+  worker_name: string;
+  /** The hostname this page was opened on. It keeps serving the API after setup, for mail apps and other applications. */
+  api_hostname: string;
+  /** OWNER_EMAIL, when the Deploy button asked for it. */
+  owner_email_hint: string | null;
+  owner: User | null;
+  /** The account's Zero Trust organization, which signs people in to the web inbox. Null until it has one. */
+  zero_trust: { team_domain: string; name: string } | null;
+  /** What the token was able to reach. A failed check names the permission to add. */
+  token_checks: TokenCheck[];
+  sign_in: {
+    web_hostname: string | null;
+    team_domain: string | null;
+    audience_set: boolean;
+    /** Set by Worker variables, which onboarding cannot change. */
+    from_vars: boolean;
+  };
+}
+
+export interface TokenCheck {
+  area: "zones" | "workers" | "access" | "queues";
+  ok: boolean;
+  /** What failed, and the permission that fixes it. */
+  detail: string | null;
+}
+
+/**
+ * `POST /v1/onboarding/session`: prove that this browser belongs to the person who deployed, by
+ * giving the API token they set as the FLAREMAIL_CF_API_TOKEN secret. It is compared, not stored.
+ */
+export interface OnboardingSessionRequest {
+  token: string;
+}
+
+/** `GET /v1/onboarding/domain-check?name=`: whether a domain can be set up, before anything changes. */
+export interface DomainCheck {
+  name: string;
+  zone_name: string | null;
+  /** Problems that stop setup until they are fixed. */
+  problems: string[];
+  /** Things setup will change that the owner should know about. */
+  warnings: string[];
+  /** Already a flaremail domain. */
+  added: boolean;
+}
+
+/** `POST /v1/onboarding/team`: create the account's Zero Trust organization. */
+export interface CreateTeamRequest {
+  /** Becomes `<name>.cloudflareaccess.com`. */
+  name: string;
+}
+
+/** `POST /v1/onboarding/web-address`: serve the web inbox on a hostname in one of the account's zones. */
+export interface WebAddressRequest {
+  hostname: string;
+}
+
+/**
+ * `POST /v1/onboarding/access`: protect the web inbox with Cloudflare Access. With no body
+ * fields, flaremail creates the Access application and its policy; or give the values of an
+ * application you made yourself.
+ */
+export interface AccessSetupRequest {
+  team_domain?: string;
+  aud?: string;
+}
+
+export interface OnboardingStepResult {
+  done: boolean;
+  detail: string | null;
+}
+
+/** `POST /v1/onboarding/finish` */
+export interface OnboardingFinishResponse {
+  web_url: string;
+}
+
+// ---------------------------------------------------------------- the proxy for mail apps
+
+/** The proxy's server, as `GET`, `PUT /v1/proxy` describe it. */
+export interface ProxySettings {
+  /** The proxy's own name, such as `mail.example.com`, once its DNS record is made. Mail apps use it as their server. */
+  hostname: string | null;
+  ipv4: string | null;
+  ipv6: string | null;
+  /** Where the proxy reaches the API: an API hostname of the Worker, such as its workers.dev address. */
+  api_url: string | null;
+  /** The command that installs the proxy on the server, once `hostname` and `api_url` are known. */
+  install_command: string | null;
+}
+
+/** `PUT /v1/proxy`: point the proxy's name at the server, with DNS-only records. */
+export interface ProxyServerRequest {
+  hostname: string;
+  ipv4: string;
+  ipv6?: string | null;
+}
+
+/** `GET /v1/proxy/hostname-check`: whether a name can be pointed at the server, before anything changes. */
+export interface ProxyHostnameCheck {
+  hostname: string;
+  zone_name: string | null;
+  /** Stop the change. */
+  problems: string[];
+  /** Records the change replaces or removes. */
+  warnings: string[];
+}
+
+export interface ProxyTestCheck {
+  id: "dns" | "imap" | "pop3" | "smtps" | "submission" | "api";
+  label: string;
+  ok: boolean;
+  detail: string;
+}
+
+/** `POST /v1/proxy/test`: what the Worker found when it connected to the proxy like a mail app. */
+export interface ProxyTestResult {
+  hostname: string;
+  ok: boolean;
+  checks: ProxyTestCheck[];
 }
 
 // ---------------------------------------------------------------- helpers

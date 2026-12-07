@@ -6,6 +6,7 @@
   "scripts": {
     "build": "turbo run build",
     "dev": "turbo run dev",
+    "dev:setup": "node scripts/dev-setup.mjs",
     "test": "turbo run test",
     "lint": "turbo run lint",
     "check-types": "turbo run check-types",
@@ -15,20 +16,23 @@
   },
   "cloudflare": {
     "bindings": {
+      "FLAREMAIL_CF_API_TOKEN": {
+        "description": "A Cloudflare API token that flaremail sets itself up with. [Create it here](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22zone_settings%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22queues%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access_acct%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=flaremail): the page ticks most permissions; also add **Email Routing Rules: Edit** and **Email Sending: Edit**. Keep a copy: you paste it once more on the setup page, to show it is you."
+      },
       "OWNER_EMAIL": {
-        "description": "The email address you sign in to Cloudflare Access with. Only this address can create the owner account. Use an address **outside** the domains you will add to flaremail."
+        "description": "Optional. The address you will sign in with, such as the one of your Cloudflare account. Use an address **outside** the domains you will add to flaremail. Setup asks for it too."
       },
       "WEB_HOSTNAME": {
-        "description": "Leave empty for now. After deploying, set it to the hostname of the web inbox, such as `webmail.example.com`. See the README."
+        "description": "Leave empty: setup chooses the web inbox's address for you. Setting it overrides setup."
       },
       "ACCESS_TEAM_DOMAIN": {
-        "description": "Leave empty for now. Your Zero Trust team domain, such as `myteam.cloudflareaccess.com`."
+        "description": "Leave empty: setup creates the Cloudflare Access application. Setting it overrides setup."
       },
       "ACCESS_AUD": {
-        "description": "Leave empty for now. The audience tag of the Access application in front of the web inbox."
+        "description": "Leave empty: setup creates the Cloudflare Access application. Setting it overrides setup."
       },
       "CF_ACCOUNT_ID": {
-        "description": "Optional. Your Cloudflare account ID. flaremail can find it from the API token instead."
+        "description": "Optional. Your Cloudflare account ID, needed only when the API token reaches several accounts."
       }
     }
   },

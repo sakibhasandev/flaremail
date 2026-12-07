@@ -8,6 +8,16 @@ It is not a mail server. Mail arrives through Cloudflare Email Routing and leave
 
 ## Running it
 
+The easy way: in flaremail's web inbox, open **Admin → Mail apps** (or the Mail apps page during setup). flaremail adds the DNS record and shows a command to run on the server as root:
+
+```sh
+curl -fsSL https://flaremail.you.workers.dev/proxy/install.sh | sudo sh
+```
+
+The Worker serves the script with your values filled in. It installs Docker if needed, builds this image from the source your deployment serves (`/proxy/source.tar.gz`), and starts the container as below. Run it again to update. Then **Test the proxy** on the same page checks every port, the certificate, and that the proxy reaches the API.
+
+By hand:
+
 1. Add a DNS record such as `mail.example.com` that points at the server. It must be **DNS only** (grey cloud), because Cloudflare's HTTP proxy does not carry mail ports.
 2. Open ports 993, 995, 465, 587 and 80 on the server's firewall. Port 80 is only used to get and renew the Let's Encrypt certificate.
 3. Run the container:
