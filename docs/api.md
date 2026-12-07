@@ -59,7 +59,7 @@ All paths start with `/v1/mailboxes/{mailbox}`.
 
 | Method and path | Needs | Purpose |
 | --- | --- | --- |
-| `GET …/folders` | read | `Page<Folder>` with counters. |
+| `GET …/folders` | read | `Page<Folder>` with counters: messages (`total`, `unseen`), and conversations as a list with `group=thread` shows them (`threads`). |
 | `POST …/folders` | manage | `{ "name": "Projects/2026" }` → `Folder`. Missing parents are created. |
 | `GET …/folders/{folder}` | read | `Folder`. |
 | `PATCH …/folders/{folder}` | manage | `{ "name"?, "subscribed"? }`. Renaming moves the folders inside it too. |
@@ -73,6 +73,7 @@ All paths start with `/v1/mailboxes/{mailbox}`.
 | Query | Returns |
 | --- | --- |
 | `?folder=F[&is=unread\|read\|starred\|unstarred][&category=C,…]` | `Page<MessageSummary>`, newest first. Default folder: `inbox`. `folder=all` lists every folder but Junk and Trash, as Gmail's All Mail does; with `is=starred` it is Gmail's Starred. Summaries with attachments carry `attachment_preview`, the first five attachments' names and types. Mail with a `List-Unsubscribe` header carries `list_unsubscribe`: `{method}`, what `POST …/unsubscribe` would do (`one_click`, `email` or `website`), plus `url` for `website`. `category` lists categories to include: `social`, `promotions`, `updates`, `forums`, `purchases`, and `primary` for mail in none. |
+| `?folder=F&group=thread[&is=…][&category=C,…]` | The same list with one row per conversation, as Gmail's conversation view shows it: each conversation's newest message in the list, with `conversation`: `count` (its messages in any folder but Drafts, Junk and Trash, plus those listed), `ids` (its messages in the list, newest first, which an action on the row should act on), `unread`, `flagged` and `senders`. `is` then applies to the conversation: `unread` lists those with any unread message, `read` those with none. |
 | `?q=TEXT[&folder=F]` | `Page<MessageSummary>` from full-text search over sender, recipients, subject and body. Supports `from:`, `to:`, `cc:`, `subject:`, `body:`, `"exact phrases"`; words match as prefixes; accents are ignored. Narrow it as in Gmail with `in:` (`inbox`, `sent`, `drafts`, `archive`, `junk` or `spam`, `trash`, `anywhere`), `label:` (a folder's name in lower case, spaces and `/` as `-`), `is:` (`unread`, `read`, `starred`, `unstarred`) and `category:` (`primary` or a category); these work without words too. Junk and Trash are left out unless the query or `folder` names them. Carries `attachment_preview` and `list_unsubscribe` like `?folder=`. |
 | `?thread=ID` | `Page<MessageSummary>`: every message in a conversation, across folders. `ID` is a message's `thread_id`. |
 | `?folder=F&uids=SET[&fields=header,structure,envelope][&changed_since=MODSEQ]` | `Page<MessageIndexEntry>` in ascending UID order, up to 5000 a page. Reads only the index, never the message bodies. |

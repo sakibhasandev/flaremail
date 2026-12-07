@@ -294,8 +294,15 @@ export interface Folder {
   size: number;
   highest_modseq: number;
   subscribed: boolean;
+  /** Conversations in the folder, and those with unread mail, as a list grouped by thread counts them. */
+  threads?: ConversationCounts;
   /** Inbox only: message and unread counts for each category that has mail. */
-  categories?: Partial<Record<Category, { total: number; unseen: number }>>;
+  categories?: Partial<Record<Category, { total: number; unseen: number; threads?: ConversationCounts }>>;
+}
+
+export interface ConversationCounts {
+  total: number;
+  unseen: number;
 }
 
 /**
@@ -441,6 +448,25 @@ export interface MessageSummary {
    * detail may also find a link in the body.
    */
   list_unsubscribe?: UnsubscribeOption;
+  /** With `group=thread`: the conversation this row stands for. */
+  conversation?: ConversationSummary;
+}
+
+/**
+ * A conversation in a folder list grouped by thread. The row's own message is
+ * the conversation's newest in the list.
+ */
+export interface ConversationSummary {
+  /** Messages in the conversation, wherever they are, other than drafts, Junk and Trash, plus the listed ones. */
+  count: number;
+  /** The conversation's messages in the list, newest first: what an action on the row acts on. */
+  ids: Id[];
+  /** Any of `ids` is unread. */
+  unread: boolean;
+  /** Any of `ids` is starred. */
+  flagged: boolean;
+  /** Who wrote the messages counted, oldest first. */
+  senders: (EmailAddress & { unread: boolean })[];
 }
 
 export interface UnsubscribeOption {
@@ -540,6 +566,12 @@ export interface MessageListQuery {
   /** Returns `MessageChanges` instead of a page: what changed in the whole mailbox since this counter value. */
   since_modseq?: number;
   thread?: Id;
+  /**
+   * With `folder`: `thread` lists one row per conversation, its newest message
+   * in the list, with `conversation` set. `is` then applies to conversations:
+   * `unread` is one with any unread message, `read` one with none.
+   */
+  group?: "thread";
   /** With `folder`: only unread, read, starred or unstarred messages. */
   is?: "unread" | "read" | "starred" | "unstarred";
   /** With `folder`: only these categories, comma-separated. `primary` means mail in no category. */

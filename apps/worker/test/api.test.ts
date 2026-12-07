@@ -154,6 +154,46 @@ describe("receiving", () => {
     expect(thread.items.map((m) => m.subject).sort()).toEqual(["Re: Report", "Report"]);
   });
 
+  it("lists a conversation as one row when grouped by thread", async () => {
+    const list = await inbox();
+    const original = list.find((m) => m.subject === "Report")!;
+    const reply = list.find((m) => m.subject === "Re: Report")!;
+    const grouped = async (is = "") =>
+      (await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=inbox&group=thread${is && `&is=${is}`}`))).items.filter(
+        (m) => m.thread_id === original.thread_id,
+      );
+
+    const [row, ...rest] = await grouped();
+    expect(rest).toEqual([]);
+    expect(row!.id).toBe(reply.id);
+    expect(row!.conversation).toEqual({
+      count: 2,
+      ids: [reply.id, original.id],
+      unread: true,
+      flagged: false,
+      senders: [
+        { name: "Bob", address: "bob@sender.test", unread: true },
+        { name: null, address: "alice@example.com", unread: true },
+      ],
+    });
+    // Ungrouped lists are unchanged.
+    expect(list.filter((m) => m.thread_id === original.thread_id)).toHaveLength(2);
+
+    // `is` applies to the conversation: one unread message keeps it out of `read`.
+    const flags = (ids: string[], change: object) =>
+      json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "flags", ids, flags: change } }));
+    await flags([reply.id], { add: ["\\Seen"] });
+    expect((await grouped("unread")).map((m) => m.id)).toEqual([original.id]);
+    expect(await grouped("read")).toEqual([]);
+    await flags([original.id], { add: ["\\Seen"] });
+    expect((await grouped("read")).map((m) => m.id)).toEqual([reply.id]);
+    await flags([reply.id, original.id], { remove: ["\\Seen"] });
+
+    const folders = await json<Page<Folder>>(web(`${mb()}/folders`));
+    const box = folders.items.find((f) => f.role === "inbox")!;
+    expect(box.threads!.total).toBe(box.total - 1);
+  });
+
   it("finds messages by full-text search", async () => {
     const res = await json<Page<MessageSummary>>(web(`${mb()}/messages?q=${encodeURIComponent("from:bob attached")}`));
     expect(res.items.map((m) => m.subject)).toEqual(["Report"]);
@@ -213,7 +253,7 @@ describe("categories and list filters", () => {
 
     const folders = (await json<Page<Folder>>(web(`${mb()}/folders`))).items;
     const box = folders.find((f) => f.role === "inbox")!;
-    expect(box.categories?.social).toEqual({ total: 1, unseen: 1 });
+    expect(box.categories?.social).toEqual({ total: 1, unseen: 1, threads: { total: 1, unseen: 1 } });
     expect(folders.find((f) => f.role === "sent")!.categories).toBeUndefined();
     expect((await web(`${mb()}/messages?folder=inbox&category=junkmail`)).status).toBe(400);
   });

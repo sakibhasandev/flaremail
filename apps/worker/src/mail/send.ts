@@ -192,6 +192,7 @@ export async function sendFields(
   if ("replay" in started) return started.replay;
 
   let cloudflareIds: string[];
+  let sentId = messageId;
   try {
     const headers: Record<string, string> = {};
     if (body.in_reply_to) headers["In-Reply-To"] = body.in_reply_to;
@@ -220,6 +221,8 @@ export async function sendFields(
     } as EmailMessageBuilder;
     const result = await env.EMAIL.send(builder);
     cloudflareIds = [result.messageId];
+    // Email Sending writes its own Message-ID. The Sent copy carries the same one, so replies thread with it.
+    sentId = parseMessageIds(result.messageId)[0] ?? messageId;
   } catch (err) {
     await mailboxStub(env, mailbox.id).failSend(started.outboundId, recipients.length);
     throw sendingError(err);
@@ -241,7 +244,7 @@ export async function sendFields(
         inReplyTo: body.in_reply_to ?? null,
         references,
         attachments,
-        messageId,
+        messageId: sentId,
       });
       sentCopy = await saveCopy(env, mailbox.id, raw);
     } catch (err) {

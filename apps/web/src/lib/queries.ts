@@ -66,6 +66,8 @@ export interface ListParams {
   is?: "unread" | "read" | "starred" | "unstarred";
   /** Comma-separated categories; `primary` is mail in none. */
   category?: string;
+  /** One row per conversation. */
+  group?: "thread";
 }
 
 export const messagesQuery = (mb: string, params: ListParams) =>
@@ -75,7 +77,7 @@ export const messagesQuery = (mb: string, params: ListParams) =>
       api<Page<MessageSummary>>(`${mbPath(mb)}/messages`, {
         query: params.q
           ? { q: params.q, folder: params.folder === "all" ? undefined : params.folder, cursor: pageParam, limit: 50 }
-          : { folder: params.folder, is: params.is, category: params.category, cursor: pageParam, limit: 50 },
+          : { folder: params.folder, group: params.group, is: params.is, category: params.category, cursor: pageParam, limit: 50 },
         signal,
       }),
     initialPageParam: undefined as string | undefined,
@@ -88,11 +90,13 @@ export const messagesQuery = (mb: string, params: ListParams) =>
  */
 export function listParams(folder: Folder, opts: { q?: string; category?: Category; tabs: Category[] }): ListParams {
   if (opts.q) return { folder: "all", q: opts.q };
-  if (folder.id === STARRED.id) return { folder: "all", is: "starred" };
-  if (folder.role !== "inbox") return { folder: String(folder.id) };
+  if (folder.id === STARRED.id) return { folder: "all", group: "thread", is: "starred" };
+  // Each draft opens on its own.
+  if (folder.role === "drafts") return { folder: String(folder.id) };
+  if (folder.role !== "inbox") return { folder: String(folder.id), group: "thread" };
   const category =
     opts.category ?? (opts.tabs.length > 0 ? ["primary", ...CATEGORIES.filter((c) => !opts.tabs.includes(c))].join(",") : undefined);
-  return { folder: String(folder.id), category };
+  return { folder: String(folder.id), group: "thread", category };
 }
 
 /** The newest few unread messages of an inbox tab, for the line under its name. Kept as a bare list. */

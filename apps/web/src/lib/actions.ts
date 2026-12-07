@@ -5,6 +5,7 @@ import { useMutation, useQueryClient, type InfiniteData, type QueryClient } from
 import type { BatchRequest, BatchResult, Category, FlagChange, Folder, MessageDetail, MessageSummary, Page } from "@flaremail/api";
 import { api } from "./api";
 import { keys, mbPath, type ListParams } from "./queries";
+import { rowIds } from "./conversations";
 import { useToast } from "../components/ui";
 import { CATEGORY_META } from "../components/categories";
 
@@ -17,6 +18,40 @@ function applyFlags(flags: string[], change: FlagChange): string[] {
   const out = flags.filter((f) => !removed.has(lower(f)));
   for (const f of change.add ?? []) if (!out.some((x) => lower(x) === lower(f))) out.push(f);
   return out;
+}
+
+/**
+ * A flag change as a row shows it. A conversation's row is unread while any of
+ * its messages is, and starred while any is.
+ */
+function flagRow(m: MessageSummary, ids: Set<string>, change: FlagChange): MessageSummary {
+  const next = ids.has(m.id) ? { ...m, flags: applyFlags(m.flags, change) } : m;
+  const c = m.conversation;
+  if (!c || !c.ids.some((id) => ids.has(id))) return next;
+  const all = c.ids.every((id) => ids.has(id));
+  const has = (list: string[] | undefined, flag: string) => list?.some((f) => f.toLowerCase() === flag.toLowerCase()) ?? false;
+  const touched = (flag: string) => ({
+    on: has(change.add, flag) || has(change.set, flag),
+    off: has(change.remove, flag) || (change.set !== undefined && !has(change.set, flag)),
+  });
+  const seen = touched("\\Seen");
+  const star = touched("\\Flagged");
+  return {
+    ...next,
+    conversation: {
+      ...c,
+      unread: seen.off ? true : seen.on && all ? false : c.unread,
+      flagged: star.on ? true : star.off && all ? false : c.flagged,
+    },
+  };
+}
+
+/** Without the messages moved away: a row goes once all it stands for have. */
+function removeFromRow(m: MessageSummary, ids: Set<string>): MessageSummary | null {
+  const left = rowIds(m).filter((id) => !ids.has(id));
+  if (left.length === 0) return null;
+  if (!m.conversation || left.length === m.conversation.ids.length) return m;
+  return { ...m, conversation: { ...m.conversation, ids: left } };
 }
 
 function mapData(data: ListData | undefined, fn: (m: MessageSummary) => MessageSummary | null): ListData | undefined {
@@ -88,12 +123,12 @@ export function useBatch(mb: string) {
       const snap = await snapshot(qc, mb);
       const ids = new Set(v.ids);
       if (v.action === "flags" && v.flags) {
-        mapLists(qc, mb, (m) => (ids.has(m.id) ? { ...m, flags: applyFlags(m.flags, v.flags!) } : m));
+        mapLists(qc, mb, (m) => flagRow(m, ids, v.flags!));
         for (const id of v.ids) {
           qc.setQueryData<MessageDetail>(keys.message(mb, id), (d) => (d ? { ...d, flags: applyFlags(d.flags, v.flags!) } : d));
         }
       } else if (v.action === "move" || v.action === "delete") {
-        mapLists(qc, mb, (m) => (ids.has(m.id) ? null : m));
+        mapLists(qc, mb, (m) => removeFromRow(m, ids));
       } else if (v.action === "categorize" && v.category) {
         recategorize(qc, mb, ids, v.category);
       }

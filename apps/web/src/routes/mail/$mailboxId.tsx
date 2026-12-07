@@ -35,6 +35,7 @@ import { useHotkeys } from "../../lib/hotkeys";
 import { useMessageActions } from "../../lib/actions";
 import { messageDrag, useDropTargets } from "../../lib/drag";
 import { findFolder, folderDepth, folderLabel, folderSlug, sortFolders, STARRED, viewQuery } from "../../lib/format";
+import { listCounts } from "../../lib/conversations";
 import { Shell, SidebarTip } from "../../components/Shell";
 import { Button, cx, Dialog, IconButton, Field, Form, Input, PlainButton, PlainInput, Tip, useConfirm, useToast, ErrorBox } from "../../components/ui";
 
@@ -299,8 +300,9 @@ function MailSidebar({ mailboxId }: { mailboxId: string }) {
   const folderLink = (f: Folder) => {
     const slug = folderSlug(f);
     // With inbox tabs, the inbox counts only Primary's unread mail, as Gmail does.
-    const tabUnseen = f.role === "inbox" ? tabsShown.reduce((sum, c) => sum + (f.categories?.[c]?.unseen ?? 0), 0) : 0;
-    const count = f.role === "drafts" ? f.total : f.role === "sent" || f.role === "trash" ? 0 : f.unseen - tabUnseen;
+    const tabUnseen = f.role === "inbox" ? tabsShown.reduce((sum, c) => sum + listCounts(f.categories?.[c]).unseen, 0) : 0;
+    // Unread conversations, as the list shows them.
+    const count = f.role === "drafts" ? f.total : f.role === "sent" || f.role === "trash" ? 0 : listCounts(f).unseen - tabUnseen;
     return (
       <div key={f.id} className="group relative">
         <SidebarTip label={folderLabel(f)}>
@@ -366,7 +368,7 @@ function MailSidebar({ mailboxId }: { mailboxId: string }) {
               aria-current={categoryView === c ? "page" : undefined}
               className={cx(itemClass(categoryView === c), "pl-[26px]")}
             >
-              <ItemBody icon={meta.icon} label={meta.label} count={inbox.categories?.[c]?.unseen} filled={categoryView === c} />
+              <ItemBody icon={meta.icon} label={meta.label} count={inbox.categories?.[c] && listCounts(inbox.categories[c]).unseen} filled={categoryView === c} />
             </Link>
           </SidebarTip>
         );

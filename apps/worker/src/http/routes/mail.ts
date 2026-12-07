@@ -123,6 +123,7 @@ mailRoutes.get("/mailboxes/:mailbox/messages", async (c) => {
   return c.json(
     await stub.listMessages({
       folder: q.folder === "all" ? "all" : q.folder ? folderRef(q.folder) : "inbox",
+      group: groupParam(q.group),
       is: messageFilter(q.is),
       categories: categoryList(q.category),
       limit,
@@ -130,6 +131,12 @@ mailRoutes.get("/mailboxes/:mailbox/messages", async (c) => {
     }),
   );
 });
+
+function groupParam(value: string | undefined): "thread" | undefined {
+  if (value === undefined || value === "") return undefined;
+  if (value === "thread") return value;
+  throw badRequest("group must be thread.");
+}
 
 const MESSAGE_FILTERS: readonly MessageFilter[] = ["unread", "read", "starred", "unstarred"];
 

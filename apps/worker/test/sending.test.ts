@@ -7,7 +7,7 @@ import type { Mailbox, Me, OutboundMessage, Page, MessageSummary, SendResult } f
 import worker from "../src/index";
 import type { AppEnv } from "../src/env";
 import type { SendingEvent } from "../src/queues/sending-events";
-import { json, web } from "./helpers";
+import { deliver, json, mime, web } from "./helpers";
 
 let mailbox: Mailbox;
 
@@ -61,6 +61,26 @@ describe("sending", () => {
     const sentFolder = await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=sent`));
     expect(sentFolder.items).toHaveLength(1);
     expect(sentFolder.items[0]!.flags).toContain("\\Seen");
+  });
+
+  it("saves the Sent copy under the Message-ID it was sent with, so replies join its conversation", async () => {
+    const copy = (await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=sent`))).items[0]!;
+    const sentAs = sent.cloudflare_message_ids[0]!;
+    expect(copy.message_id).toBe(sentAs);
+    const reply = mime([
+      "From: Bob <bob@sender.test>",
+      "To: alice@example.com",
+      "Subject: Re: Hello",
+      "Message-ID: <bob-reply@sender.test>",
+      `In-Reply-To: ${sentAs}`,
+      `References: ${sentAs}`,
+      "",
+      "Hi Alice",
+      "",
+    ]);
+    expect(await deliver(reply, "bob@sender.test", "alice@example.com")).toBeNull();
+    const inbox = await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=inbox`));
+    expect(inbox.items.find((m) => m.subject === "Re: Hello")!.thread_id).toBe(copy.thread_id);
   });
 
   it("records deliveries and bounces per recipient, and tells the sender about a bounce once", async () => {

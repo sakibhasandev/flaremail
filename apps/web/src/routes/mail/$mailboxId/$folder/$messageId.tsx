@@ -37,6 +37,7 @@ import {
   type MessageSummary,
 } from "@flaremail/api";
 import { foldersQuery, listParams, meQuery, messagesQuery, mbPath, messageQuery, sendersQuery, threadQuery } from "../../../../lib/queries";
+import { listCounts } from "../../../../lib/conversations";
 import { categoryPrefs, inboxType as inboxTypePref, TAB_CATEGORIES } from "../../../../lib/display";
 import { useMessageActions } from "../../../../lib/actions";
 import { api } from "../../../../lib/api";
@@ -110,12 +111,18 @@ function Reader() {
 
   const m = message.data;
   const folder = m ? folders.find((f) => f.id === m.folder_id) : undefined;
+  // What Archive, Delete and Move act on: the conversation's messages in this message's folder, as in Gmail.
+  const inFolder = useMemo(() => (m ? (thread.data ?? []).filter((t) => t.folder_id === m.folder_id) : []), [m, thread.data]);
+  const ids = m ? [m.id, ...inFolder.map((t) => t.id).filter((x) => x !== m.id)] : [];
 
-  // Opening a message marks it read.
+  // Opening a conversation marks it read.
   const seen = m ? hasFlag(m.flags, "\\Seen") : true;
+  const unreadIds = inFolder.filter((t) => t.id !== m?.id && !hasFlag(t.flags, "\\Seen")).map((t) => t.id);
   useEffect(() => {
-    if (m && !seen) actions.setRead([m.id], true);
-  }, [m?.id, seen]);
+    if (!m) return;
+    const read = [...(seen ? [] : [m.id]), ...unreadIds];
+    if (read.length) actions.setRead(read, true);
+  }, [m?.id, seen, unreadIds.join(",")]);
 
   const compose = (mode: "reply" | "all" | "forward") => {
     if (!m) return;
@@ -132,8 +139,8 @@ function Reader() {
     r: () => compose("reply"),
     a: () => compose("all"),
     f: () => compose("forward"),
-    e: () => m && folder?.role !== "archive" && void actions.archive([m.id], folder).then(afterRemove),
-    "#": () => m && void actions.remove([m.id], folder).then(afterRemove),
+    e: () => m && folder?.role !== "archive" && void actions.archive(ids, folder).then(afterRemove),
+    "#": () => m && void actions.remove(ids, folder).then(afterRemove),
     s: () => m && actions.setFlagged([m.id], !hasFlag(m.flags, "\\Flagged")),
     u: () => {
       if (!m) return;
@@ -158,14 +165,14 @@ function Reader() {
           <ArrowLeft className="size-5" />
         </IconButton>
         {folder?.role !== "archive" && (
-          <IconButton round label="Archive (e)" onClick={() => void actions.archive([m.id], folder).then(afterRemove)}>
+          <IconButton round label="Archive (e)" onClick={() => void actions.archive(ids, folder).then(afterRemove)}>
             <Archive className="size-5" />
           </IconButton>
         )}
         {folder?.role === "junk" ? (
-          <NotJunkButton mailboxId={mailboxId} message={m} onDone={() => void actions.notJunk([m.id]).then(afterRemove)} />
+          <NotJunkButton mailboxId={mailboxId} message={m} onDone={() => void actions.notJunk(ids).then(afterRemove)} />
         ) : (
-          <IconButton round label="Move to Junk" onClick={() => void actions.junk([m.id], folder).then(afterRemove)}>
+          <IconButton round label="Move to Junk" onClick={() => void actions.junk(ids, folder).then(afterRemove)}>
             <ShieldAlert className="size-5" />
           </IconButton>
         )}
@@ -174,19 +181,19 @@ function Reader() {
           onClick={async () => {
             if (folder?.role === "trash") {
               const ok = await confirm({
-                title: "Delete this message forever?",
+                title: ids.length === 1 ? "Delete this message forever?" : `Delete these ${ids.length} messages forever?`,
                 description: "This cannot be undone.",
                 confirmLabel: "Delete forever",
                 danger: true,
               });
               if (!ok) return;
             }
-            void actions.remove([m.id], folder).then(afterRemove);
+            void actions.remove(ids, folder).then(afterRemove);
           }}
         >
           <Trash2 className="size-5" />
         </IconButton>
-        <MoveMenu folders={folders} exclude={m.folder_id} onPick={(f) => void actions.move([m.id], f, { undoFrom: folder }).then(afterRemove)} />
+        <MoveMenu folders={folders} exclude={m.folder_id} onPick={(f) => void actions.move(ids, f, { undoFrom: folder }).then(afterRemove)} />
         <Separator />
         <IconButton round
           label="Mark as unread (u)"
@@ -199,7 +206,7 @@ function Reader() {
         </IconButton>
         <MoreMenu mailboxId={mailboxId} message={m} />
         {position >= 0 && <div className="ml-auto flex items-center text-xs tabular-nums text-muted">
-          <span className="hidden pr-2 sm:inline">{position + 1} of {params.q || params.is || params.category ? `${items.length}${list.hasNextPage ? "+" : ""}` : (listFolder?.total ?? items.length)}</span>
+          <span className="hidden pr-2 sm:inline">{position + 1} of {params.q || params.is || params.category ? `${items.length}${list.hasNextPage ? "+" : ""}` : params.group ? listCounts(listFolder).total : (listFolder?.total ?? items.length)}</span>
           <IconButton round label="Previous message" disabled={!position} onClick={() => void adjacent(-1)}><ChevronLeft className="size-5" /></IconButton>
           <IconButton round label="Next message" disabled={list.isFetchingNextPage || (!items[position + 1] && !list.hasNextPage)} onClick={() => void adjacent(1)}><ChevronRight className="size-5" /></IconButton>
         </div>}
@@ -276,7 +283,12 @@ function Conversation({
   const others = thread.filter((t) => t.id !== m.id).sort((a, b) => a.received_at - b.received_at);
   const earlier = others.filter((t) => t.received_at <= m.received_at);
   const later = others.filter((t) => t.received_at > m.received_at);
-  const keep = (t: MessageSummary) => t === earlier[0] || t === later.at(-1) || unfolded.has(t.id);
+  // Unread messages in the same folder open with it, as in Gmail. Opening marks them read, so this looks before that lands.
+  const unreadKey = others.filter((t) => t.folder_id === m.folder_id && !hasFlag(t.flags, "\\Seen")).map((t) => t.id).join(",");
+  useEffect(() => {
+    if (unreadKey) setOpened((s) => new Set([...s, ...unreadKey.split(",")]));
+  }, [unreadKey]);
+  const keep = (t: MessageSummary) => t === earlier[0] || t === later.at(-1) || unfolded.has(t.id) || opened.has(t.id);
   const item = (t: MessageSummary) => (
     <ThreadItem
       key={t.id}

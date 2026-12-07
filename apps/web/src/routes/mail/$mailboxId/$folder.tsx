@@ -21,9 +21,10 @@ import {
   Trash2,
   X,
 } from "../../../components/icons";
-import { CATEGORIES, UNSUBSCRIBED_KEYWORD, type AttachmentPreview, type Category, type Folder, type FolderRole, type MessageSummary } from "@flaremail/api";
+import { CATEGORIES, UNSUBSCRIBED_KEYWORD, type AttachmentPreview, type Category, type ConversationSummary, type Folder, type FolderRole, type MessageSummary } from "@flaremail/api";
 import { foldersQuery, listParams, meQuery, messagesQuery, tabPreviewQuery } from "../../../lib/queries";
 import { useMessageActions } from "../../../lib/actions";
+import { listCounts, rowIds, rowStarred, rowUnread } from "../../../lib/conversations";
 import { displayName, findFolder, folderLabel, folderPathLabel, folderSlug, formatBytes, hasFlag, listDate, STARRED } from "../../../lib/format";
 import { useHotkeys } from "../../../lib/hotkeys";
 import { LiveStatusContext } from "../../../lib/live";
@@ -97,7 +98,7 @@ function FolderView() {
   // With inbox tabs, the inbox's count is Primary's, as in the sidebar.
   const { tabs: tabPrefs } = categoryPrefs.use();
   const tabsShown = inboxTypePref.use() === "default" ? tabPrefs : [];
-  const unseen = (folder?.unseen ?? 0) - tabsShown.reduce((sum, c) => sum + (folder?.categories?.[c]?.unseen ?? 0), 0);
+  const unseen = listCounts(folder).unseen - tabsShown.reduce((sum, c) => sum + listCounts(folder?.categories?.[c]).unseen, 0);
   // Like "Inbox (3) - alice@example.com - flaremail".
   const pageTitle = folder
     ? `${q ? "Search results" : folderPathLabel(folder)}${folder.role === "inbox" && unseen > 0 ? ` (${unseen})` : ""}` +
@@ -274,7 +275,7 @@ function MessageList({
   const [firstIs, restIs] = type === "starred" ? (["starred", "unstarred"] as const) : (["unread", "read"] as const);
   const list = listParams(folder, { q, category, tabs });
   const query = useInfiniteQuery(messagesQuery(mailboxId, sectioned ? { ...list, is: firstIs } : list));
-  const rest = useInfiniteQuery({ ...messagesQuery(mailboxId, { folder: String(folder.id), is: restIs }), enabled: sectioned });
+  const rest = useInfiniteQuery({ ...messagesQuery(mailboxId, { ...list, is: restIs }), enabled: sectioned });
   const firstItems = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
   const restItems = useMemo(() => (sectioned ? (rest.data?.pages.flatMap((p) => p.items) ?? []) : []), [sectioned, rest.data]);
   const messages = useMemo(() => [...firstItems, ...restItems], [firstItems, restItems]);
@@ -285,6 +286,11 @@ function MessageList({
   const unsubscribe = useUnsubscribe(mailboxId);
   const confirm = useConfirm();
   const sentLike = folder.role === "sent" || folder.role === "drafts";
+  const { data: me } = useSuspenseQuery(meQuery);
+  const ownAddresses = useMemo(
+    () => new Set(me.mailboxes.find((x) => x.id === mailboxId)?.addresses.map((a) => a.toLowerCase())),
+    [me, mailboxId],
+  );
 
 
   // Keep the selection to messages still in the list.
@@ -336,6 +342,8 @@ function MessageList({
   });
 
   const bulk = visibleSelected;
+  // Each selected row brings its whole conversation.
+  const bulkIds = messages.filter((m) => selected.has(m.id)).flatMap(rowIds);
   // Where the selection came from, for Undo. Starred mixes folders: Undo needs them all in one.
   const bulkFolders = new Set(messages.filter((m) => selected.has(m.id)).map((m) => m.folder_id));
   const bulkFrom = !starredView ? folder : bulkFolders.size === 1 ? folders.find((f) => bulkFolders.has(f.id)) : undefined;
@@ -355,16 +363,21 @@ function MessageList({
     await actions.remove(ids, from);
     return true;
   };
-  const anyUnread = messages.some((m) => bulk.includes(m.id) && !hasFlag(m.flags, "\\Seen"));
+  const anyUnread = messages.some((m) => selected.has(m.id) && rowUnread(m));
   const title = q ? "Search results" : folderPathLabel(folder);
 
   const renderRow = (m: MessageSummary) => {
     const own = folders.find((f) => f.id === m.folder_id) ?? folder;
-    const unread = !hasFlag(m.flags, "\\Seen");
+    const unread = rowUnread(m);
+    const starred = rowStarred(m);
+    const ids = rowIds(m);
     return (
       <MessageRow
         key={m.id}
         m={m}
+        unread={unread}
+        starred={starred}
+        ownAddresses={ownAddresses}
         folders={folders}
         showFolder={Boolean(q) || starredView}
         sentLike={sentLike}
@@ -380,11 +393,12 @@ function MessageList({
           setSelected(next);
         }}
         onOpen={() => open(m)}
-        onStar={() => actions.setFlagged([m.id], !hasFlag(m.flags, "\\Flagged"))}
-        onArchive={own.role === "archive" ? undefined : () => void actions.archive([m.id], own)}
+        // As in Gmail: a star goes on the newest message, and comes off them all.
+        onStar={() => actions.setFlagged(starred ? ids : [m.id], !starred)}
+        onArchive={own.role === "archive" ? undefined : () => void actions.archive(ids, own)}
         deleteLabel={own.role === "trash" ? "Delete forever" : "Delete"}
-        onDelete={() => void removeMessages([m.id], own)}
-        onToggleRead={() => actions.setRead([m.id], unread)}
+        onDelete={() => void removeMessages(ids, own)}
+        onToggleRead={() => actions.setRead(ids, unread)}
         onUnsubscribe={
           m.list_unsubscribe && !m.flags.includes(UNSUBSCRIBED_KEYWORD)
             ? () => void unsubscribe.run(m.id, displayName(m.from), m.list_unsubscribe!)
@@ -393,10 +407,10 @@ function MessageList({
         unsubscribing={unsubscribe.pendingId === m.id}
         onDragStart={(e) => {
           // A selected row brings the whole selection, as in Gmail; any other row goes alone.
-          const ids = selected.has(m.id) ? visibleSelected : [m.id];
-          const sources = new Set(messages.filter((x) => ids.includes(x.id)).map((x) => x.folder_id));
+          const rows = selected.has(m.id) ? messages.filter((x) => selected.has(x.id)) : [m];
+          const sources = new Set(rows.map((x) => x.folder_id));
           const from = !starredView && !q ? folder : sources.size === 1 ? folders.find((f) => sources.has(f.id)) : undefined;
-          startMessageDrag(e, { mailboxId, ids, from });
+          startMessageDrag(e, { mailboxId, ids: rows.flatMap(rowIds), from });
         }}
       />
     );
@@ -424,10 +438,10 @@ function MessageList({
             >
               <MenuItem onClick={() => pick(() => true)}>All</MenuItem>
               <MenuItem onClick={clear}>None</MenuItem>
-              <MenuItem onClick={() => pick((m) => hasFlag(m.flags, "\\Seen"))}>Read</MenuItem>
-              <MenuItem onClick={() => pick((m) => !hasFlag(m.flags, "\\Seen"))}>Unread</MenuItem>
-              <MenuItem onClick={() => pick((m) => hasFlag(m.flags, "\\Flagged"))}>Starred</MenuItem>
-              <MenuItem onClick={() => pick((m) => !hasFlag(m.flags, "\\Flagged"))}>Unstarred</MenuItem>
+              <MenuItem onClick={() => pick((m) => !rowUnread(m))}>Read</MenuItem>
+              <MenuItem onClick={() => pick(rowUnread)}>Unread</MenuItem>
+              <MenuItem onClick={() => pick(rowStarred)}>Starred</MenuItem>
+              <MenuItem onClick={() => pick((m) => !rowStarred(m))}>Unstarred</MenuItem>
             </Menu>
           </div>
           {bulk.length === 0 ? (
@@ -454,29 +468,29 @@ function MessageList({
               <span className="pr-1 text-sm text-muted">{bulk.length} selected</span>
               <div className="flex flex-1 items-center justify-end">
                 {folder.role !== "archive" && (
-                  <IconButton round label="Archive" onClick={() => void actions.archive(bulk, bulkFrom).then(clear)}>
+                  <IconButton round label="Archive" onClick={() => void actions.archive(bulkIds, bulkFrom).then(clear)}>
                     <Archive className="size-5" />
                   </IconButton>
                 )}
                 {folder.role === "junk" ? (
-                  <IconButton round label="Not junk" onClick={() => void actions.notJunk(bulk).then(clear)}>
+                  <IconButton round label="Not junk" onClick={() => void actions.notJunk(bulkIds).then(clear)}>
                     <Inbox className="size-5" />
                   </IconButton>
                 ) : (
-                  <IconButton round label="Move to Junk" onClick={() => void actions.junk(bulk, bulkFrom).then(clear)}>
+                  <IconButton round label="Move to Junk" onClick={() => void actions.junk(bulkIds, bulkFrom).then(clear)}>
                     <ShieldAlert className="size-5" />
                   </IconButton>
                 )}
                 <IconButton round
                   label={folder.role === "trash" ? "Delete forever" : "Delete"}
-                  onClick={() => void removeMessages(bulk, bulkFrom).then((done) => done && clear())}
+                  onClick={() => void removeMessages(bulkIds, bulkFrom).then((done) => done && clear())}
                 >
                   <Trash2 className="size-5" />
                 </IconButton>
                 <IconButton round
                   label={anyUnread ? "Mark as read" : "Mark as unread"}
                   onClick={() => {
-                    actions.setRead(bulk, anyUnread);
+                    actions.setRead(bulkIds, anyUnread);
                     clear();
                   }}
                 >
@@ -485,7 +499,7 @@ function MessageList({
                 <MoveMenu
                   folders={folders}
                   exclude={folder.id}
-                  onPick={(f) => void actions.move(bulk, f, { undoFrom: bulkFrom }).then(clear)}
+                  onPick={(f) => void actions.move(bulkIds, f, { undoFrom: bulkFrom }).then(clear)}
                 />
                 <IconButton round label="Clear selection" onClick={clear}>
                   <X className="size-5" />
@@ -518,7 +532,7 @@ function MessageList({
           <>
             <ListSection
               title={type === "starred" ? "Starred" : "Unread"}
-              count={type === "starred" ? `${firstItems.length}${query.hasNextPage ? "+" : ""}` : String(folder.unseen)}
+              count={type === "starred" ? `${firstItems.length}${query.hasNextPage ? "+" : ""}` : String(listCounts(folder).unseen)}
               query={query}
               empty={type === "starred" ? "No starred messages. Star a message to keep it up here." : "You've read everything in your inbox."}
             >
@@ -526,7 +540,7 @@ function MessageList({
             </ListSection>
             <ListSection
               title="Everything else"
-              count={type === "starred" ? undefined : String(Math.max(folder.total - folder.unseen, 0))}
+              count={type === "starred" ? undefined : String(Math.max(listCounts(folder).total - listCounts(folder).unseen, 0))}
               query={rest}
               empty="Nothing else here."
             >
@@ -565,6 +579,9 @@ function MessageList({
 
 function MessageRow({
   m,
+  unread,
+  starred: flagged,
+  ownAddresses,
   folders,
   showFolder,
   sentLike,
@@ -584,6 +601,11 @@ function MessageRow({
   onDragStart,
 }: {
   m: MessageSummary;
+  /** The row's, which for a conversation is any of its messages'. */
+  unread: boolean;
+  starred: boolean;
+  /** The mailbox's addresses, which show as "me". */
+  ownAddresses: Set<string>;
   folders: Folder[];
   showFolder: boolean;
   sentLike: boolean;
@@ -605,13 +627,14 @@ function MessageRow({
   /** Dragging the row onto a folder in the sidebar moves it. */
   onDragStart: (e: DragEvent<HTMLDivElement>) => void;
 }) {
-  const unread = !hasFlag(m.flags, "\\Seen");
-  const flagged = hasFlag(m.flags, "\\Flagged");
   const own = folders.find((f) => f.id === m.folder_id);
   // In search results each message shows what its own folder would show.
   const outgoing = showFolder ? own?.role === "sent" || own?.role === "drafts" : sentLike;
+  const conversation = m.conversation;
   const who = outgoing ? (
     m.to.length ? <>To: <Marked text={m.to.map((a) => displayName(a)).join(", ")} part="recipients" /></> : "To: (no recipients)"
+  ) : conversation && conversation.senders.length > 1 ? (
+    <SenderNames senders={conversation.senders} ownAddresses={ownAddresses} />
   ) : (
     <Marked text={displayName(m.from)} part="sender" />
   );
@@ -644,7 +667,12 @@ function MessageRow({
       </div>
       <PlainButton onClick={(e) => { e.stopPropagation(); onOpen(); }}
         className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 text-left @2xl:grid-cols-[12.5rem_minmax(0,1fr)_auto]">
-        <span className={cx("truncate", unread ? "font-semibold text-fg" : "text-read-fg")}>{who}</span>
+        <span className={cx("truncate", unread ? "font-semibold text-fg" : "text-read-fg")}>
+          {who}
+          {conversation && conversation.count > 1 && (
+            <span className="ml-1.5 text-xs font-normal text-muted tabular-nums">{conversation.count}</span>
+          )}
+        </span>
         <span className="col-span-2 row-start-2 flex min-w-0 items-baseline gap-1.5 @2xl:col-span-1 @2xl:col-start-2 @2xl:row-start-1">
           {hasFlag(m.flags, "\\Draft") && !outgoing && <span className="text-xs text-danger">Draft</span>}
           {folder && <span className="truncate rounded bg-hover px-1.5 text-xs">{folderLabel(folder)}</span>}
@@ -698,6 +726,29 @@ function MessageRow({
   );
 }
 
+/**
+ * A conversation's senders as Gmail names them: first names, "me" for the
+ * mailbox, the unread ones bold, and a long list shortened to its first and
+ * last two.
+ */
+function SenderNames({ senders, ownAddresses }: { senders: ConversationSummary["senders"]; ownAddresses: Set<string> }) {
+  const named = senders.map((s) => ({
+    name: ownAddresses.has(s.address.toLowerCase()) ? "me" : displayName(s).split(/\s+/)[0]!,
+    unread: s.unread,
+  }));
+  const shown = named.length > 3 ? [named[0]!, null, ...named.slice(-2)] : named;
+  return (
+    <>
+      {shown.map((s, i) => (
+        <span key={i}>
+          {i > 0 && (s && shown[i - 1] ? ", " : " ")}
+          {s ? <span className={s.unread ? "font-semibold" : "font-normal"}>{s.name}</span> : ".."}
+        </span>
+      ))}
+    </>
+  );
+}
+
 function AttachmentChip({ file, hideOnPhone }: { file: AttachmentPreview; hideOnPhone?: boolean }) {
   return (
     <span className={cx("h-8 max-w-48 min-w-0 shrink items-center gap-2 rounded-full border border-line-strong px-3 text-[13px] text-fg", hideOnPhone ? "hidden sm:inline-flex" : "inline-flex")}>
@@ -726,11 +777,12 @@ function ListSkeleton({ rows = 8 }: { rows?: number }) {
   );
 }
 
-/** How many messages the list holds in all: a tab's, Primary's, or the folder's. */
+/** How many rows the list holds in all: a tab's, Primary's, or the folder's. */
 function listTotal(folder: Folder, category: Category | undefined, tabs: Category[]): number {
-  if (category) return folder.categories?.[category]?.total ?? 0;
-  if (tabs.length === 0) return folder.total;
-  return folder.total - tabs.reduce((sum, c) => sum + (folder.categories?.[c]?.total ?? 0), 0);
+  const counts = folder.role === "drafts" ? folder : listCounts(folder);
+  if (category) return listCounts(folder.categories?.[category]).total;
+  if (tabs.length === 0) return counts.total;
+  return counts.total - tabs.reduce((sum, c) => sum + listCounts(folder.categories?.[c]).total, 0);
 }
 
 /** The inbox's tabs: Primary, then each category shown as a tab, with how many are unread. */
@@ -755,7 +807,7 @@ function CategoryTabs({
         const meta = CATEGORY_META[c];
         const Icon = meta.icon;
         const active = c === current;
-        const unseen = c === "primary" ? 0 : (folder.categories?.[c]?.unseen ?? 0);
+        const unseen = c === "primary" ? 0 : listCounts(folder.categories?.[c]).unseen;
         return (
           <Link
             key={c}

@@ -14,6 +14,8 @@ import { CATEGORIES, labelSearchName } from "@flaremail/api";
 import type {
   Category,
   AppendResult,
+  ConversationCounts,
+  ConversationSummary,
   BatchItem,
   BatchRequest,
   BatchResult,
@@ -165,6 +167,30 @@ const MESSAGE_FILTERS: Record<MessageFilter, string> = {
   starred: "flagged = 1",
   unstarred: "flagged = 0",
 };
+
+/**
+ * In a list grouped by thread, each filter asks whether any message of a
+ * conversation in the list passes a test, or whether none does.
+ */
+const CONVERSATION_FILTERS: Record<MessageFilter, { any: boolean; test: string }> = {
+  unread: { any: true, test: "seen = 0" },
+  read: { any: false, test: "seen = 0" },
+  starred: { any: true, test: "flagged = 1" },
+  unstarred: { any: false, test: "flagged = 1" },
+};
+
+/** Conversations among the rows grouped, and those with unread mail. */
+const THREAD_COUNTS = "COUNT(DISTINCT thread_id) AS threads, COUNT(DISTINCT CASE WHEN seen = 0 THEN thread_id END) AS unseen_threads";
+
+interface FolderStats {
+  total: number;
+  unseen: number;
+  size: number;
+  threads: ConversationCounts;
+}
+
+/** Which messages a list holds, written for the `messages` table under an alias. */
+type ListScope = (alias: string) => { where: string; args: SqlStorageValue[] };
 
 /** Inbox tabs list one folder's mail in some categories, newest first. */
 const CATEGORY_INDEX =
@@ -649,17 +675,23 @@ export class Mailbox extends DurableObject<AppEnv> {
     return row;
   }
 
-  private folderStats(): Map<number, { total: number; unseen: number; size: number }> {
-    const stats = new Map<number, { total: number; unseen: number; size: number }>();
-    for (const r of this.sql.exec<{ folder_id: number; total: number; unseen: number; size: number }>(
-      "SELECT folder_id, COUNT(*) AS total, SUM(seen = 0) AS unseen, SUM(size) AS size FROM messages GROUP BY folder_id",
+  private folderStats(): Map<number, FolderStats> {
+    const stats = new Map<number, FolderStats>();
+    for (const r of this.sql.exec<{ folder_id: number; total: number; unseen: number; size: number; threads: number; unseen_threads: number }>(
+      `SELECT folder_id, COUNT(*) AS total, SUM(seen = 0) AS unseen, SUM(size) AS size, ${THREAD_COUNTS}
+       FROM messages GROUP BY folder_id`,
     )) {
-      stats.set(r.folder_id, { total: r.total, unseen: r.unseen ?? 0, size: r.size ?? 0 });
+      stats.set(r.folder_id, {
+        total: r.total,
+        unseen: r.unseen ?? 0,
+        size: r.size ?? 0,
+        threads: { total: r.threads, unseen: r.unseen_threads },
+      });
     }
     return stats;
   }
 
-  private toFolder(row: FolderRow, stats?: { total: number; unseen: number; size: number }): Folder {
+  private toFolder(row: FolderRow, stats?: FolderStats): Folder {
     const categories = row.role === "inbox" ? this.categoryStats(row.id) : undefined;
     return {
       ...(categories && { categories }),
@@ -671,6 +703,7 @@ export class Mailbox extends DurableObject<AppEnv> {
       total: stats?.total ?? 0,
       unseen: stats?.unseen ?? 0,
       size: stats?.size ?? 0,
+      threads: stats?.threads ?? { total: 0, unseen: 0 },
       highest_modseq: Math.max(row.highest_modseq, 1),
       subscribed: row.subscribed === 1,
     };
@@ -678,11 +711,16 @@ export class Mailbox extends DurableObject<AppEnv> {
 
   private categoryStats(folderId: number): Folder["categories"] {
     const stats: NonNullable<Folder["categories"]> = {};
-    for (const r of this.sql.exec<{ category: string; total: number; unseen: number }>(
-      "SELECT category, COUNT(*) AS total, SUM(seen = 0) AS unseen FROM messages WHERE folder_id = ? AND category IS NOT NULL GROUP BY category",
+    for (const r of this.sql.exec<{ category: string; total: number; unseen: number; threads: number; unseen_threads: number }>(
+      `SELECT category, COUNT(*) AS total, SUM(seen = 0) AS unseen, ${THREAD_COUNTS}
+       FROM messages WHERE folder_id = ? AND category IS NOT NULL GROUP BY category`,
       folderId,
     )) {
-      stats[r.category as Category] = { total: r.total, unseen: r.unseen ?? 0 };
+      stats[r.category as Category] = {
+        total: r.total,
+        unseen: r.unseen ?? 0,
+        threads: { total: r.threads, unseen: r.unseen_threads },
+      };
     }
     return stats;
   }
@@ -838,6 +876,15 @@ export class Mailbox extends DurableObject<AppEnv> {
         )
         .toArray()[0];
       if (hit) return hit.thread_id;
+      // Email Sending gives what it sends its own Message-ID, which Sent copies saved before it was kept do not carry.
+      const sent = this.sql
+        .exec<{ thread_id: string }>(
+          `SELECT m.thread_id FROM outbound_refs r JOIN outbound o ON o.id = r.outbound_id JOIN messages m ON m.id = o.sent_message_id
+           WHERE r.cloudflare_message_id IN (${placeholders}) ORDER BY m.seq DESC LIMIT 1`,
+          ...ids,
+        )
+        .toArray()[0];
+      if (sent) return sent.thread_id;
     }
     if (index.message_id) {
       // A reply that arrived before this message names it.
@@ -1092,6 +1139,8 @@ export class Mailbox extends DurableObject<AppEnv> {
     /** A folder, or `all`: every folder but Junk and Trash, like Gmail's All Mail. */
     folder?: FolderRef | "all";
     thread?: string;
+    /** One row per conversation: its newest message in the list. */
+    group?: "thread";
     is?: MessageFilter;
     /** `primary` stands for mail in no category. */
     categories?: (Category | "primary")[];
@@ -1110,29 +1159,57 @@ export class Mailbox extends DurableObject<AppEnv> {
       return { items: rows.map(toSummary), next_cursor: null };
     }
     const cursor = decodeCursor(opts.cursor);
-    const where: string[] = [];
-    const args: SqlStorageValue[] = [];
-    if (opts.folder === "all") {
-      where.push("folder_id NOT IN (SELECT id FROM folders WHERE role IN ('junk', 'trash'))");
-    } else {
-      where.push("folder_id = ?");
-      args.push(this.folderRow(opts.folder ?? "inbox").id);
-    }
-    if (opts.is) where.push(MESSAGE_FILTERS[opts.is]);
-    if (opts.categories?.length) {
-      const named = opts.categories.filter((c) => c !== "primary");
-      const either = named.length ? [`category IN (${named.map(() => "?").join(", ")})`] : [];
-      if (opts.categories.includes("primary")) either.push("category IS NULL");
-      where.push(`(${either.join(" OR ")})`);
-      args.push(...named);
+    const folderId = opts.folder === "all" ? null : this.folderRow(opts.folder ?? "inbox").id;
+    const categories = opts.categories ?? [];
+    const named = categories.filter((c) => c !== "primary");
+    const scope: ListScope = (t) => {
+      const where: string[] = [];
+      const args: SqlStorageValue[] = [];
+      if (folderId === null) {
+        where.push(`${t}.folder_id NOT IN (SELECT id FROM folders WHERE role IN ('junk', 'trash'))`);
+      } else {
+        where.push(`${t}.folder_id = ?`);
+        args.push(folderId);
+      }
+      if (categories.length) {
+        const either = named.length ? [`${t}.category IN (${named.map(() => "?").join(", ")})`] : [];
+        if (categories.includes("primary")) either.push(`${t}.category IS NULL`);
+        where.push(`(${either.join(" OR ")})`);
+        args.push(...named);
+      }
+      return { where: where.join(" AND "), args };
+    };
+
+    const own = scope("m");
+    const where = [own.where];
+    const args = [...own.args];
+    const filter = opts.is;
+    if (filter) where.push(`m.${MESSAGE_FILTERS[filter]}`);
+    if (opts.group === "thread") {
+      // A conversation's newest message in the list stands for it.
+      const newer = scope("n");
+      where.push(
+        `NOT EXISTS (SELECT 1 FROM messages n WHERE n.thread_id = m.thread_id AND ${newer.where}` +
+          `${filter ? ` AND n.${MESSAGE_FILTERS[filter]}` : ""}` +
+          " AND (n.received_at > m.received_at OR (n.received_at = m.received_at AND n.seq > m.seq)))",
+      );
+      args.push(...newer.args);
+      if (filter && !CONVERSATION_FILTERS[filter].any) {
+        // A read conversation has no unread message in the list, an unstarred one no starred message.
+        const other = scope("o");
+        where.push(
+          `NOT EXISTS (SELECT 1 FROM messages o WHERE o.thread_id = m.thread_id AND ${other.where} AND o.${CONVERSATION_FILTERS[filter].test})`,
+        );
+        args.push(...other.args);
+      }
     }
     if (cursor) {
-      where.push("(received_at < ? OR (received_at = ? AND seq < ?))");
+      where.push("(m.received_at < ? OR (m.received_at = ? AND m.seq < ?))");
       args.push(cursor[0]!, cursor[0]!, cursor[1]!);
     }
     const rows = this.sql
       .exec<MessageRow>(
-        `SELECT ${LIST_COLUMNS} FROM messages WHERE ${where.join(" AND ")} ORDER BY received_at DESC, seq DESC LIMIT ?`,
+        `SELECT ${LIST_COLUMNS} FROM messages m WHERE ${where.join(" AND ")} ORDER BY m.received_at DESC, m.seq DESC LIMIT ?`,
         ...args,
         limit + 1,
       )
@@ -1140,10 +1217,58 @@ export class Mailbox extends DurableObject<AppEnv> {
     const more = rows.length > limit;
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
+    const items = page.map(toListSummary);
+    if (opts.group === "thread" && items.length) {
+      const conversations = this.conversations(
+        items.map((m) => m.thread_id),
+        scope,
+      );
+      for (const m of items) m.conversation = conversations.get(m.thread_id);
+    }
     return {
-      items: page.map(toListSummary),
+      items,
       next_cursor: more && last ? encodeCursor([last.received_at, last.seq]) : null,
     };
+  }
+
+  /** What a list grouped by thread shows of each conversation. */
+  private conversations(threadIds: string[], scope: ListScope): Map<string, ConversationSummary> {
+    const listed = scope("m");
+    const rows = this.sql
+      .exec<{ id: string; thread_id: string; seen: number; flagged: number; from_json: string | null; listed: number; aside: number }>(
+        `SELECT m.id, m.thread_id, m.seen, m.flagged, m.from_json,
+           CASE WHEN ${listed.where} THEN 1 ELSE 0 END AS listed,
+           m.folder_id IN (SELECT id FROM folders WHERE role IN ('drafts', 'junk', 'trash')) AS aside
+         FROM messages m WHERE m.thread_id IN (SELECT value FROM json_each(?))
+         ORDER BY m.received_at ASC, m.seq ASC`,
+        ...listed.args,
+        JSON.stringify([...new Set(threadIds)]),
+      )
+      .toArray();
+    const out = new Map<string, ConversationSummary>();
+    for (const r of rows) {
+      // Drafts, Junk and Trash count only in their own lists.
+      if (!r.listed && r.aside) continue;
+      let c = out.get(r.thread_id);
+      if (!c) {
+        c = { count: 0, ids: [], unread: false, flagged: false, senders: [] };
+        out.set(r.thread_id, c);
+      }
+      c.count++;
+      if (r.listed) {
+        c.ids.unshift(r.id);
+        if (!r.seen) c.unread = true;
+        if (r.flagged) c.flagged = true;
+      }
+      const from = r.from_json ? (JSON.parse(r.from_json) as EmailAddress) : null;
+      if (!from) continue;
+      // Each sender once, where they first wrote.
+      const address = from.address.toLowerCase();
+      const known = c.senders.find((x) => x.address.toLowerCase() === address);
+      if (known) known.unread ||= !r.seen;
+      else c.senders.push({ name: from.name, address: from.address, unread: !r.seen });
+    }
+    return out;
   }
 
   search(opts: { q: string; folder?: FolderRef; limit?: number; cursor?: string }): Page<MessageSummary> {
