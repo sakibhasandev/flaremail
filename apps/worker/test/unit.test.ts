@@ -9,7 +9,7 @@ import { composeMessage, encodeHeaderText } from "../src/mail/compose";
 import { makeSnippet } from "../src/mail/content";
 import { formatUidSet, inRanges, parseUidSet } from "../src/lib/uidset";
 import { deliveryAddress, normalizeAddress } from "../src/lib/address";
-import { buildFtsQuery, threadSubject } from "../src/mailbox/mailbox";
+import { buildFtsQuery, parseSearchQuery, threadSubject } from "../src/mailbox/mailbox";
 import { mime } from "./helpers";
 
 const text = (buf: Uint8Array, start: number, end: number) => new TextDecoder().decode(buf.subarray(start, end));
@@ -231,6 +231,21 @@ describe("search queries", () => {
     expect(buildFtsQuery('subject:"quarterly report"')).toBe('subject : ("quarterly" + "report")');
     expect(buildFtsQuery('x" OR 1')).toBe('("x"*) AND ("OR"*) AND ("1"*)');
     expect(buildFtsQuery("  ...  ")).toBeNull();
+  });
+
+  it("splits Gmail's narrowing operators from the words", () => {
+    expect(parseSearchQuery('label:"City Bank" in:Sent is:starred category:primary from:bob report')).toEqual({
+      folders: [
+        { op: "label", name: "city-bank" },
+        { op: "in", name: "sent" },
+      ],
+      anywhere: false,
+      is: ["starred"],
+      categories: ["primary"],
+      text: "from:bob report",
+    });
+    // Unknown values stay words, as before.
+    expect(parseSearchQuery("is:important category:news in:anywhere")).toMatchObject({ is: [], categories: [], anywhere: true, text: "is:important category:news" });
   });
 
   it("groups subjects regardless of reply prefixes", () => {

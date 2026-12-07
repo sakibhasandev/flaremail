@@ -10,7 +10,7 @@
 // increase.
 
 import { DurableObject } from "cloudflare:workers";
-import { CATEGORIES } from "@flaremail/api";
+import { CATEGORIES, labelSearchName } from "@flaremail/api";
 import type {
   Category,
   AppendResult,
@@ -273,6 +273,47 @@ function decodeCursor(cursor: string | undefined | null): (string | number)[] | 
   } catch {
     throw badRequest("Invalid cursor.");
   }
+}
+
+/** `in:` names for system folders, with Gmail's words for the same folders. */
+const IN_ROLES: Record<string, FolderRole> = {
+  inbox: "inbox",
+  sent: "sent",
+  drafts: "drafts",
+  draft: "drafts",
+  archive: "archive",
+  junk: "junk",
+  spam: "junk",
+  trash: "trash",
+};
+
+export interface SearchQuery {
+  /** `in:` and `label:` terms, lower case. */
+  folders: { op: "in" | "label"; name: string }[];
+  /** `in:anywhere`: Junk and Trash too. */
+  anywhere: boolean;
+  is: MessageFilter[];
+  categories: (Category | "primary")[];
+  /** The rest, for the full-text index. */
+  text: string;
+}
+
+/** Splits Gmail's narrowing operators (`in:`, `label:`, `is:`, `category:`) from the words of a search. */
+export function parseSearchQuery(q: string): SearchQuery {
+  const out: SearchQuery = { folders: [], anywhere: false, is: [], categories: [], text: "" };
+  const rest: string[] = [];
+  for (const m of q.matchAll(/(?:(\w+):)?(?:"([^"]*)"|(\S+))/g)) {
+    const op = m[1]?.toLowerCase();
+    const value = (m[2] ?? m[3] ?? "").toLowerCase();
+    if (op === "in" && value === "anywhere") out.anywhere = true;
+    else if ((op === "in" || op === "label") && value) out.folders.push({ op, name: labelSearchName(value) });
+    else if (op === "is" && value in MESSAGE_FILTERS) out.is.push(value as MessageFilter);
+    else if (op === "category" && (value === "primary" || CATEGORIES.includes(value as Category))) {
+      out.categories.push(value as Category | "primary");
+    } else rest.push(m[0]);
+  }
+  out.text = rest.join(" ");
+  return out;
 }
 
 /** Turns free text into an FTS5 query. Supports `from:`, `to:`, `subject:`, `body:` and quoted phrases. */
@@ -1106,20 +1147,62 @@ export class Mailbox extends DurableObject<AppEnv> {
   }
 
   search(opts: { q: string; folder?: FolderRef; limit?: number; cursor?: string }): Page<MessageSummary> {
-    const query = buildFtsQuery(opts.q);
-    if (!query) return { items: [], next_cursor: null };
+    const none = { items: [], next_cursor: null };
+    const parsed = parseSearchQuery(opts.q);
+    const query = buildFtsQuery(parsed.text);
+    // As in Gmail, `in:` and `label:` name one folder each; a message is in only one.
+    const folderIds = new Set<number>();
+    if (opts.folder !== undefined) folderIds.add(this.folderRow(opts.folder).id);
+    if (parsed.folders.length) {
+      const folders = this.sql.exec<{ id: number; name: string; role: FolderRole | null }>("SELECT id, name, role FROM folders").toArray();
+      for (const term of parsed.folders) {
+        const role = term.op === "in" ? IN_ROLES[term.name] : undefined;
+        const found = role
+          ? folders.find((f) => f.role === role)
+          : folders.find((f) => (term.op === "in" || !f.role) && labelSearchName(f.name) === term.name);
+        if (!found) return none;
+        folderIds.add(found.id);
+      }
+    }
+    if (folderIds.size > 1) return none;
+    if (!query && folderIds.size === 0 && parsed.is.length === 0 && parsed.categories.length === 0) return none;
+
     const limit = Math.min(Math.max(opts.limit ?? DEFAULT_PAGE, 1), MAX_PAGE);
     const offset = Number(decodeCursor(opts.cursor)?.[0] ?? 0);
-    const folderId = opts.folder !== undefined ? this.folderRow(opts.folder).id : null;
+    const where: string[] = [];
+    const args: SqlStorageValue[] = [];
+    if (query) {
+      where.push("search MATCH ?");
+      args.push(query);
+    }
+    const [folderId] = folderIds;
+    if (folderId !== undefined) {
+      where.push("m.folder_id = ?");
+      args.push(folderId);
+    } else if (!parsed.anywhere) {
+      // Like Gmail, search leaves out Junk and Trash unless asked.
+      where.push("m.folder_id NOT IN (SELECT id FROM folders WHERE role IN ('junk', 'trash'))");
+    }
+    for (const filter of parsed.is) where.push(MESSAGE_FILTERS[filter]);
+    if (parsed.categories.length) {
+      const named = parsed.categories.filter((c) => c !== "primary");
+      const either = named.length ? [`m.category IN (${named.map(() => "?").join(", ")})`] : [];
+      if (parsed.categories.includes("primary")) either.push("m.category IS NULL");
+      where.push(`(${either.join(" OR ")})`);
+      args.push(...named);
+    }
     const prefixed = SUMMARY_COLUMNS.split(", ")
       .map((c) => `m.${c}`)
       .join(", ");
     const rows = this.sql
       .exec<MessageRow>(
-        `SELECT ${prefixed}, ${ATTACHMENT_STRUCTURE("m.")}, ${UNSUBSCRIBE_HEADER("m.")} FROM search s JOIN messages m ON m.seq = s.rowid
-         WHERE search MATCH ? ${folderId === null ? "" : "AND m.folder_id = ?"}
+        `SELECT ${prefixed}, ${ATTACHMENT_STRUCTURE("m.")}, ${UNSUBSCRIBE_HEADER("m.")}
+         FROM ${query ? "search s JOIN messages m ON m.seq = s.rowid" : "messages m"}
+         WHERE ${where.join(" AND ")}
          ORDER BY m.received_at DESC, m.seq DESC LIMIT ? OFFSET ?`,
-        ...(folderId === null ? [query, limit + 1, offset] : [query, folderId, limit + 1, offset]),
+        ...args,
+        limit + 1,
+        offset,
       )
       .toArray();
     const more = rows.length > limit;

@@ -297,6 +297,14 @@ export interface Folder {
 export type Category = "social" | "promotions" | "updates" | "forums" | "purchases";
 export const CATEGORIES: readonly Category[] = ["social", "promotions", "updates", "forums", "purchases"];
 
+/**
+ * How search names a folder in `label:`, as Gmail does: lower case, with spaces and "/"
+ * as "-". "City Bank" is `label:city-bank`, "Projects/2026" is `label:projects-2026`.
+ */
+export function labelSearchName(name: string): string {
+  return name.toLowerCase().replace(/[\s/]+/g, "-");
+}
+
 export interface CreateFolderRequest {
   name: string;
 }
@@ -509,7 +517,10 @@ export interface UnsubscribeResult {
 
 export interface MessageListQuery {
   folder?: number | FolderRole;
-  /** Full-text search across sender, recipients, subject and body. */
+  /**
+   * Full-text search across sender, recipients, subject and body, narrowed by Gmail's
+   * `in:`, `label:`, `is:` and `category:`. Junk and Trash only when the query names them.
+   */
   q?: string;
   /** IMAP UID set within `folder`, such as `1:*`. Results are then in ascending UID order. */
   uids?: string;

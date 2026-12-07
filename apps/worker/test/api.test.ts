@@ -160,6 +160,39 @@ describe("receiving", () => {
   });
 });
 
+describe("search operators", () => {
+  it("narrows search with in:, label:, is: and category:, as Gmail does", async () => {
+    const dmarcFail = "Authentication-Results: mx.cloudflare.net; spf=fail; dkim=none; dmarc=fail";
+    await deliver(textMessage({ subject: "op invoice one" }), "eve@sender.test", "alice@example.com");
+    await deliver(textMessage({ subject: "op invoice two" }), "eve@sender.test", "alice@example.com");
+    await deliver(textMessage({ subject: "op invoice junk", headers: [dmarcFail] }), "eve@sender.test", "alice@example.com");
+    const bank = await json<Folder>(web(`${mb()}/folders`, { method: "POST", body: { name: "City Bank" } }));
+    const one = (await inbox()).find((m) => m.subject === "op invoice one")!;
+    const two = (await inbox()).find((m) => m.subject === "op invoice two")!;
+    await json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "move", ids: [one.id], to_folder_id: bank.id } }));
+    await json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "flags", ids: [two.id], flags: { add: ["\\Flagged"] } } }));
+    const find = async (q: string) =>
+      (await json<Page<MessageSummary>>(web(`${mb()}/messages?q=${encodeURIComponent(q)}`))).items
+        .map((m) => m.subject)
+        .filter((s) => s.startsWith("op "))
+        .sort();
+
+    // Junk and Trash only when asked for.
+    expect(await find("op invoice")).toEqual(["op invoice one", "op invoice two"]);
+    expect(await find("op invoice in:anywhere")).toEqual(["op invoice junk", "op invoice one", "op invoice two"]);
+    // Operators work alone, as the search box shows them for each view.
+    expect(await find("label:city-bank")).toEqual(["op invoice one"]);
+    expect(await find('label:"City Bank" invoice')).toEqual(["op invoice one"]);
+    expect(await find("in:spam")).toEqual(["op invoice junk"]);
+    expect(await find("in:inbox is:starred")).toEqual(["op invoice two"]);
+    expect(await find("in:inbox category:primary op")).toEqual(["op invoice two"]);
+    // A message is in one folder; an unknown one matches nothing.
+    expect(await find("in:inbox label:city-bank")).toEqual([]);
+    expect(await find("label:nope invoice")).toEqual([]);
+    await json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "flags", ids: [two.id], flags: { remove: ["\\Flagged"] } } }));
+  });
+});
+
 describe("categories and list filters", () => {
   it("sorts incoming mail into categories, and lists and counts them", async () => {
     await deliver(textMessage({ from: "LinkedIn <notifications-noreply@linkedin.com>", subject: "cat social" }), "x@linkedin.com", "alice@example.com");

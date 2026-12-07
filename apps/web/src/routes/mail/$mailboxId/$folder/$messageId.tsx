@@ -40,7 +40,7 @@ import { foldersQuery, listParams, meQuery, messagesQuery, mbPath, messageQuery,
 import { categoryPrefs, inboxType as inboxTypePref, TAB_CATEGORIES } from "../../../../lib/display";
 import { useMessageActions } from "../../../../lib/actions";
 import { api } from "../../../../lib/api";
-import { displayName, findFolder, formatBytes, fullDate, hasFlag, listDate, folderLabel } from "../../../../lib/format";
+import { displayName, findFolder, formatBytes, fullDate, hasFlag, listDate, folderLabel, folderSlug } from "../../../../lib/format";
 import { showImagesByDefault, trustedImageSenders } from "../../../../lib/prefs";
 import { useHotkeys } from "../../../../lib/hotkeys";
 import { HtmlBody, TextBody, RemoteImagesBanner, cidResolver, countBlocked } from "../../../../components/MessageBody";
@@ -315,7 +315,7 @@ function Conversation({
       <div className="flex items-start gap-2 pt-5 pb-3 sm:ml-13">
         <div className="min-w-0 flex-1">
           <h1 className="inline text-[22px] leading-snug font-normal wrap-anywhere">{m.subject || "(no subject)"}</h1>
-          {folder && <Link to="/mail/$mailboxId/$folder" params={{ mailboxId, folder: folder.role ?? String(folder.id) }} className="ml-2 inline-block rounded bg-subtle px-1.5 py-0.5 align-middle text-xs text-muted hover:bg-hover">{folderLabel(folder)}</Link>}
+          {folder && <Link to="/mail/$mailboxId/$folder" params={{ mailboxId, folder: folderSlug(folder) }} className="ml-2 inline-block rounded bg-subtle px-1.5 py-0.5 align-middle text-xs text-muted hover:bg-hover">{folderLabel(folder)}</Link>}
         </div>
         <div className="flex print:hidden">
           {(unfolded.size > 0 || opened.size > 0) && (

@@ -34,7 +34,7 @@ import { CATEGORY_META } from "../../components/categories";
 import { useHotkeys } from "../../lib/hotkeys";
 import { useMessageActions } from "../../lib/actions";
 import { messageDrag, useDropTargets } from "../../lib/drag";
-import { folderDepth, folderLabel, folderSlug, sortFolders } from "../../lib/format";
+import { findFolder, folderDepth, folderLabel, folderSlug, sortFolders, STARRED, viewQuery } from "../../lib/format";
 import { Shell, SidebarTip } from "../../components/Shell";
 import { Button, cx, Dialog, IconButton, Field, Form, Input, PlainButton, PlainInput, Tip, useConfirm, useToast, ErrorBox } from "../../components/ui";
 
@@ -65,11 +65,14 @@ function MailLayout() {
   const live = useLiveUpdates(mailboxId);
   useEffect(() => lastMailbox.set(mailboxId), [mailboxId]);
   const slug = useParams({ strict: false }).folder;
-  const q = (useSearch({ strict: false }) as { q?: string }).q;
+  const { q, category } = useSearch({ strict: false }) as { q?: string; category?: Category };
+  const { data: folders } = useSuspenseQuery(foldersQuery(mailboxId));
+  // As in Gmail, the box shows the query that lists the open view: `label:billings `, `in:sent `.
+  const shown = q ?? viewQuery(findFolder(folders, slug ?? "inbox"), category);
   return (
     <Shell
       sidebar={<MailSidebar mailboxId={mailboxId} />}
-      header={<MailSearch key={`${mailboxId}:${slug ?? ""}:${q ?? ""}`} mailboxId={mailboxId} slug={slug ?? "inbox"} q={q} />}
+      header={<MailSearch key={`${mailboxId}:${slug ?? ""}:${shown}`} mailboxId={mailboxId} slug={slug ?? "inbox"} q={q} shown={shown} />}
     >
       <LiveStatusContext.Provider value={live}>
         <ComposeLauncher.Provider value={launch}><Outlet /></ComposeLauncher.Provider>
@@ -79,12 +82,23 @@ function MailLayout() {
   );
 }
 
-/** The search box in the top bar. It searches every folder, and shows its results in the current one's place. */
-function MailSearch({ mailboxId, slug, q }: { mailboxId: string; slug: string; q?: string }) {
+/**
+ * The search box in the top bar. It starts with the open view's query, and shows its
+ * results in the view's place. Words alone search all mail but Junk and Trash.
+ */
+function MailSearch({ mailboxId, slug, q, shown }: { mailboxId: string; slug: string; q?: string; shown: string }) {
   const navigate = useNavigate();
   const searchRef = useRef<HTMLInputElement>(null);
-  const [value, setValue] = useState(q ?? "");
-  useHotkeys({ "/": () => searchRef.current?.focus() });
+  const [value, setValue] = useState(shown);
+  useHotkeys({
+    "/": () => {
+      const box = searchRef.current;
+      if (!box) return;
+      box.focus();
+      // After the view's query, ready for more words.
+      box.setSelectionRange(box.value.length, box.value.length);
+    },
+  });
   const search = (term: string) => void navigate({
     to: "/mail/$mailboxId/$folder",
     params: { mailboxId, folder: slug },
@@ -310,7 +324,7 @@ function MailSidebar({ mailboxId }: { mailboxId: string }) {
           </Link>
         </SidebarTip>
         {!f.role && (
-          <Tip label="Folder options">
+          <Tip label="Label options">
             <PlainButton
               aria-label={`Options for ${f.name}`}
               onClick={() => setEditing(f)}
@@ -418,17 +432,17 @@ function MailSidebar({ mailboxId }: { mailboxId: string }) {
             <>
               {moreFolders.map(folderLink)}
               {outbound}
-              <SidebarTip label="Create new folder">
+              <SidebarTip label="Create new label">
                 <PlainButton onClick={() => setCreating(true)} className={cx(itemClass(false), "w-full pl-[26px] text-left")}>
-                  <ItemBody icon={Plus} label="Create new folder" />
+                  <ItemBody icon={Plus} label="Create new label" />
                 </PlainButton>
               </SidebarTip>
             </>
           )}
         </div>
         <div className="sidebar-folder-heading mt-5 flex items-center justify-between pr-2 pl-6">
-          <h2 className="sidebar-label text-base font-medium">Folders</h2>
-          <IconButton label="Create new folder" round onClick={() => setCreating(true)}>
+          <h2 className="sidebar-label text-base font-medium">Labels</h2>
+          <IconButton label="Create new label" round onClick={() => setCreating(true)}>
             <Plus className="size-5" />
           </IconButton>
         </div>
@@ -462,41 +476,87 @@ function FolderDialog({
   onClose: () => void;
 }) {
   const [name, setName] = useState("");
-  const [seen, setSeen] = useState<Folder | null | undefined>(undefined);
+  const [deleteBlocked, setDeleteBlocked] = useState(false);
+  // The opening the form shows: false while closed, null for a new label. Each opening starts
+  // afresh, so reopening after Cancel does not bring back what was typed.
+  const [shownFor, setShownFor] = useState<Folder | null | false>(false);
   const qc = useQueryClient();
   const toast = useToast();
   const confirm = useConfirm();
   const navigate = useNavigate();
-  const current = useParams({ strict: false }).folder;
-  if (open && seen !== folder) {
-    setSeen(folder);
-    setName(folder?.name ?? "");
+  const params = useParams({ strict: false });
+  const current = params.folder;
+  const target = open ? (folder ?? null) : false;
+  if (shownFor !== target) {
+    setShownFor(target);
+    if (target !== false) {
+      setName(target?.name ?? "");
+      setDeleteBlocked(false);
+    }
   }
+  const close = () => {
+    save.reset();
+    remove.reset();
+    onClose();
+  };
   const done = () => {
     void qc.invalidateQueries({ queryKey: keys.folders(mailboxId) });
-    onClose();
+    close();
+  };
+  // The URL holds a folder's name, so a rename moves the open folder to its new URL. The
+  // folders inside it are renamed too. The cache takes the new names before the move, as the
+  // route checks the slug against it.
+  const renamed = (from: string, to: string) => {
+    const rename = (n: string) => (n === from ? to : n.startsWith(`${from}/`) ? to + n.slice(from.length) : n);
+    qc.setQueryData<Folder[]>(keys.folders(mailboxId), (old) => old?.map((f) => ({ ...f, name: rename(f.name) })));
+    const viewing = current ? findFolder(folders, current) : undefined;
+    if (!viewing || viewing.role || viewing.id === STARRED.id || rename(viewing.name) === viewing.name) return;
+    const slug = folderSlug({ ...viewing, name: rename(viewing.name) });
+    if (params.messageId) {
+      void navigate({ to: "/mail/$mailboxId/$folder/$messageId", params: { mailboxId, folder: slug, messageId: params.messageId }, search: (prev) => prev, replace: true });
+    } else {
+      void navigate({ to: "/mail/$mailboxId/$folder", params: { mailboxId, folder: slug }, search: (prev) => prev, replace: true });
+    }
   };
   const save = useMutation({
     mutationFn: () =>
       folder
         ? api<Folder>(`${mbPath(mailboxId)}/folders/${folder.id}`, { method: "PATCH", body: { name: name.trim() } })
         : api<Folder>(`${mbPath(mailboxId)}/folders`, { method: "POST", body: { name: name.trim() } }),
-    onSuccess: done,
+    onSuccess: (saved) => {
+      if (folder && saved.name !== folder.name) renamed(folder.name, saved.name);
+      done();
+    },
   });
   const remove = useMutation({
     mutationFn: () => api(`${mbPath(mailboxId)}/folders/${folder!.id}`, { method: "DELETE" }),
     onSuccess: () => {
-      toast.info(`Deleted ${folder!.name}.`);
-      if (current === String(folder!.id)) void navigate({ to: "/mail/$mailboxId/$folder", params: { mailboxId, folder: "inbox" } });
+      toast.info(`Deleted the label "${folder!.name}".`);
+      if (current === folderSlug(folder!)) void navigate({ to: "/mail/$mailboxId/$folder", params: { mailboxId, folder: "inbox" } });
       done();
     },
   });
-  const exists = folders.some((f) => f.name.toLowerCase() === name.trim().toLowerCase() && f.id !== folder?.id);
+  // The server's rules for a name, said in the dialog's words: its own messages speak of folders.
+  const clean = name.trim();
+  const problem = !clean
+    ? undefined
+    : folders.some((f) => f.name.toLowerCase() === clean.toLowerCase() && f.id !== folder?.id)
+      ? "A label with this name already exists."
+      : /^inbox(\/|$)/i.test(clean)
+        ? "Inbox is taken. Choose another name."
+        : /[\x00-\x1f\x7f*%]/.test(clean)
+          ? "Label names can't contain * or %."
+          : clean.startsWith("/") || clean.endsWith("/") || clean.includes("//")
+            ? "Use / only between two names, such as Projects/2026."
+            : folder && clean.startsWith(`${folder.name}/`)
+              ? "A label can't go inside itself."
+              : undefined;
+  const hasLabelsInside = !!folder && folders.some((f) => f.name.startsWith(`${folder.name}/`));
   return (
     <Dialog
       open={open}
-      onClose={onClose}
-      title={folder ? "Edit folder" : "New folder"}
+      onClose={close}
+      title={folder ? "Edit label" : "New label"}
       footer={
         <>
           {folder && (
@@ -505,10 +565,14 @@ function FolderDialog({
               className="mr-auto"
               busy={remove.isPending}
               onClick={async () => {
+                if (hasLabelsInside) {
+                  setDeleteBlocked(true);
+                  return;
+                }
                 const ok = await confirm({
-                  title: `Delete ${folder.name}?`,
-                  description: "Every message in it is deleted too. This cannot be undone.",
-                  confirmLabel: "Delete folder",
+                  title: `Delete the label "${folder.name}"?`,
+                  description: "Every message with this label is deleted too. This cannot be undone.",
+                  confirmLabel: "Delete label",
                   danger: true,
                 });
                 if (ok) remove.mutate();
@@ -517,11 +581,11 @@ function FolderDialog({
               Delete
             </Button>
           )}
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={close}>Cancel</Button>
           <Button
             variant="primary"
             busy={save.isPending}
-            disabled={!name.trim() || exists || name.trim() === folder?.name}
+            disabled={!clean || !!problem || clean === folder?.name}
             onClick={() => save.mutate()}
           >
             {folder ? "Save" : "Create"}
@@ -531,19 +595,20 @@ function FolderDialog({
     >
       <Form
         onSubmit={() => {
-          if (name.trim() && !exists) save.mutate();
+          if (clean && !problem && clean !== folder?.name) save.mutate();
         }}
       >
         <Field
-          label="Name"
-          hint="Use / for a folder inside another, such as Projects/2026."
-          error={exists ? "A folder with this name already exists." : undefined}
+          label="Label name"
+          hint="Use / for a label inside another, such as Projects/2026."
+          error={problem}
         >
           <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={255} />
         </Field>
       </Form>
       {save.error && <ErrorBox error={save.error} />}
       {remove.error && <ErrorBox error={remove.error} />}
+      {deleteBlocked && <ErrorBox error={new Error("Delete or move the labels inside this one first.")} />}
     </Dialog>
   );
 }

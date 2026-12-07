@@ -63,7 +63,7 @@ function ImportMail() {
     <>
       <PageHeader
         title="Import mail"
-        description="Bring your existing mail into flaremail from Gmail, Yahoo, iCloud or another provider. Folders, dates, and read and starred state come along. Importing the same mail again skips what is already here."
+        description="Bring your existing mail into flaremail from Gmail, Yahoo, iCloud or another provider. Folders and labels, dates, and read and starred state come along. Importing the same mail again skips what is already here."
         actions={
           me.mailboxes.length > 1 && (
             <Select
@@ -558,7 +558,7 @@ function FileImport({ mailboxId }: { mailboxId: string }) {
               <div className="grid gap-3 sm:grid-cols-2">
                 <Select
                   label="Put messages in"
-                  hint="Messages from Google Takeout go to the folder of their Gmail label instead."
+                  hint="Messages from Google Takeout keep their Gmail label instead."
                   disabled={running}
                   value={where}
                   onValueChange={setWhere}
@@ -566,11 +566,11 @@ function FileImport({ mailboxId }: { mailboxId: string }) {
                     { value: "inbox", label: "Inbox" },
                     { value: "archive", label: "Archive" },
                     { value: "sent", label: "Sent" },
-                    { value: "named", label: "A folder named…" },
+                    { value: "named", label: "A label named…" },
                   ]}
                 />
                 {where === "named" && (
-                  <Field label="Folder name" hint="Created if it doesn't exist. Use / for a folder inside another.">
+                  <Field label="Label name" hint="Created if it doesn't exist. Use / for a label inside another.">
                     <Input value={folderName} disabled={running} onChange={(e) => setFolderName(e.target.value)} maxLength={255} />
                   </Field>
                 )}

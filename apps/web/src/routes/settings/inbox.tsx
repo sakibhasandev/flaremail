@@ -67,7 +67,7 @@ function InboxSettings() {
           from people stays in Primary.
         </p>
       </Section>
-      <Section title="Categories in lists" description="List a category in the sidebar with your folders, or name it on its messages in the message list.">
+      <Section title="Categories in lists" description="List a category in the sidebar with your labels, or name it on its messages in the message list.">
         <Card className="overflow-x-auto">
           <table className="w-full text-sm">
             <thead>

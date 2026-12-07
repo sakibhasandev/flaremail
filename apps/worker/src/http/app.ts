@@ -77,7 +77,11 @@ app.use("*", async (c, next) => {
       if (c.req.header("Origin") !== url.origin) throw forbidden("Cross-site request refused.");
     }
     if (!isApi) {
-      const res = await c.env.ASSETS.fetch(c.req.raw);
+      // Every /mail/ path is the inbox app's one page. Ask for the page itself: a folder's name in
+      // the path (/label/City+Bank, /label/Projects%2F2026) would otherwise be redirected by the
+      // assets handler to an encoding that names a different route.
+      const asset = url.pathname.startsWith("/mail/") ? new Request(new URL("/", url), c.req.raw) : c.req.raw;
+      const res = await c.env.ASSETS.fetch(asset);
       const headers = new Headers(res.headers);
       headers.set("X-Content-Type-Options", "nosniff");
       headers.set("Referrer-Policy", "no-referrer");

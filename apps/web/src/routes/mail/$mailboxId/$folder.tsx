@@ -857,7 +857,7 @@ const EMPTY: Record<FolderRole | "search" | "starred" | "custom", { icon: typeof
   trash: { icon: Trash2, title: "Trash is empty", body: "Deleted mail waits here until you delete it forever." },
   starred: { icon: Star, title: "No starred messages", body: "Star a message to give it a special status and find it here." },
   search: { icon: Search, title: "No messages found", body: "Try other words, or search a sender with from:name." },
-  custom: { icon: FolderIcon, title: "This folder is empty", body: "Move messages here to keep them together." },
+  custom: { icon: FolderIcon, title: "No messages have this label", body: "Move messages here to keep them together." },
 };
 
 function FolderEmpty({ role, tab }: { role: FolderRole | "search" | "starred" | null; tab?: { name: string; isTab: boolean } }) {

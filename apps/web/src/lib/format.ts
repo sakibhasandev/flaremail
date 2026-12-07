@@ -1,4 +1,4 @@
-import type { EmailAddress, Folder, FolderRole } from "@flaremail/api";
+import { labelSearchName, type Category, type EmailAddress, type Folder, type FolderRole } from "@flaremail/api";
 
 const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
 const dayFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
@@ -113,7 +113,6 @@ const ROLE_LABELS: Record<FolderRole, string> = {
   trash: "Trash",
 };
 
-/** How a folder appears in URLs: its role for system folders, its numeric ID otherwise. */
 /**
  * Gmail's Starred: starred mail in every folder but Junk and Trash. It is a view, not a
  * folder, so it stands in as one with ID 0, which no real folder has.
@@ -131,14 +130,38 @@ export const STARRED: Folder = {
   subscribed: true,
 };
 
+const LABEL = "label/";
+
+/**
+ * How a folder appears in URLs, as in Gmail: its role for system folders ("inbox"), and
+ * "label/" and its name for the others ("label/Projects/2026"). The router keeps the slug
+ * in one segment; router.tsx shows it in the address bar as /label/Projects%2F2026.
+ */
 export function folderSlug(f: Folder): string {
-  return f.id === STARRED.id ? "starred" : (f.role ?? String(f.id));
+  if (f.id === STARRED.id) return "starred";
+  return f.role ?? LABEL + f.name;
 }
 
 export function findFolder(folders: Folder[] | undefined, slug: string): Folder | undefined {
   if (slug === "starred") return STARRED;
   if (!folders) return undefined;
-  return folders.find((f) => f.role === slug || String(f.id) === slug);
+  if (slug.startsWith(LABEL)) {
+    const name = slug.slice(LABEL.length);
+    return folders.find((f) => !f.role && f.name === name);
+  }
+  return folders.find((f) => f.role === slug);
+}
+
+/**
+ * What the search box shows for a view, as in Gmail: the query that lists it, with a space
+ * to type more after. The inbox shows none; an inbox tab shows `category:social `.
+ */
+export function viewQuery(f: Folder | undefined, category?: Category): string {
+  if (!f) return "";
+  if (f.id === STARRED.id) return "is:starred ";
+  if (f.role === "inbox") return category ? `category:${category} ` : "";
+  if (f.role) return `in:${f.role} `;
+  return `label:${labelSearchName(f.name)} `;
 }
 
 export function folderLabel(f: Folder): string {
