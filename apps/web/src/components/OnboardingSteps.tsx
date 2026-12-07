@@ -12,7 +12,7 @@ import { AlertTriangle, CheckCircle2, ExternalLink, Globe, Plus, Trash2, XCircle
 import { api } from "../lib/api";
 import { zonesQuery } from "../lib/queries";
 import { TAB_CATEGORIES, defaultsOfLook, lookOfDefaults, paintLook } from "../lib/display";
-import { isEmail, isLocalPart, newPerson, suggestLocal, TOKEN_MANUAL_PERMISSIONS, TOKEN_URL, type Plan } from "../lib/onboarding";
+import { isEmail, isLocalPart, newPerson, suggestLocal, TOKEN_URL, type Plan } from "../lib/onboarding";
 import { CATEGORY_META } from "./categories";
 import { DensityOptions, InboxTypeOptions, ReadingPaneOptions, ThemeOptions } from "./DisplaySettings";
 import { MailServerSetup } from "./MailServerSetup";
@@ -59,14 +59,8 @@ export function TokenHelp() {
   return (
     <div className="space-y-2 text-sm text-muted">
       <p>
-        <ExternalA href={TOKEN_URL}>Create a token with flaremail's permissions</ExternalA>. The page ticks most of them; also add{" "}
-        {TOKEN_MANUAL_PERMISSIONS.map((p, i) => (
-          <span key={p}>
-            {i > 0 && " and "}
-            <strong className="font-medium text-fg">{p}</strong>
-          </span>
-        ))}
-        , for all zones or the ones you will use.
+        <ExternalA href={TOKEN_URL}>Create a token with flaremail's permissions</ExternalA>. The page ticks all of them. Leave it on all zones, or
+        pick the ones you will use.
       </p>
       <p>
         Then set it as the <code className="font-mono text-fg">FLAREMAIL_CF_API_TOKEN</code> secret in the Worker's settings (Settings → Variables and

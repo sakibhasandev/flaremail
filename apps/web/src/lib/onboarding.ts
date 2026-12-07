@@ -117,11 +117,17 @@ export function suggestLocal(name: string, email: string): string {
 
 // ---------------------------------------------------------------- the API token
 
-/** Permissions with a short key that the dashboard's token page can fill in. */
+/**
+ * flaremail's permissions, by the short keys the dashboard's token page fills in. A key is the permission
+ * group's label without its `_read` or `_write` ending (`email_routing_rule_write` → `email_routing_rule`).
+ * The page drops a key it does not know without saying so.
+ */
 const TOKEN_PERMISSIONS = [
   { key: "zone", type: "read" },
   { key: "dns", type: "edit" },
   { key: "zone_settings", type: "edit" },
+  { key: "email_routing_rule", type: "edit" },
+  { key: "email_sending", type: "edit" },
   { key: "workers_routes", type: "edit" },
   { key: "workers_scripts", type: "edit" },
   { key: "queues", type: "edit" },
@@ -129,14 +135,11 @@ const TOKEN_PERMISSIONS = [
   { key: "access_acct", type: "edit" },
 ];
 
-/** Opens Cloudflare's "Create API token" page with most of flaremail's permissions ticked. */
+/** Opens Cloudflare's "Create API token" page with flaremail's permissions ticked. */
 export const TOKEN_URL =
   "https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=" +
   encodeURIComponent(JSON.stringify(TOKEN_PERMISSIONS)) +
   "&accountId=*&zoneId=all&name=flaremail";
-
-/** The two the page cannot fill in. */
-export const TOKEN_MANUAL_PERMISSIONS = ["Email Routing Rules: Edit", "Email Sending: Edit"];
 
 // ---------------------------------------------------------------- the tasks
 
