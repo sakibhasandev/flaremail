@@ -27,10 +27,10 @@ export function Brand() {
   return (
     <Link
       to="/"
-      className="flex items-center gap-2.5 px-2 py-1 text-[22px] font-medium tracking-tight"
+      className="flex min-h-10 items-center gap-1.5 px-1 text-base leading-none font-medium tracking-tight"
     >
-      <img src="/flaremail-bird.png" alt="" className="size-10" />
-      flaremail
+      <img src="/flaremail-mark.png" alt="" className="size-6 shrink-0" />
+      <span className="translate-y-px [text-box:trim-both_cap_alphabetic]">flaremail</span>
     </Link>
   );
 }
