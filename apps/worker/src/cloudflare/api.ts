@@ -118,6 +118,37 @@ export async function workerName(env: AppEnv): Promise<string> {
   return (await getConfig(env)).workerName;
 }
 
+/** Whether the account has a Worker with this name, or null when the API cannot tell. */
+export async function workerExists(env: AppEnv, account: string, name: string): Promise<boolean | null> {
+  try {
+    await cf(env, "GET", `/accounts/${account}/workers/scripts/${encodeURIComponent(name)}/settings`);
+    return true;
+  } catch (err) {
+    return err instanceof CloudflareApiError && err.httpStatus === 404 ? false : null;
+  }
+}
+
+/**
+ * Runs a call that names this Worker, as the target of a routing rule or a Custom Domain. If it
+ * fails because no Worker has that name, as when the Worker was renamed, says so and how to fix
+ * it, in place of whatever the endpoint answers.
+ */
+export async function withWorkerName<T>(env: AppEnv, call: (worker: string) => Promise<T>): Promise<T> {
+  const worker = await workerName(env);
+  try {
+    return await call(worker);
+  } catch (err) {
+    if (!(err instanceof CloudflareApiError)) throw err;
+    const account = await accountId(env).catch(() => null);
+    if (!account || (await workerExists(env, account, worker)) !== false) throw err;
+    throw new CloudflareApiError(
+      `There is no Worker named "${worker}" on this Cloudflare account. If this Worker has another name, set the WORKER_NAME variable to it under the Worker's Settings → Variables and Secrets, then try again.`,
+      err.httpStatus,
+      err.errors,
+    );
+  }
+}
+
 export interface RawSendResult {
   message_id: string;
   delivered: string[];

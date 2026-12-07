@@ -4,7 +4,8 @@
 import type { DomainCheck, DomainSetupStep } from "@flaremail/api";
 import type { AppEnv } from "../env";
 import type { DomainRow } from "../directory/directory";
-import { accountId, cf, CloudflareApiError, findZone, hasApiToken, workerName } from "./api";
+import { ApiError } from "../lib/errors";
+import { accountId, cf, CloudflareApiError, findZone, hasApiToken, withWorkerName } from "./api";
 
 export const EMAIL_EVENTS_QUEUE = "flaremail-email-events";
 
@@ -33,7 +34,8 @@ export interface SetupOutcome {
   sending_subdomain_id: string | null;
 }
 
-const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+// A step's detail is shown to the owner: an ApiError's text, without its "[code:status]" prefix.
+const message = (err: unknown) => (err instanceof ApiError ? err.text : err instanceof Error ? err.message : String(err));
 
 async function dnsRecords(env: AppEnv, zoneId: string, type: string, name: string): Promise<DnsRecord[]> {
   return cf<DnsRecord[]>(
@@ -124,9 +126,11 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
   const spf = (await dnsRecords(env, zone.id, "TXT", domain.name)).filter((r) => /v=spf1/i.test(r.content));
   const dmarcBefore = await dnsRecords(env, zone.id, "TXT", `_dmarc.${domain.name}`);
 
-  // 2. Email Routing: Cloudflare adds and locks the MX, SPF and DKIM records.
+  // 2. Email Routing: Cloudflare adds and locks the MX, SPF and DKIM records. `name` is only for
+  // a subdomain: Cloudflare refuses the zone's own name there (2007, "must be a subdomain").
+  const isSubdomain = zone.name !== domain.name;
   try {
-    await cf(env, "POST", `/zones/${zone.id}/email/routing/dns`, { name: domain.name });
+    await cf(env, "POST", `/zones/${zone.id}/email/routing/dns`, isSubdomain ? { name: domain.name } : {});
     steps.push({ step: "enable_routing", status: "done" });
   } catch (err) {
     if (alreadyDone(err)) steps.push({ step: "enable_routing", status: "done", detail: "Already enabled." });
@@ -142,7 +146,6 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
   }
 
   // 3. Routing: a catch-all rule to the Worker on an apex domain; one rule per address on a subdomain.
-  const isSubdomain = zone.name !== domain.name;
   if (isSubdomain) {
     steps.push({
       step: "routing_rule",
@@ -151,12 +154,14 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
     });
   } else {
     try {
-      const worker = await workerName(env);
-      await cf(env, "PUT", `/zones/${zone.id}/email/routing/rules/catch_all`, {
-        name: "flaremail",
-        enabled: true,
-        matchers: [{ type: "all" }],
-        actions: [{ type: "worker", value: [worker] }],
+      const worker = await withWorkerName(env, async (worker) => {
+        await cf(env, "PUT", `/zones/${zone.id}/email/routing/rules/catch_all`, {
+          name: "flaremail",
+          enabled: true,
+          matchers: [{ type: "all" }],
+          actions: [{ type: "worker", value: [worker] }],
+        });
+        return worker;
       });
       steps.push({ step: "routing_rule", status: "done", detail: `Catch-all to the ${worker} Worker.` });
     } catch (err) {
@@ -288,12 +293,14 @@ export async function teardownDomain(env: AppEnv, domain: DomainRow): Promise<vo
 
 export async function createAddressRule(env: AppEnv, domain: DomainRow, address: string): Promise<string | null> {
   if (!(await hasApiToken(env)) || !domain.zone_id) return null;
-  const rule = await cf<{ id: string }>(env, "POST", `/zones/${domain.zone_id}/email/routing/rules`, {
-    name: `flaremail ${address}`,
-    enabled: true,
-    matchers: [{ type: "literal", field: "to", value: address }],
-    actions: [{ type: "worker", value: [await workerName(env)] }],
-  });
+  const rule = await withWorkerName(env, (worker) =>
+    cf<{ id: string }>(env, "POST", `/zones/${domain.zone_id}/email/routing/rules`, {
+      name: `flaremail ${address}`,
+      enabled: true,
+      matchers: [{ type: "literal", field: "to", value: address }],
+      actions: [{ type: "worker", value: [worker] }],
+    }),
+  );
   return rule.id;
 }
 

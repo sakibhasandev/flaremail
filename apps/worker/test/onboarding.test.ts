@@ -17,7 +17,8 @@ import { app } from "../src/http/app";
 import type { AppEnv } from "../src/env";
 import { invalidateConfig } from "../src/config";
 
-const HOST = "https://flaremail.acme.workers.dev";
+// Renamed when deployed, as the Deploy button allows.
+const HOST = "https://flaremail-demo.acme.workers.dev";
 const TOKEN = "cf-token-for-tests";
 const ACCOUNT = "acc_1";
 const withToken = { ...(env as unknown as AppEnv), FLAREMAIL_CF_API_TOKEN: TOKEN, WEB_HOSTNAME: "", DEV_AUTH_EMAIL: undefined };
@@ -76,6 +77,7 @@ function cloudflare(method: string, path: string): Response {
   }
   if (method === "GET" && path.includes("/dns_records?type=MX")) return ok([{ type: "MX", name: "example.com", content: "mx.other.test" }]);
   if (method === "GET" && path.includes("/dns_records")) return ok([]);
+  if (method === "GET" && path === `/accounts/${ACCOUNT}/workers/scripts/flaremail-demo/settings`) return ok({ bindings: [] });
   if (method === "GET" && path.startsWith(`/accounts/${ACCOUNT}/workers/domains`)) return ok([]);
   if (method === "PUT" && path === `/accounts/${ACCOUNT}/workers/domains`) return ok({ id: "wd_1" });
   if (method === "GET" && path.startsWith(`/accounts/${ACCOUNT}/queues`)) return ok([]);
@@ -142,6 +144,7 @@ describe("before setup", () => {
     const s = (await res.json()) as OnboardingStatus;
     expect(s.connected).toBe(true);
     expect(s.setup?.account).toEqual({ id: ACCOUNT, name: "Acme" });
+    expect(s.setup?.worker_name).toBe("flaremail-demo");
     expect(s.setup?.zero_trust?.team_domain).toBe("acme.cloudflareaccess.com");
     expect(s.setup?.token_checks.every((c) => c.ok)).toBe(true);
   });
@@ -202,7 +205,8 @@ describe("setting up", () => {
     );
     expect(res.done).toBe(true);
     const attach = calls.find((c) => c.method === "PUT" && c.path === `/accounts/${ACCOUNT}/workers/domains`);
-    expect(attach?.body).toEqual({ hostname: "mail.example.com", service: "flaremail", zone_id: "zone_1" });
+    // The Worker's own name, from its workers.dev address: a Worker called "flaremail" may not exist.
+    expect(attach?.body).toEqual({ hostname: "mail.example.com", service: "flaremail-demo", zone_id: "zone_1" });
   });
 
   it("refuses to finish before sign-in is set up", async () => {

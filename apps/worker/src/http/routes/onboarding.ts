@@ -28,7 +28,7 @@ import { getConfig, saveSettings, SETTING } from "../../config";
 import { endSetupSession, hasSetupSession, startSetupSession } from "../../auth/setup-session";
 import { normalizeTeamDomain } from "../../auth/access";
 import { allDomainNames, getDomain, getUserByEmail, toUsers, type UserRow } from "../../directory/directory";
-import { accountId, cf, type Account } from "../../cloudflare/api";
+import { accountId, cf, workerExists, type Account } from "../../cloudflare/api";
 import { checkDomain } from "../../cloudflare/setup";
 import {
   attachWebHostname,
@@ -126,13 +126,27 @@ async function accountFromHostname(env: AppEnv, hostname: string): Promise<strin
   return null;
 }
 
+/**
+ * Remembers this Worker's name from its workers.dev address, <name>.<subdomain>.workers.dev. The
+ * Deploy button lets the owner rename the Worker, and its routing rules and Custom Domain must
+ * name it. A version's preview URL looks the same, so the name is kept only if such a Worker exists.
+ */
+async function rememberWorkerName(env: AppEnv, account: string, hostname: string): Promise<void> {
+  const labels = hostname.split(".");
+  if (env.WORKER_NAME?.trim() || labels.length !== 4 || !hostname.endsWith(".workers.dev")) return;
+  const name = labels[0]!;
+  if ((await getConfig(env)).workerName === name) return;
+  if (await workerExists(env, account, name)) await saveSettings(env, { [SETTING.workerName]: name });
+}
+
 async function setupDetails(env: AppEnv, hostname: string): Promise<OnboardingSetup> {
-  const config = await getConfig(env);
   let account = await accountId(env).catch(() => null);
   if (!account) {
     account = await accountFromHostname(env, hostname).catch(() => null);
     if (account) await saveSettings(env, { [SETTING.accountId]: account });
   }
+  if (account) await rememberWorkerName(env, account, hostname);
+  const config = await getConfig(env);
   const [checks, org, owner, name] = await Promise.all([
     tokenChecks(env, account),
     account ? zeroTrustOrg(env, account).catch(() => null) : Promise.resolve(null),
@@ -265,6 +279,7 @@ onboardingRoutes.post("/onboarding/web-address", async (c) => {
   const body = await readJson<WebAddressRequest>(c);
   const hostname = normalizeDomain(requireString(body.hostname, "hostname", 253));
   if (!isValidDomain(hostname) || !hostname.includes(".")) throw badRequest("Invalid hostname.");
+  await rememberWorkerName(c.env, await requireAccount(c.env), new URL(c.req.url).hostname);
   await attachWebHostname(c.env, hostname);
   const res: OnboardingStepResult = { done: true, detail: `The web inbox will be at https://${hostname}.` };
   return c.json(res);

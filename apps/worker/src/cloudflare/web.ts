@@ -9,7 +9,7 @@ import type { AppEnv } from "../env";
 import { getConfig, saveSettings, SETTING } from "../config";
 import { listUserRows } from "../directory/directory";
 import { ApiError, badRequest, notConfigured } from "../lib/errors";
-import { accountId, cf, CloudflareApiError, findZone, workerName } from "./api";
+import { accountId, cf, CloudflareApiError, findZone, withWorkerName, workerName } from "./api";
 
 export const ACCESS_APP_NAME = "flaremail";
 const POLICY_NAME = "flaremail people";
@@ -163,11 +163,9 @@ export async function attachWebHostname(env: AppEnv, hostname: string): Promise<
   if (check.problems.length) throw badRequest(check.problems.join(" "));
   if (!check.attached) {
     const account = await requireAccount(env);
-    await cf(env, "PUT", `/accounts/${account}/workers/domains`, {
-      hostname,
-      service: await workerName(env),
-      zone_id: check.zone_id,
-    });
+    await withWorkerName(env, (service) =>
+      cf(env, "PUT", `/accounts/${account}/workers/domains`, { hostname, service, zone_id: check.zone_id }),
+    );
   }
   await saveSettings(env, { [SETTING.webHostname]: hostname });
 }
