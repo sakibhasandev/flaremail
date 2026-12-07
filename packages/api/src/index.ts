@@ -1142,6 +1142,36 @@ export interface ProxyTestResult {
   checks: ProxyTestCheck[];
 }
 
+/**
+ * Where updating the proxy stands:
+ * - `current`: the proxy runs this deployment's version.
+ * - `outdated`: it runs another version, or one that could not be read.
+ * - `waiting`: the owner asked for an update, and the server's updater has not asked for it yet.
+ * - `updating`: the updater has it, and is building the new version.
+ * - `failed`: the updater reported that the update failed. The previous proxy keeps running.
+ * - `unavailable`: this deployment was built without the proxy's source, so there is nothing to update to.
+ */
+export type ProxyUpdateState = "current" | "outdated" | "waiting" | "updating" | "failed" | "unavailable";
+
+/** `GET`, `POST /v1/proxy/update`: which version of the proxy runs, and the update the owner asked for. */
+export interface ProxyUpdateStatus {
+  state: ProxyUpdateState;
+  /** This deployment's version of the proxy, which an update installs: the start of the SHA-256 of its source. */
+  latest: string | null;
+  /** The version the proxy says it runs, on port 80. Null when that could not be read; `running_error` says why. */
+  running: string | null;
+  running_error: string | null;
+  /** Whether a flaremail proxy answered at the name, or its updater has asked for updates. */
+  installed: boolean;
+  /**
+   * When the updater on the server last asked whether to update; it asks once a minute. Null when it never
+   * has: the proxy was installed before flaremail could update it, or without the install command.
+   */
+  checked_at: Millis | null;
+  /** When the owner last asked for an update. */
+  requested_at: Millis | null;
+}
+
 // ---------------------------------------------------------------- helpers
 
 export const SYSTEM_FLAGS = [

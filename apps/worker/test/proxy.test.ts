@@ -1,17 +1,20 @@
 // Setting up the proxy for mail apps: its DNS record through the Cloudflare
 // API (answered by a stub), the install script and source the Worker serves,
-// and the test that connects to the proxy like a mail app (through a fake
-// server behind the socket interface).
+// the test that connects to the proxy like a mail app (through a fake server
+// behind the socket interface), and updating it through the updater that the
+// install script leaves on the server.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env } from "cloudflare:workers";
-import type { Me, ProxyHostnameCheck, ProxySettings } from "@flaremail/api";
+import type { Me, ProxyHostnameCheck, ProxySettings, ProxyUpdateStatus } from "@flaremail/api";
 import { app } from "../src/http/app";
 import type { AppEnv } from "../src/env";
 import { invalidateConfig } from "../src/config";
 import type { ServerAddress, Transport } from "../src/import/imap";
 import { testProxy } from "../src/proxy/test";
+import { updaterScript } from "../src/proxy/install";
+import { latestProxyVersion } from "../src/proxy/update";
 
 const WEB = "http://localhost";
 const API_HOST = "http://api.test";
@@ -51,6 +54,8 @@ const calls: Call[] = [];
 let records: { id: string; type: string; name: string; content: string; proxied?: boolean; comment?: string }[] = [];
 /** What public DNS answers. */
 let resolved: string[] = [];
+/** What the proxy answers on port 80, or null when nothing does. */
+let port80: (() => Response) | null = null;
 const ok = (result: unknown) => Response.json({ success: true, errors: [], result });
 
 function cloudflare(method: string, path: string): Response {
@@ -79,6 +84,10 @@ beforeAll(() => {
       const type = url.searchParams.get("type");
       const answers = resolved.filter((ip) => (type === "A" ? !ip.includes(":") : ip.includes(":")));
       return Response.json({ Answer: answers.map((data) => ({ type: type === "A" ? 1 : 28, data })) });
+    }
+    if (url.hostname === "mail.example.com" && url.protocol === "http:") {
+      if (!port80) throw new TypeError("Network connection lost.");
+      return port80();
     }
     if (url.hostname !== "api.cloudflare.com") return real(input, init);
     const path = url.pathname.replace("/client/v4", "") + url.search;
@@ -190,7 +199,21 @@ describe("the install script", () => {
     expect(script).toMatch(/^#!\/bin\/sh\n/);
     expect(script).toContain("PROXY_HOSTNAME='mail.example.com'");
     expect(script).toContain("FLAREMAIL_API_URL='http://api.test'");
-    expect(script).toContain('curl -fsSL "$SOURCE_URL" | docker build -t "$IMAGE" -');
+    // It writes the updater, has it build and start the proxy, and installs the service that runs it.
+    expect(script).toContain(`cat > "$UPDATER" <<'FLAREMAIL_UPDATER'\n${updaterScript("http://api.test")}FLAREMAIL_UPDATER\n`);
+    expect(script).toContain('"$UPDATER" now </dev/null');
+    expect(script).toContain("ExecStart=/usr/local/sbin/flaremail-proxy-update watch");
+  });
+
+  it("leaves an updater that changes only the proxy's container, built from this Worker's source", () => {
+    const updater = updaterScript("http://api.test");
+    expect(updater).toContain("FLAREMAIL_API_URL='http://api.test'");
+    expect(updater).toContain('"$FLAREMAIL_API_URL/proxy/update"');
+    expect(updater).toContain('curl -fsSL --max-time 300 -o "$tmp/source.tar.gz" "$FLAREMAIL_API_URL/proxy/source.tar.gz"');
+    expect(updater).toContain('version=$(gzip -dc "$tmp/source.tar.gz" | sha256sum | cut -c1-12)');
+    expect(updater).toContain('docker build --build-arg VERSION="$version"');
+    // It never runs what it downloads as a script.
+    expect(updater).not.toMatch(/\|\s*(sudo\s+)?(ba|da)?sh\b/);
   });
 
   it("serves the proxy's source, packed by the web build", async () => {
@@ -202,6 +225,115 @@ describe("the install script", () => {
 
   it("asks for no credential, and the API still does", async () => {
     expect((await call("/v1/proxy", { host: API_HOST })).status).toBe(401);
+  });
+});
+
+// ---------------------------------------------------------------- updating
+
+/** The updater asking whether to update, as the script on the server does. */
+async function checkIn(query = "?request=&result="): Promise<{ hostname: string | null; request: string | null }> {
+  const res = await call(`/proxy/update${query}`, { host: API_HOST });
+  expect(res.status).toBe(200);
+  expect(res.headers.get("Cache-Control")).toBe("no-store");
+  const text = await res.text();
+  const field = (k: string) => new RegExp(`^${k}=(.*)$`, "m").exec(text)?.[1] ?? null;
+  return { hostname: field("hostname"), request: field("request") };
+}
+
+const status = () => json<ProxyUpdateStatus>(call("/v1/proxy/update"));
+const askForUpdate = () => json<ProxyUpdateStatus>(call("/v1/proxy/update", { method: "POST" }));
+const answersVersion = (version: string) => () => Response.json({ version });
+const checkedAt = async () =>
+  (await env.DB.prepare("SELECT value FROM settings WHERE key = 'proxy_updater_checked_at'").first<{ value: string }>())?.value;
+
+describe("updating the proxy", () => {
+  let latest: string;
+  beforeAll(async () => {
+    await json(call("/v1/proxy", { method: "PUT", body: { hostname: "mail.example.com", ipv4: "203.0.113.10" } }));
+    latest = (await latestProxyVersion(withToken))!;
+  });
+  beforeEach(async () => {
+    await env.DB.prepare("DELETE FROM settings WHERE key IN ('proxy_update_request', 'proxy_update_result', 'proxy_updater_checked_at')").run();
+    port80 = null;
+  });
+
+  it("knows its own version the way the updater works it out from the source", async () => {
+    expect(latest).toMatch(/^[0-9a-f]{12}$/);
+    const res = await call("/proxy/source.tar.gz", { host: API_HOST });
+    const tar = await new Response(res.body!.pipeThrough(new DecompressionStream("gzip"))).arrayBuffer();
+    const hash = [...new Uint8Array(await crypto.subtle.digest("SHA-256", tar))].map((b) => b.toString(16).padStart(2, "0")).join("");
+    expect(hash.slice(0, 12)).toBe(latest);
+  });
+
+  it("reads the running version from the proxy, and offers an update when it differs", async () => {
+    port80 = answersVersion(latest);
+    expect(await status()).toMatchObject({ state: "current", running: latest, latest, installed: true, checked_at: null });
+    port80 = answersVersion("0123456789ab");
+    expect(await status()).toMatchObject({ state: "outdated", running: "0123456789ab", running_error: null });
+  });
+
+  it("tells a proxy from before versions from no proxy at all", async () => {
+    port80 = () => new Response("flaremail proxy: this port only answers certificate checks\n", { status: 404 });
+    expect(await status()).toMatchObject({ state: "outdated", running: null, installed: true, running_error: expect.stringMatching(/from before/) });
+    port80 = null;
+    expect(await status()).toMatchObject({ installed: false, running_error: expect.stringMatching(/Could not reach mail\.example\.com on port 80/) });
+    port80 = () => new Response("<html>a website</html>", { headers: { "Content-Type": "text/html" } });
+    expect(await status()).toMatchObject({ installed: false, running_error: expect.stringMatching(/Something other than/) });
+  });
+
+  it("goes from asked, to picked up by the server, to done", async () => {
+    port80 = answersVersion("0123456789ab");
+    // Before the owner asks, the updater is only noted.
+    expect(await checkIn()).toEqual({ hostname: "mail.example.com", request: "" });
+    const before = await status();
+    expect(before).toMatchObject({ state: "outdated", installed: true, requested_at: null });
+    expect(before.checked_at).toEqual(expect.any(Number));
+
+    const asked = await askForUpdate();
+    expect(asked.state).toBe("waiting");
+    const request = String(asked.requested_at);
+
+    expect((await checkIn()).request).toBe(request);
+    expect((await status()).state).toBe("updating");
+
+    // The new version is up, and the updater says so.
+    port80 = answersVersion(latest);
+    await checkIn(`?request=${request}&result=ok`);
+    expect(await status()).toMatchObject({ state: "current", running: latest });
+  });
+
+  it("shows a failed update until the owner asks again", async () => {
+    port80 = answersVersion("0123456789ab");
+    const { requested_at } = await askForUpdate();
+    await checkIn();
+    // A report about another request changes nothing.
+    await checkIn(`?request=${requested_at! - 1}&result=failed`);
+    expect((await status()).state).toBe("updating");
+    await checkIn(`?request=${requested_at}&result=failed`);
+    expect((await status()).state).toBe("failed");
+
+    await new Promise((r) => setTimeout(r, 5));
+    const again = await askForUpdate();
+    expect(again.requested_at).toBeGreaterThan(requested_at!);
+    expect(again.state).toBe("waiting");
+  });
+
+  it("notes check-ins at most every 20 seconds, but always the first after the owner asks", async () => {
+    await checkIn();
+    const first = await checkedAt();
+    await new Promise((r) => setTimeout(r, 5));
+    await checkIn();
+    expect(await checkedAt()).toBe(first);
+
+    await askForUpdate();
+    await checkIn();
+    expect(Number(await checkedAt())).toBeGreaterThan(Number(first));
+  });
+
+  it("answers the updater without a credential, and the owner only with one", async () => {
+    expect((await call("/v1/proxy/update", { host: API_HOST })).status).toBe(401);
+    expect((await call("/v1/proxy/update", { host: API_HOST, method: "POST" })).status).toBe(401);
+    expect((await checkIn()).hostname).toBe("mail.example.com");
   });
 });
 

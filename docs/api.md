@@ -173,15 +173,18 @@ Owners can do everything. Domain administrators manage mailboxes and addresses o
 | `GET /v1/proxy/hostname-check?hostname=&ipv4=[&ipv6=]` | owner | `ProxyHostnameCheck`: whether the name can point at the server, and which records that replaces. Changes nothing. |
 | `PUT /v1/proxy` | owner | `ProxyServerRequest` → `ProxySettings`. Points the name at the server with DNS-only A (and AAAA) records through `FLAREMAIL_CF_API_TOKEN`, replacing others of those types, and removes the records it made for a previous name. |
 | `POST /v1/proxy/test` | owner | `ProxyTestResult`. The Worker connects to the proxy on 993, 995, 465 and 587 (STARTTLS) with certificate checks, looks the name up in public DNS, and tries a login meant to fail, which the proxy can only refuse after reaching this API. Takes up to about 40 seconds the first time, while the proxy gets its certificate. |
+| `GET /v1/proxy/update` | owner | `ProxyUpdateStatus`: the version the proxy says it runs (read from `http://<proxy hostname>/flaremail-proxy/version`), this deployment's version, and where an update the owner asked for stands. |
+| `POST /v1/proxy/update` | owner | → `ProxyUpdateStatus`. Asks the updater on the proxy's server to update it to this deployment's version. The updater asks once a minute, so it starts within about a minute and takes a minute or two. |
 
 ### The proxy's install script
 
-API hostnames serve two files without a credential, for `curl -fsSL https://<api hostname>/proxy/install.sh | sudo sh` on the proxy's server:
+API hostnames serve these without a credential, for `curl -fsSL https://<api hostname>/proxy/install.sh | sudo sh` on the proxy's server and the updater it installs there:
 
 | Path | Is |
 | --- | --- |
-| `GET /proxy/install.sh` | A shell script with the proxy's hostname and this API hostname filled in. It installs Docker if needed, builds the proxy's image from the source below, and starts the container on ports 80, 993, 995, 465 and 587. Running it again updates the proxy. |
-| `GET /proxy/source.tar.gz` | The proxy's source (`apps/proxy`), packed by the web build, as a Docker build context. |
+| `GET /proxy/install.sh` | A shell script with the proxy's hostname and this API hostname filled in. It installs Docker if needed, and the updater: `/usr/local/sbin/flaremail-proxy-update` and the systemd service `flaremail-proxy-update` that runs it. It has the updater build the proxy's image from the source below and start the container on ports 80, 993, 995, 465 and 587. Running it again reinstalls both. |
+| `GET /proxy/source.tar.gz` | The proxy's source (`apps/proxy`), packed by the web build, as a Docker build context. Its version is the first 12 hex digits of the SHA-256 of the uncompressed tar. |
+| `GET /proxy/update?request=&result=` | For the updater, once a minute. It reports the update it last handled and whether that was `ok` or `failed`, and gets back `key=value` lines: `hostname=` the proxy's name and `request=` the last update the owner asked for. A `request` it has not handled yet makes it download the source, build the image and restart the container. It runs nothing it downloads outside Docker. |
 
 ## Setup
 

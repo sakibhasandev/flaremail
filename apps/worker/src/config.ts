@@ -28,7 +28,24 @@ export const SETTING = {
   proxyIpv6: "proxy_ipv6",
   /** Where the proxy reaches the API, and its install script is served from. */
   apiUrl: "api_url",
+  // Updating the proxy from Admin, Mail apps (proxy/update.ts). Read there, not into Config:
+  // the server's updater asks for them every minute.
+  /** When the owner last asked for an update, in milliseconds. */
+  proxyUpdateRequest: "proxy_update_request",
+  /** What the server's updater reported for that request: "<request> ok" or "<request> failed". */
+  proxyUpdateResult: "proxy_update_result",
+  /** When the server's updater last asked whether to update, in milliseconds. */
+  proxyUpdaterCheckedAt: "proxy_updater_checked_at",
 } as const;
+
+/** Settings that getConfig does not read. */
+const NOT_CONFIG = new Set<string>([
+  SETTING.setupSession,
+  SETTING.proxyUpdateRequest,
+  SETTING.proxyUpdateResult,
+  SETTING.proxyUpdaterCheckedAt,
+]);
+const CONFIG_KEYS = Object.values(SETTING).filter((k) => !NOT_CONFIG.has(k));
 
 export interface Config {
   webHostname: string | null;
@@ -72,13 +89,8 @@ const value = (v: string | undefined | null) => (v && v.trim() ? v.trim() : null
  */
 export async function getConfig(env: AppEnv): Promise<Config> {
   if (cached && cached.config.setupComplete && Date.now() - cached.at < CACHE_MS) return cached.config;
-  const rows = await env.DB.prepare(
-    `SELECT key, value FROM settings WHERE key IN (${Object.values(SETTING)
-      .filter((k) => k !== SETTING.setupSession)
-      .map(() => "?")
-      .join(",")})`,
-  )
-    .bind(...Object.values(SETTING).filter((k) => k !== SETTING.setupSession))
+  const rows = await env.DB.prepare(`SELECT key, value FROM settings WHERE key IN (${CONFIG_KEYS.map(() => "?").join(",")})`)
+    .bind(...CONFIG_KEYS)
     .all<{ key: string; value: string }>();
   const stored = new Map(rows.results.map((r) => [r.key, r.value]));
   const get = (key: string) => value(stored.get(key));

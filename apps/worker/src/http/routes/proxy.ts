@@ -1,16 +1,18 @@
 // /v1/proxy: setting up the proxy for mail apps (design section 7.2), for the
 // owner, during setup and afterwards. flaremail points the proxy's name at the
 // owner's server through the Cloudflare API, gives the command that installs
-// the proxy there, and tests it the way a mail app would reach it.
+// the proxy there, tests it the way a mail app would reach it, and asks the
+// updater that the install command leaves there to update it.
 
 import { Hono } from "hono";
-import type { ProxyHostnameCheck, ProxyServerRequest, ProxySettings, ProxyTestResult } from "@flaremail/api";
+import type { ProxyHostnameCheck, ProxyServerRequest, ProxySettings, ProxyTestResult, ProxyUpdateStatus } from "@flaremail/api";
 import type { AppEnv } from "../../env";
 import { requireOwner } from "../../auth/context";
 import { getConfig, saveSettings, SETTING } from "../../config";
 import { checkProxyHostname, setProxyServer, workersDevUrl } from "../../cloudflare/proxy";
 import { installCommand } from "../../proxy/install";
 import { testProxy } from "../../proxy/test";
+import { latestProxyVersion, proxyUpdateStatus, requestProxyUpdate } from "../../proxy/update";
 import { isValidDomain, normalizeDomain } from "../../lib/address";
 import { badRequest } from "../../lib/errors";
 import { readJson, requireString, type HonoEnv } from "../util";
@@ -82,8 +84,31 @@ proxyRoutes.put("/proxy", async (c) => {
 
 proxyRoutes.post("/proxy/test", async (c) => {
   requireOwner(c.get("auth"));
+  const hostname = await proxyHostname(c.env);
   const config = await getConfig(c.env);
-  if (!config.proxyHostname) throw badRequest("Point a name at the server first.");
-  const result: ProxyTestResult = await testProxy(config.proxyHostname, { ipv4: config.proxyIpv4, ipv6: config.proxyIpv6 });
+  const result: ProxyTestResult = await testProxy(hostname, { ipv4: config.proxyIpv4, ipv6: config.proxyIpv6 });
   return c.json(result);
+});
+
+async function proxyHostname(env: AppEnv): Promise<string> {
+  const config = await getConfig(env);
+  if (!config.proxyHostname) throw badRequest("Point a name at the server first.");
+  return config.proxyHostname;
+}
+
+proxyRoutes.get("/proxy/update", async (c) => {
+  requireOwner(c.get("auth"));
+  const res: ProxyUpdateStatus = await proxyUpdateStatus(c.env, await proxyHostname(c.env));
+  return c.json(res);
+});
+
+proxyRoutes.post("/proxy/update", async (c) => {
+  requireOwner(c.get("auth"));
+  const hostname = await proxyHostname(c.env);
+  if (!(await latestProxyVersion(c.env))) {
+    throw badRequest("This deployment was built without the proxy's source, so there is nothing to update the proxy to.");
+  }
+  await requestProxyUpdate(c.env);
+  const res: ProxyUpdateStatus = await proxyUpdateStatus(c.env, hostname);
+  return c.json(res);
 });

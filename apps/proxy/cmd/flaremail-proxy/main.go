@@ -7,6 +7,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -86,13 +87,13 @@ func run() error {
 		return tls.Listen("tcp", addr, tlsConfig)
 	}
 
-	// Port 80 answers ACME HTTP-01 challenges.
-	if handler := certs.HTTPHandler(); handler != nil && cfg.HTTP != "" {
+	// Port 80 answers ACME HTTP-01 challenges, and tells flaremail which version runs.
+	if acme := certs.HTTPHandler(); acme != nil && cfg.HTTP != "" {
 		ln, err := net.Listen("tcp", cfg.HTTP)
 		if err != nil {
 			return fmt.Errorf("listening for ACME on %s: %w", cfg.HTTP, err)
 		}
-		srv := &http.Server{Handler: handler, ReadHeaderTimeout: 10 * time.Second}
+		srv := &http.Server{Handler: httpHandler(acme, version), ReadHeaderTimeout: 10 * time.Second}
 		closers = append(closers, srv.Close)
 		serve("http (ACME)", cfg.HTTP, ln, func(l net.Listener) error {
 			if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
@@ -162,6 +163,25 @@ func run() error {
 	case <-time.After(10 * time.Second):
 	}
 	return result
+}
+
+// VersionPath is where port 80 says which version of the proxy runs. flaremail
+// reads it to offer an update under Admin, Mail apps.
+const VersionPath = "/flaremail-proxy/version"
+
+// httpHandler serves port 80: the proxy's version, and ACME challenges.
+func httpHandler(acme http.Handler, version string) http.Handler {
+	body, _ := json.Marshal(struct {
+		Version string `json:"version"`
+	}{version})
+	mux := http.NewServeMux()
+	mux.HandleFunc("GET "+VersionPath, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = w.Write(body)
+	})
+	mux.Handle("/", acme)
+	return mux
 }
 
 func newLogger(level string) *slog.Logger {

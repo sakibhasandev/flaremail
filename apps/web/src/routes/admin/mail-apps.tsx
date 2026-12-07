@@ -3,6 +3,7 @@ import { createFileRoute, redirect } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { domainsQuery, meQuery, proxyQuery, setupQuery } from "../../lib/queries";
 import { MailServerSetup, type MailServerDraft } from "../../components/MailServerSetup";
+import { ProxyUpdate } from "../../components/ProxyUpdate";
 import { Card, ErrorBox, Loading, Notice, PageHeader } from "../../components/ui";
 
 export const Route = createFileRoute("/admin/mail-apps")({
@@ -39,9 +40,12 @@ function MailApps() {
       ) : !draft ? (
         <Loading />
       ) : (
-        <Card className="p-5 sm:p-6">
-          <MailServerSetup draft={draft} onChange={(p) => setDraft({ ...draft, ...p })} />
-        </Card>
+        <>
+          {saved.data?.hostname && <ProxyUpdate />}
+          <Card className="p-5 sm:p-6">
+            <MailServerSetup draft={draft} onChange={(p) => setDraft({ ...draft, ...p })} />
+          </Card>
+        </>
       )}
     </>
   );

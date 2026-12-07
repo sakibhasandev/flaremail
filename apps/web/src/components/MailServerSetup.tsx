@@ -160,7 +160,8 @@ export function MailServerSetup({ draft, onChange }: { draft: MailServerDraft; o
       <Stage n={2} title="Install the proxy" done={installed} disabled={!isSaved}>
         <p>
           Sign in to the server over SSH and run this. It installs Docker if the server has none, builds flaremail's proxy, and starts it on
-          ports 80, 993, 995, 465 and 587. Run it again later to update the proxy.
+          ports 80, 993, 995, 465 and 587. It also adds a small service that asks flaremail for updates, so you update the proxy later
+          from Admin → Mail apps, without signing in to the server.
         </p>
         {isSaved && saved.data?.install_command ? (
           <SecretField label="Install command" value={saved.data.install_command} />

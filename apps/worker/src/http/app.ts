@@ -6,7 +6,8 @@
 // accepts only API keys and proxy tokens and serves only the API.
 //
 // API hostnames also serve the proxy's install script and source, for the
-// owner's server (proxy/install.ts).
+// owner's server (proxy/install.ts), and tell the updater that the script
+// leaves there whether to update (proxy/update.ts).
 //
 // Until a new deployment is set up, every hostname but the web inbox's also
 // serves the onboarding page, and accepts the setup session's cookie from the
@@ -29,6 +30,7 @@ import { mailRoutes } from "./routes/mail";
 import { onboardingRoutes } from "./routes/onboarding";
 import { proxyRoutes } from "./routes/proxy";
 import { installScript } from "../proxy/install";
+import { updaterCheckIn } from "../proxy/update";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -75,11 +77,13 @@ async function serveAsset(env: HonoEnv["Bindings"], url: URL, request: Request):
 }
 
 /**
- * The proxy's install script and source, for `curl … | sudo sh` on the owner's server. Served
- * on API hostnames without a credential: they hold nothing that DNS does not already show.
+ * The proxy's install script and source, for `curl … | sudo sh` on the owner's server, and
+ * whether its updater should update it. Served on API hostnames without a credential: they hold
+ * nothing that DNS does not already show, but when the owner last asked for an update.
  */
 async function proxyFile(env: HonoEnv["Bindings"], config: Config, url: URL, method: string): Promise<Response | null> {
   if (method !== "GET" && method !== "HEAD") return null;
+  if (url.pathname === "/proxy/update" && method === "GET") return updaterCheckIn(env, config.proxyHostname, url);
   if (url.pathname === "/proxy/install.sh") {
     return new Response(installScript({ hostname: config.proxyHostname, apiUrl: url.origin }), {
       headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },

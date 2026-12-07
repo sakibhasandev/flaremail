@@ -77,7 +77,7 @@ Set it up on setup's **Mail apps** page, or later under **Admin → Mail apps**:
    curl -fsSL https://flaremail.you.workers.dev/proxy/install.sh | sudo sh
    ```
 
-   It installs Docker if needed, builds the proxy from the source your deployment serves, and starts it on ports 80 (for its Let's Encrypt certificate), 993, 995, 465 and 587. If your provider has a firewall of its own, allow those ports there. Run it again later to update the proxy.
+   It installs Docker if needed, builds the proxy from the source your deployment serves, and starts it on ports 80 (for its Let's Encrypt certificate), 993, 995, 465 and 587. If your provider has a firewall of its own, allow those ports there. It also installs a small service that asks flaremail for updates, so later you update the proxy with **Update proxy** under **Admin → Mail apps**, without signing in to the server.
 3. Click **Test the proxy**. flaremail connects to it like a mail app on every port, checks the certificate, and checks that the proxy reaches the API.
 
 Each person then creates an app password in the web inbox under **Settings → Mail apps**, and sets up their mail app with their full address as the username and the proxy's name as the server: IMAP on 993 (SSL/TLS) or POP3 on 995, and SMTP on 465 (SSL/TLS) or 587 (STARTTLS).

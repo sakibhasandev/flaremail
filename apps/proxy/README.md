@@ -14,7 +14,9 @@ The easy way: in flaremail's web inbox, open **Admin → Mail apps** (or the Mai
 curl -fsSL https://flaremail.you.workers.dev/proxy/install.sh | sudo sh
 ```
 
-The Worker serves the script with your values filled in. It installs Docker if needed, builds this image from the source your deployment serves (`/proxy/source.tar.gz`), and starts the container as below. Run it again to update. Then **Test the proxy** on the same page checks every port, the certificate, and that the proxy reaches the API.
+The Worker serves the script with your values filled in. It installs Docker if needed, builds this image from the source your deployment serves (`/proxy/source.tar.gz`), and starts the container as below. Then **Test the proxy** on the same page checks every port, the certificate, and that the proxy reaches the API.
+
+The script also installs an updater, `/usr/local/sbin/flaremail-proxy-update`, run by the systemd service `flaremail-proxy-update`. Once a minute it asks flaremail whether you pressed **Update proxy** under Admin → Mail apps; if so, it downloads the source again, builds the image and restarts the container, keeping the certificate. It changes nothing outside Docker. `journalctl -u flaremail-proxy-update` shows what it did. On a server without systemd, run the install command again to update.
 
 By hand:
 
@@ -49,6 +51,8 @@ docker build -t flaremail/proxy apps/proxy          # from the repository root
 docker build --build-arg VERSION=1.0.0 -t flaremail/proxy .   # from apps/proxy
 ```
 
+`VERSION` is what the proxy says it runs, at `http://<PROXY_HOSTNAME>/flaremail-proxy/version` on port 80, as `{"version":"…"}`. flaremail compares it with its own version of the source to offer an update. The updater sets it; a build without it says `dev`.
+
 ## Configuration
 
 Everything is set with environment variables.
@@ -66,7 +70,7 @@ Everything is set with environment variables.
 | `POP3S_ADDR`         | `:995`    | POP3 listen address (implicit TLS). `off` turns it off.                                                     |
 | `SMTPS_ADDR`         | `:465`    | SMTP submission listen address (implicit TLS). `off` turns it off.                                          |
 | `SUBMISSION_ADDR`    | `:587`    | SMTP submission listen address (STARTTLS). `off` turns it off.                                              |
-| `HTTP_ADDR`          | `:80`     | Listen address for Let's Encrypt HTTP-01 challenges. Not used with `TLS_CERT_FILE`. `off` turns it off.     |
+| `HTTP_ADDR`          | `:80`     | Listen address for Let's Encrypt HTTP-01 challenges and the version. Not used with `TLS_CERT_FILE`. `off` turns it off. |
 | `LOG_LEVEL`          | `info`    | `debug`, `info`, `warn` or `error`.                                                                         |
 
 ### Certificates

@@ -4,7 +4,12 @@
 // (apps/worker/src/proxy/install.ts). So installing the proxy needs neither a
 // copy of the repository nor a published image, and the proxy always matches
 // the Worker it was deployed with.
+//
+// It also writes proxy/version.txt: the version of that source, which the
+// Worker compares with the version the running proxy reports, to offer an
+// update (apps/worker/src/proxy/update.ts).
 
+import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -45,14 +50,24 @@ function header(name: string, size: number): Uint8Array {
   return h;
 }
 
-export function packProxySource(): Uint8Array {
+/**
+ * The proxy's version: the first 12 hex digits of the SHA-256 of the uncompressed tar. The
+ * updater on the owner's server works it out the same way from the file it downloads
+ * (`gzip -dc | sha256sum`), so it needs no other file, and it changes only when the source does.
+ */
+export function proxyVersion(tar: Uint8Array): string {
+  return createHash("sha256").update(tar).digest("hex").slice(0, 12);
+}
+
+export function packProxySource(): { archive: Uint8Array; version: string } {
   const parts: Uint8Array[] = [];
   for (const name of INCLUDE.flatMap(walk)) {
     const data = readFileSync(join(PROXY, name));
     parts.push(header(name, data.length), data, new Uint8Array((512 - (data.length % 512)) % 512));
   }
   parts.push(new Uint8Array(1024));
-  return gzipSync(Buffer.concat(parts), { level: 9 });
+  const tar = Buffer.concat(parts);
+  return { archive: gzipSync(tar, { level: 9 }), version: proxyVersion(tar) };
 }
 
 export function proxySource(): Plugin {
@@ -60,7 +75,9 @@ export function proxySource(): Plugin {
     name: "flaremail-proxy-source",
     apply: "build",
     generateBundle() {
-      this.emitFile({ type: "asset", fileName: "proxy/source.tar.gz", source: packProxySource() });
+      const { archive, version } = packProxySource();
+      this.emitFile({ type: "asset", fileName: "proxy/source.tar.gz", source: archive });
+      this.emitFile({ type: "asset", fileName: "proxy/version.txt", source: `${version}\n` });
     },
   };
 }

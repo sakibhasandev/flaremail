@@ -20,6 +20,7 @@ import type {
   OutboundMessage,
   Page,
   ProxySettings,
+  ProxyUpdateStatus,
   SenderRule,
   SetupStatus,
   User,
@@ -194,6 +195,12 @@ export const defaultsQuery = queryOptions({
 export const proxyQuery = queryOptions({
   queryKey: [...keys.admin, "proxy"] as const,
   queryFn: () => api<ProxySettings>("/v1/proxy"),
+});
+
+/** Which version of the proxy runs. Asking reads it from the proxy's server, on port 80. */
+export const proxyUpdateQuery = queryOptions({
+  queryKey: [...keys.admin, "proxy", "update"] as const,
+  queryFn: () => api<ProxyUpdateStatus>("/v1/proxy/update"),
 });
 
 export const onboardingQuery = queryOptions({
