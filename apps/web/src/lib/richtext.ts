@@ -1,0 +1,226 @@
+// HTML for messages the user writes: what the editor may hold, the quoted
+// original in a reply or forward, and the plain-text version sent beside the HTML.
+
+import DOMPurify from "dompurify";
+import type { MessageDetail } from "@flaremail/api";
+import { formatAddress, formatAddressList, fullDate } from "./format";
+
+export function escapeHtml(s: string): string {
+  return s.replace(/[&<>"']/g, (c) => `&#${c.charCodeAt(0)};`);
+}
+
+/** Plain text as HTML, keeping its line breaks. */
+export function textToHtml(text: string): string {
+  return escapeHtml(text.replace(/\r\n/g, "\n")).replace(/\n/g, "<br>");
+}
+
+// The editor keeps the formatting its toolbar makes, and the same from a paste.
+const EDITOR_TAGS = ["img", "a", "b", "strong", "i", "em", "u", "s", "strike", "del", "br", "p", "div", "span", "ul", "ol", "li", "blockquote", "h1", "h2", "h3", "pre", "code"];
+// Keep inline typography produced by the formatting controls.
+const EDITOR_STYLES = ["font-weight", "font-style", "text-decoration-line", "text-decoration", "text-align", "font-family", "font-size", "color", "margin-left"];
+
+const editorPurify = DOMPurify();
+editorPurify.addHook("afterSanitizeAttributes", (node) => {
+  if (node.nodeType !== 1) return;
+  const el = node as HTMLElement;
+  if (el.tagName === "IMG" && !/^cid:[^\s<>"]+$/i.test(el.getAttribute("src") ?? "")) {
+    el.remove();
+    return;
+  }
+  if (!el.hasAttribute("style")) return;
+  const kept = EDITOR_STYLES.map((p) => [p, el.style.getPropertyValue(p)] as const).filter(([, v]) => v);
+  if (kept.length) el.setAttribute("style", kept.map(([p, v]) => `${p}:${v}`).join(";"));
+  else el.removeAttribute("style");
+});
+
+/** What the editor may contain, from a paste, a reopened draft or its own content before sending. */
+export function sanitizeEditorHtml(html: string): string {
+  return editorPurify.sanitize(html, {
+    ALLOWED_TAGS: EDITOR_TAGS,
+    ALLOWED_ATTR: ["href", "style", "dir", "src", "alt"],
+    ALLOWED_URI_REGEXP: /^(?:https?:|mailto:|cid:)/i,
+  });
+}
+
+const quotePurify = DOMPurify();
+
+/**
+ * The original message's HTML, made safe to send on. Keeps its layout (tables
+ * and inline styles) but not its `<style>` blocks, which would restyle the reply.
+ * `cid:` images are dropped unless their attachments go along (a forward).
+ */
+export function sanitizeQuotedHtml(html: string, keepCidImages: boolean): string {
+  const clean = quotePurify.sanitize(html, {
+    FORBID_TAGS: ["style", "form", "input", "button", "select", "textarea", "iframe", "object", "embed", "link", "meta", "base", "title", "svg", "math"],
+    FORBID_ATTR: ["id"],
+  });
+  if (keepCidImages) return clean;
+  const doc = new DOMParser().parseFromString(clean, "text/html");
+  for (const img of doc.querySelectorAll('img[src^="cid:" i]')) img.remove();
+  return doc.body.innerHTML;
+}
+
+function originalHtml(m: MessageDetail, keepCidImages: boolean): string {
+  if (m.html) return sanitizeQuotedHtml(m.html, keepCidImages);
+  return textToHtml(m.text ?? "");
+}
+
+// `gmail_quote` is the class most mail apps look for to fold quoted text away.
+const QUOTE_STYLE = "margin:0 0 0 .8ex;border-left:1px solid #ccc;padding-left:1ex";
+
+export function replyQuote(m: MessageDetail): string {
+  const who = m.from ? escapeHtml(formatAddress(m.from)) : "someone";
+  const when = escapeHtml(fullDate(m.date ?? m.received_at));
+  return (
+    `<div class="gmail_quote"><div dir="auto" class="gmail_attr">On ${when}, ${who} wrote:<br></div>` +
+    `<blockquote class="gmail_quote" style="${QUOTE_STYLE}">${originalHtml(m, false)}</blockquote></div>`
+  );
+}
+
+export function forwardQuote(m: MessageDetail): string {
+  const from = m.from ? `${m.from.name ? `<strong>${escapeHtml(m.from.name)}</strong> ` : ""}&lt;${escapeHtml(m.from.address)}&gt;` : "";
+  const lines = [
+    "---------- Forwarded message ---------",
+    `From: ${from}`,
+    `Date: ${escapeHtml(fullDate(m.date ?? m.received_at))}`,
+    `Subject: ${escapeHtml(m.subject)}`,
+    `To: ${escapeHtml(formatAddressList(m.to))}`,
+    ...(m.cc.length ? [`Cc: ${escapeHtml(formatAddressList(m.cc))}`] : []),
+  ];
+  return `<div class="gmail_quote"><div dir="auto" class="gmail_attr">${lines.join("<br>")}<br></div><br><br>${originalHtml(m, true)}</div>`;
+}
+
+const BODY_CLASS = "flaremail_body";
+const BODY_FONT = "font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif";
+
+/** The message as sent: the editor's content, then the quoted original, as HTML and as plain text. */
+export function composeBodies(editorHtml: string, quote: string | null): { html: string; text: string } {
+  const doc = new DOMParser().parseFromString(sanitizeEditorHtml(editorHtml), "text/html");
+  // Quote blocks the user made, styled the way the quoted original is.
+  for (const bq of doc.querySelectorAll("blockquote")) bq.setAttribute("style", QUOTE_STYLE);
+  const body = `<div dir="auto" class="${BODY_CLASS}" style="${BODY_FONT}">${doc.body.innerHTML}</div>`;
+  const html = quote ? `${body}<br>${quote}` : body;
+  return { html, text: htmlToPlain(html) };
+}
+
+/** Splits a saved draft back into the editor's content and the quoted original. */
+export function splitDraft(m: MessageDetail): { html: string; quote: string | null } {
+  if (!m.html) return { html: textToHtml(m.text ?? ""), quote: null };
+  const doc = new DOMParser().parseFromString(m.html, "text/html");
+  const quoteEl = [...doc.body.children].filter((el) => el.classList.contains("gmail_quote")).at(-1);
+  let quote: string | null = null;
+  if (quoteEl) {
+    // A reply keeps no cid: images, so keeping them here only keeps a forward's.
+    quote = sanitizeQuotedHtml(quoteEl.outerHTML, true);
+    let prev = quoteEl.previousSibling;
+    while (prev && (prev.nodeName === "BR" || (prev.nodeType === 3 && !prev.textContent?.trim()))) {
+      const before = prev.previousSibling;
+      prev.remove();
+      prev = before;
+    }
+    quoteEl.remove();
+  }
+  const only = doc.body.children.length === 1 ? doc.body.firstElementChild : null;
+  const content = only?.classList.contains(BODY_CLASS) ? only.innerHTML : doc.body.innerHTML;
+  return { html: sanitizeEditorHtml(content), quote };
+}
+
+// --- HTML to plain text ---------------------------------------------------
+
+const BLOCKS = new Set([
+  "ADDRESS", "ARTICLE", "ASIDE", "CENTER", "DD", "DIV", "DL", "DT", "FIGURE", "FOOTER", "FORM", "HEADER",
+  "MAIN", "NAV", "OL", "SECTION", "TABLE", "TBODY", "TFOOT", "THEAD", "TR", "UL",
+]);
+const SPACED_BLOCKS = new Set(["P", "H1", "H2", "H3", "H4", "H5", "H6", "HR"]);
+const SKIPPED = new Set(["SCRIPT", "STYLE", "HEAD", "TITLE", "TEMPLATE", "IMG"]);
+
+class TextOut {
+  s = "";
+  text(t: string) {
+    if (!this.s || this.s.endsWith("\n")) t = t.replace(/^ +/, "");
+    this.s += t;
+  }
+  raw(t: string) {
+    this.s += t;
+  }
+  lineStart() {
+    if (this.s && !this.s.endsWith("\n")) this.s += "\n";
+  }
+  blankLine() {
+    if (!this.s) return;
+    this.lineStart();
+    if (!this.s.endsWith("\n\n")) this.s += "\n";
+  }
+}
+
+function renderChildren(el: Element): string {
+  const out = new TextOut();
+  for (const child of el.childNodes) renderNode(child, out);
+  return out.s;
+}
+
+function renderNode(node: Node, out: TextOut): void {
+  if (node.nodeType === 3) {
+    out.text((node.textContent ?? "").replace(/\s+/g, " "));
+    return;
+  }
+  if (node.nodeType !== 1) return;
+  const el = node as Element;
+  const tag = el.tagName;
+  if (SKIPPED.has(tag)) return;
+  if (tag === "BR") return out.raw("\n");
+  if (tag === "PRE") {
+    out.lineStart();
+    out.raw(el.textContent ?? "");
+    return out.lineStart();
+  }
+  if (tag === "A") {
+    const inner = renderChildren(el);
+    const href = el.getAttribute("href") ?? "";
+    out.text(inner);
+    const plainHref = href.replace(/^mailto:/i, "");
+    if (/^(https?|mailto):/i.test(href) && inner.trim() && inner.trim() !== plainHref && inner.trim() !== href) out.text(` <${href}>`);
+    return;
+  }
+  if (tag === "BLOCKQUOTE") {
+    const inner = tidy(renderChildren(el));
+    out.lineStart();
+    out.raw(inner.split("\n").map((l) => (l.startsWith(">") ? `>${l}` : l ? `> ${l}` : ">")).join("\n"));
+    return out.lineStart();
+  }
+  if (tag === "LI") {
+    const parent = el.parentElement;
+    const marker = parent?.tagName === "OL" ? `${[...parent.children].filter((c) => c.tagName === "LI").indexOf(el) + 1}. ` : "- ";
+    const lines = tidy(renderChildren(el)).split("\n");
+    out.lineStart();
+    out.raw(lines.map((l, i) => (i === 0 ? marker + l : " ".repeat(marker.length) + l)).join("\n"));
+    return out.lineStart();
+  }
+  if (tag === "TD" || tag === "TH") {
+    for (const child of el.childNodes) renderNode(child, out);
+    if (!out.s.endsWith("\n") && !out.s.endsWith(" ")) out.raw(" ");
+    return;
+  }
+  const spaced = SPACED_BLOCKS.has(tag);
+  const block = spaced || BLOCKS.has(tag);
+  if (spaced) out.blankLine();
+  else if (block) out.lineStart();
+  for (const child of el.childNodes) renderNode(child, out);
+  if (spaced) out.blankLine();
+  else if (block) out.lineStart();
+}
+
+function tidy(s: string): string {
+  return s
+    .split("\n")
+    .map((l) => l.replace(/[ \t]+$/, ""))
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
+/** The plain-text version of a message's HTML: lists, links and quotes as mail apps write them. */
+export function htmlToPlain(html: string): string {
+  const doc = new DOMParser().parseFromString(html, "text/html");
+  return tidy(renderChildren(doc.body));
+}

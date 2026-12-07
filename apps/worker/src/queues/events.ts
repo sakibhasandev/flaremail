@@ -1,0 +1,89 @@
+// The flaremail-events queue: webhook fan-out and delivery, and mailbox purges.
+
+import type { WebhookEvent } from "@flaremail/api";
+import type { AppEnv } from "../env";
+import { matchingWebhooks, type WebhookRow } from "../directory/directory";
+import { hmacSha256Hex } from "../lib/crypto";
+
+export type EventsMessage =
+  /** An event to send to every matching webhook. */
+  | { kind: "event"; event: WebhookEvent; domain_ids: string[] }
+  /** One webhook call. Retried with a delay when the receiver fails. */
+  | { kind: "deliver"; webhook_id: string; event: WebhookEvent }
+  /** Delete a deleted mailbox's raw messages from R2, one page at a time. */
+  | { kind: "purge_mailbox"; mailbox_id: string };
+
+const WEBHOOK_TIMEOUT = 10_000;
+
+export function retryDelay(attempts: number): number {
+  return Math.min(30 * 2 ** Math.max(attempts - 1, 0), 3600);
+}
+
+export async function signWebhook(secret: string, body: string, timestamp: number): Promise<string> {
+  return `t=${timestamp},v1=${await hmacSha256Hex(secret, `${timestamp}.${body}`)}`;
+}
+
+async function deliverWebhook(webhook: WebhookRow, event: WebhookEvent, attempt: number): Promise<boolean> {
+  const body = JSON.stringify(event);
+  const timestamp = Math.floor(Date.now() / 1000);
+  try {
+    const res = await fetch(webhook.url, {
+      method: "POST",
+      redirect: "manual",
+      signal: AbortSignal.timeout(WEBHOOK_TIMEOUT),
+      headers: {
+        "Content-Type": "application/json",
+        "User-Agent": "flaremail-webhooks",
+        "Flaremail-Event": event.type,
+        "Flaremail-Delivery": `${event.id}:${attempt}`,
+        "Flaremail-Signature": await signWebhook(webhook.signing_secret, body, timestamp),
+      },
+      body,
+    });
+    await res.body?.cancel();
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function purgeMailbox(env: AppEnv, mailboxId: string): Promise<boolean> {
+  const list = await env.MESSAGES.list({ prefix: `mailboxes/${mailboxId}/`, limit: 1000 });
+  if (list.objects.length) await env.MESSAGES.delete(list.objects.map((o) => o.key));
+  return list.truncated;
+}
+
+export async function handleEventsBatch(batch: MessageBatch<EventsMessage>, env: AppEnv): Promise<void> {
+  for (const msg of batch.messages) {
+    const body = msg.body;
+    try {
+      if (body.kind === "event") {
+        const hooks = await matchingWebhooks(env.DB, body.event.type, body.event.mailbox_id, body.domain_ids);
+        if (hooks.length) {
+          await env.EVENTS.sendBatch(
+            hooks.map((h) => ({ body: { kind: "deliver", webhook_id: h.id, event: body.event } as EventsMessage })),
+          );
+        }
+        msg.ack();
+      } else if (body.kind === "deliver") {
+        const hook = await env.DB.prepare("SELECT * FROM webhooks WHERE id = ?").bind(body.webhook_id).first<WebhookRow>();
+        if (!hook) {
+          msg.ack();
+          continue;
+        }
+        if (await deliverWebhook(hook, body.event, msg.attempts)) msg.ack();
+        else msg.retry({ delaySeconds: retryDelay(msg.attempts) });
+      } else if (body.kind === "purge_mailbox") {
+        if (await purgeMailbox(env, body.mailbox_id)) {
+          await env.EVENTS.send({ kind: "purge_mailbox", mailbox_id: body.mailbox_id });
+        }
+        msg.ack();
+      } else {
+        msg.ack();
+      }
+    } catch (err) {
+      console.error("events queue message failed", err);
+      msg.retry({ delaySeconds: retryDelay(msg.attempts) });
+    }
+  }
+}

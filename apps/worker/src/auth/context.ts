@@ -1,0 +1,160 @@
+// Who is calling and what they may open. Every request resolves to one
+// credential, then to the mailbox IDs that credential may open.
+
+import type { Permission } from "@flaremail/api";
+import type { AppEnv } from "../env";
+import {
+  allMailboxIds,
+  domainIdsOfMailbox,
+  findApiKeyByHash,
+  getMailbox,
+  getUserByEmail,
+  mailboxIdsOnDomains,
+  userAdminDomainIds,
+  userMailboxIds,
+  type ApiKeyRow,
+  type MailboxRow,
+  type UserRow,
+} from "../directory/directory";
+import { randomId, sha256Hex } from "../lib/crypto";
+import { forbidden, notFound, unauthorized } from "../lib/errors";
+import { verifyProxyToken } from "./tokens";
+
+export type AuthContext =
+  | { kind: "access"; email: string; user: UserRow | null }
+  | { kind: "api_key"; key: ApiKeyRow; permissions: Set<Permission> }
+  | { kind: "proxy"; mailboxId: string; appPasswordId: string; userId: string };
+
+/** What a mailbox operation needs: `write` covers flags, moves, deletes, folders and imports. */
+export type MailboxNeed = "read" | "send" | "write";
+
+export const API_KEY_PREFIX = "fmk_";
+
+/** Resolves an Access identity to a flaremail user, creating the owner at the owner's first sign-in. */
+export async function accessAuth(env: AppEnv, email: string): Promise<AuthContext> {
+  let user = await getUserByEmail(env.DB, email);
+  const ownerEmail = env.OWNER_EMAIL?.trim().toLowerCase();
+  if (!user && ownerEmail && email === ownerEmail) {
+    const hasOwner = await env.DB.prepare("SELECT 1 FROM users WHERE role = 'owner' LIMIT 1").first();
+    if (!hasOwner) {
+      const now = Date.now();
+      await env.DB.prepare(
+        "INSERT OR IGNORE INTO users (id, email, role, created_at, last_sign_in_at) VALUES (?, ?, 'owner', ?, ?)",
+      )
+        .bind(randomId("usr"), email, now, now)
+        .run();
+      user = await getUserByEmail(env.DB, email);
+    }
+  }
+  if (user && (!user.last_sign_in_at || Date.now() - user.last_sign_in_at > 60 * 60 * 1000)) {
+    await env.DB.prepare("UPDATE users SET last_sign_in_at = ? WHERE id = ?").bind(Date.now(), user.id).run();
+  }
+  return { kind: "access", email, user };
+}
+
+/** Resolves a bearer token on the API hostname: an API key or a proxy token. */
+export async function bearerAuth(env: AppEnv, header: string | null): Promise<AuthContext> {
+  const m = /^Bearer\s+(\S+)$/i.exec(header ?? "");
+  if (!m) throw unauthorized("Send an API key or proxy token as `Authorization: Bearer …`.");
+  const token = m[1]!;
+  if (token.startsWith(API_KEY_PREFIX)) {
+    const key = await findApiKeyByHash(env.DB, await sha256Hex(token));
+    if (!key) throw unauthorized("Unknown API key.");
+    if (!key.last_used_at || Date.now() - key.last_used_at > 60 * 60 * 1000) {
+      await env.DB.prepare("UPDATE api_keys SET last_used_at = ? WHERE id = ?").bind(Date.now(), key.id).run();
+    }
+    return { kind: "api_key", key, permissions: new Set(JSON.parse(key.permissions) as Permission[]) };
+  }
+  const claims = await verifyProxyToken(env.DB, token);
+  if (!claims) throw unauthorized("Invalid or expired token.");
+  return { kind: "proxy", mailboxId: claims.m, appPasswordId: claims.p, userId: claims.u };
+}
+
+export function requireUser(auth: AuthContext): UserRow {
+  if (auth.kind !== "access") throw forbidden("Only people signed in to the web inbox can do this.");
+  if (!auth.user) throw forbidden(`${auth.email} is not a flaremail user. Ask the owner to add you.`);
+  return auth.user;
+}
+
+export function isOwner(auth: AuthContext): boolean {
+  if (auth.kind === "access") return auth.user?.role === "owner";
+  if (auth.kind === "api_key") return auth.key.scope_type === "deployment" && auth.permissions.has("manage");
+  return false;
+}
+
+export function requireOwner(auth: AuthContext): void {
+  if (!isOwner(auth)) throw forbidden("Only the owner can do this.");
+}
+
+/** Domains this credential administers. */
+export async function adminDomainIds(env: AppEnv, auth: AuthContext): Promise<string[]> {
+  if (isOwner(auth)) {
+    return (await env.DB.prepare("SELECT id FROM domains").all<{ id: string }>()).results.map((r) => r.id);
+  }
+  if (auth.kind === "access" && auth.user?.role === "domain_admin") return userAdminDomainIds(env.DB, auth.user.id);
+  if (auth.kind === "api_key" && auth.permissions.has("manage") && auth.key.scope_type === "domain" && auth.key.scope_id) {
+    return [auth.key.scope_id];
+  }
+  return [];
+}
+
+export async function requireDomainAdmin(env: AppEnv, auth: AuthContext, domainId: string): Promise<void> {
+  if (!(await adminDomainIds(env, auth)).includes(domainId)) {
+    throw forbidden("You do not administer this domain.");
+  }
+}
+
+/** Whether the credential may change a mailbox's settings, addresses or users (not its mail). */
+export async function canManageMailbox(env: AppEnv, auth: AuthContext, mailboxId: string): Promise<boolean> {
+  if (isOwner(auth)) return true;
+  const admin = await adminDomainIds(env, auth);
+  if (admin.length === 0) return false;
+  const domains = await domainIdsOfMailbox(env.DB, mailboxId);
+  return domains.some((d) => admin.includes(d));
+}
+
+/** The IDs of the mailboxes whose mail this credential can open. */
+export async function openableMailboxIds(env: AppEnv, auth: AuthContext): Promise<string[]> {
+  switch (auth.kind) {
+    case "access":
+      return auth.user ? userMailboxIds(env.DB, auth.user.id) : [];
+    case "proxy":
+      return [auth.mailboxId];
+    case "api_key":
+      if (auth.key.scope_type === "deployment") return allMailboxIds(env.DB);
+      if (auth.key.scope_type === "domain") return mailboxIdsOnDomains(env.DB, auth.key.scope_id ? [auth.key.scope_id] : []);
+      return auth.key.scope_id ? [auth.key.scope_id] : [];
+  }
+}
+
+export function credentialPermissions(auth: AuthContext): Permission[] {
+  if (auth.kind === "api_key") return [...auth.permissions];
+  return ["read", "send", "manage"];
+}
+
+/** Checks that the credential may do `need` on a mailbox, and returns the mailbox. */
+export async function requireMailbox(
+  env: AppEnv,
+  auth: AuthContext,
+  mailboxId: string,
+  need: MailboxNeed,
+): Promise<MailboxRow> {
+  if (auth.kind === "api_key") {
+    const perm: Permission = need === "read" ? "read" : need === "send" ? "send" : "manage";
+    if (!auth.permissions.has(perm)) throw forbidden(`This API key lacks the ${perm} permission.`);
+  }
+  if (auth.kind === "access") requireUser(auth);
+  let allowed: boolean;
+  if (auth.kind === "proxy") allowed = auth.mailboxId === mailboxId;
+  else if (auth.kind === "api_key" && auth.key.scope_type === "mailbox") allowed = auth.key.scope_id === mailboxId;
+  else if (auth.kind === "api_key" && auth.key.scope_type === "deployment") allowed = true;
+  else if (auth.kind === "api_key") {
+    allowed = (await domainIdsOfMailbox(env.DB, mailboxId)).includes(auth.key.scope_id ?? "");
+  } else allowed = (await userMailboxIds(env.DB, auth.user!.id)).includes(mailboxId);
+  // Do not reveal whether a mailbox exists to a credential that cannot open it.
+  if (!allowed) throw notFound("Mailbox");
+  const mailbox = await getMailbox(env.DB, mailboxId);
+  if (!mailbox) throw notFound("Mailbox");
+  if (need === "send" && mailbox.status !== "active") throw forbidden("This mailbox is disabled.");
+  return mailbox;
+}

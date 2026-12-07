@@ -1,0 +1,268 @@
+// Sets up a domain for flaremail with the Cloudflare API: Email Routing to
+// the Worker, Email Sending, its settings and its delivery events.
+
+import type { DomainSetupStep } from "@flaremail/api";
+import type { AppEnv } from "../env";
+import type { DomainRow } from "../directory/directory";
+import { accountId, cf, CloudflareApiError, findZone, workerName } from "./api";
+
+export const EMAIL_EVENTS_QUEUE = "flaremail-email-events";
+
+const SENDING_EVENTS = [
+  "message.delivered",
+  "message.deferred",
+  "message.bounced",
+  "message.failed",
+  "message.rejected",
+  "message.complained",
+];
+
+interface DnsRecord {
+  id: string;
+  type: string;
+  name: string;
+  content: string;
+}
+
+export interface SetupOutcome {
+  zone_id: string | null;
+  zone_name: string | null;
+  status: DomainRow["status"];
+  setup: DomainSetupStep[];
+  warnings: string[];
+  sending_subdomain_id: string | null;
+}
+
+const message = (err: unknown) => (err instanceof Error ? err.message : String(err));
+
+async function dnsRecords(env: AppEnv, zoneId: string, type: string, name: string): Promise<DnsRecord[]> {
+  return cf<DnsRecord[]>(
+    env,
+    "GET",
+    `/zones/${zoneId}/dns_records?type=${type}&name=${encodeURIComponent(name)}&per_page=100`,
+  );
+}
+
+function alreadyDone(err: unknown): boolean {
+  return err instanceof CloudflareApiError && /already|exist/i.test(err.message);
+}
+
+export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<SetupOutcome> {
+  const steps: DomainSetupStep[] = [];
+  const warnings: string[] = [];
+  const out: SetupOutcome = {
+    zone_id: domain.zone_id,
+    zone_name: domain.zone_name,
+    status: "error",
+    setup: steps,
+    warnings,
+    sending_subdomain_id: domain.sending_subdomain_id,
+  };
+
+  // 1. The domain must be in this account, on Cloudflare DNS, with no MX records pointing elsewhere.
+  const zone = await findZone(env, domain.name);
+  if (!zone) {
+    steps.push({ step: "check_zone", status: "failed", detail: "No zone in this account contains this domain." });
+    return out;
+  }
+  out.zone_id = zone.id;
+  out.zone_name = zone.name;
+  if (zone.status !== "active") {
+    steps.push({ step: "check_zone", status: "failed", detail: `The zone ${zone.name} is ${zone.status}, not active.` });
+    return out;
+  }
+  const mx = await dnsRecords(env, zone.id, "MX", domain.name);
+  const foreign = mx.filter((r) => !/\.mx\.cloudflare\.net\.?$/i.test(r.content));
+  if (foreign.length) {
+    steps.push({
+      step: "check_zone",
+      status: "failed",
+      detail: `MX records point elsewhere (${foreign.map((r) => r.content).join(", ")}). Email Routing needs sole control of MX records: remove them first.`,
+    });
+    return out;
+  }
+  steps.push({ step: "check_zone", status: "done", detail: `Zone ${zone.name}` });
+
+  const spf = (await dnsRecords(env, zone.id, "TXT", domain.name)).filter((r) => /v=spf1/i.test(r.content));
+  const dmarcBefore = await dnsRecords(env, zone.id, "TXT", `_dmarc.${domain.name}`);
+
+  // 2. Email Routing: Cloudflare adds and locks the MX, SPF and DKIM records.
+  try {
+    await cf(env, "POST", `/zones/${zone.id}/email/routing/dns`, { name: domain.name });
+    steps.push({ step: "enable_routing", status: "done" });
+  } catch (err) {
+    if (alreadyDone(err)) steps.push({ step: "enable_routing", status: "done", detail: "Already enabled." });
+    else {
+      steps.push({ step: "enable_routing", status: "failed", detail: message(err) });
+      return out;
+    }
+  }
+  if (spf.length && !spf.some((r) => /_spf\.mx\.cloudflare\.net/i.test(r.content))) {
+    warnings.push(
+      `${domain.name} already has an SPF record, and Cloudflare does not merge into it. Add "include:_spf.mx.cloudflare.net" to it by hand.`,
+    );
+  }
+
+  // 3. Routing: a catch-all rule to the Worker on an apex domain; one rule per address on a subdomain.
+  const isSubdomain = zone.name !== domain.name;
+  if (isSubdomain) {
+    steps.push({
+      step: "routing_rule",
+      status: "skipped",
+      detail: "Subdomains cannot have a catch-all rule. flaremail creates a rule for each address.",
+    });
+  } else {
+    try {
+      await cf(env, "PUT", `/zones/${zone.id}/email/routing/rules/catch_all`, {
+        name: "flaremail",
+        enabled: true,
+        matchers: [{ type: "all" }],
+        actions: [{ type: "worker", value: [workerName(env)] }],
+      });
+      steps.push({ step: "routing_rule", status: "done", detail: `Catch-all to the ${workerName(env)} Worker.` });
+    } catch (err) {
+      steps.push({ step: "routing_rule", status: "failed", detail: message(err) });
+      return out;
+    }
+  }
+  out.status = "active";
+
+  // 4. Email Sending. Cloudflare adds bounce records, a DKIM key and, if there is none, a DMARC record.
+  let subdomainId = domain.sending_subdomain_id;
+  try {
+    const created = await cf<{ id?: string; tag?: string }>(env, "POST", `/zones/${zone.id}/email/sending/subdomains`, {
+      name: domain.name,
+    });
+    subdomainId = created.id ?? created.tag ?? null;
+    steps.push({ step: "enable_sending", status: "done" });
+  } catch (err) {
+    if (alreadyDone(err)) {
+      const list = await cf<{ id?: string; tag?: string; name: string }[]>(env, "GET", `/zones/${zone.id}/email/sending/subdomains`);
+      const found = list.find((s) => s.name === domain.name);
+      subdomainId = found?.id ?? found?.tag ?? subdomainId;
+      steps.push({ step: "enable_sending", status: "done", detail: "Already enabled." });
+    } else {
+      steps.push({ step: "enable_sending", status: "failed", detail: message(err) });
+      warnings.push("Sending is not set up for this domain. Mail can be received but not sent from it.");
+      return out;
+    }
+  }
+  out.sending_subdomain_id = subdomainId;
+  if (dmarcBefore.length === 0) {
+    warnings.push(
+      "Cloudflare added a DMARC record with p=reject. If another service also sends mail for this domain, make sure its mail passes DMARC.",
+    );
+  }
+
+  // 5. Settings: deliver to the other recipients when one is suppressed, and keep no message previews.
+  if (subdomainId) {
+    try {
+      await cf(env, "PATCH", `/zones/${zone.id}/email/sending/subdomains/${subdomainId}`, {
+        drop_suppressed_recipients: true,
+        preview_enabled: false,
+      });
+      steps.push({ step: "sending_settings", status: "done" });
+    } catch (err) {
+      steps.push({ step: "sending_settings", status: "failed", detail: message(err) });
+    }
+  } else {
+    steps.push({ step: "sending_settings", status: "failed", detail: "Email Sending did not return the domain's identifier." });
+  }
+
+  // 6. Delivery events go to a queue that the Worker consumes.
+  const manualCommand = `wrangler queues subscription create ${EMAIL_EVENTS_QUEUE} --source email.sending --events ${SENDING_EVENTS.join(",")} --zone-id ${zone.id} --domain ${domain.name}`;
+  try {
+    const account = await accountId(env);
+    if (!account) throw new Error("The account ID is unknown. Set CF_ACCOUNT_ID.");
+    const queues = await cf<{ queue_id: string; queue_name: string }[]>(
+      env,
+      "GET",
+      `/accounts/${account}/queues?name=${EMAIL_EVENTS_QUEUE}`,
+    );
+    const queue = queues.find((q) => q.queue_name === EMAIL_EVENTS_QUEUE);
+    if (!queue) throw new Error(`The queue ${EMAIL_EVENTS_QUEUE} does not exist.`);
+    await cf(env, "POST", `/accounts/${account}/event_subscriptions/subscriptions`, {
+      name: `flaremail ${domain.name}`,
+      enabled: true,
+      source: { type: "email.sending", zone_id: zone.id, domain: domain.name },
+      destination: { type: "queues.queue", queue_id: queue.queue_id },
+      events: SENDING_EVENTS,
+    });
+    steps.push({ step: "event_subscription", status: "done" });
+  } catch (err) {
+    if (alreadyDone(err)) steps.push({ step: "event_subscription", status: "done", detail: "Already subscribed." });
+    else {
+      steps.push({
+        step: "event_subscription",
+        status: "manual",
+        detail: `Could not subscribe to delivery events (${message(err)}). Run: ${manualCommand}`,
+      });
+    }
+  }
+  return out;
+}
+
+/** Steps for an owner who sets the domain up in the dashboard instead. */
+export function manualSetup(domainName: string, zoneName: string | null): SetupOutcome {
+  const isSubdomain = zoneName !== null && zoneName !== domainName;
+  return {
+    zone_id: null,
+    zone_name: zoneName,
+    status: "active",
+    sending_subdomain_id: null,
+    warnings: [],
+    setup: [
+      { step: "check_zone", status: "manual", detail: "Check that the domain uses Cloudflare DNS and has no other MX records." },
+      { step: "enable_routing", status: "manual", detail: "Turn on Email Routing for the domain." },
+      {
+        step: "routing_rule",
+        status: "manual",
+        detail: isSubdomain
+          ? "Create a routing rule to the Worker for each address."
+          : "Set the catch-all rule to send to the Worker.",
+      },
+      { step: "enable_sending", status: "manual", detail: "Turn on Email Sending for the domain." },
+      {
+        step: "sending_settings",
+        status: "manual",
+        detail: "Turn on 'Drop suppressed recipients' and turn off 'Email preview'.",
+      },
+      {
+        step: "event_subscription",
+        status: "manual",
+        detail: `Subscribe the ${EMAIL_EVENTS_QUEUE} queue to the domain's Email Sending events.`,
+      },
+    ],
+  };
+}
+
+/** Turns off the domain's catch-all rule when the domain is removed. */
+export async function teardownDomain(env: AppEnv, domain: DomainRow): Promise<void> {
+  if (!env.CF_API_TOKEN || !domain.zone_id || domain.zone_name !== domain.name) return;
+  await cf(env, "PUT", `/zones/${domain.zone_id}/email/routing/rules/catch_all`, {
+    name: "flaremail",
+    enabled: false,
+    matchers: [{ type: "all" }],
+    actions: [{ type: "drop" }],
+  });
+}
+
+export async function createAddressRule(env: AppEnv, domain: DomainRow, address: string): Promise<string | null> {
+  if (!env.CF_API_TOKEN || !domain.zone_id) return null;
+  const rule = await cf<{ id: string }>(env, "POST", `/zones/${domain.zone_id}/email/routing/rules`, {
+    name: `flaremail ${address}`,
+    enabled: true,
+    matchers: [{ type: "literal", field: "to", value: address }],
+    actions: [{ type: "worker", value: [workerName(env)] }],
+  });
+  return rule.id;
+}
+
+export async function deleteAddressRule(env: AppEnv, domain: DomainRow, ruleId: string): Promise<void> {
+  if (!env.CF_API_TOKEN || !domain.zone_id) return;
+  try {
+    await cf(env, "DELETE", `/zones/${domain.zone_id}/email/routing/rules/${ruleId}`);
+  } catch (err) {
+    if (!(err instanceof CloudflareApiError && err.httpStatus === 404)) throw err;
+  }
+}

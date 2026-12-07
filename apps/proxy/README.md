@@ -1,0 +1,129 @@
+# flaremail proxy
+
+The proxy lets ordinary mail apps (Apple Mail, Thunderbird, Outlook, phones) use a flaremail deployment. It accepts IMAP, POP3 and SMTP submission and turns each command into calls to the Worker's HTTP API. See [section 7 of the system design](../../docs/system-design.md#7-the-proxy).
+
+It is not a mail server. Mail arrives through Cloudflare Email Routing and leaves through Cloudflare Email Sending, so the proxy needs no port 25, no reverse DNS and no sending reputation.
+
+**It stores nothing but its TLS certificate.** No mail, no database, no Cloudflare credentials. Each connection keeps the user's login and its IMAP state (selected folder, sequence numbers) in memory and forgets them when it closes. You can delete the container at any time, run two of them behind one DNS name, or move it to another server; nothing is lost.
+
+## Running it
+
+1. Add a DNS record such as `mail.example.com` that points at the server. It must be **DNS only** (grey cloud), because Cloudflare's HTTP proxy does not carry mail ports.
+2. Open ports 993, 995, 465, 587 and 80 on the server's firewall. Port 80 is only used to get and renew the Let's Encrypt certificate.
+3. Run the container:
+
+```sh
+docker run -d --name flaremail-proxy --restart unless-stopped \
+  -p 993:993 -p 995:995 -p 465:465 -p 587:587 -p 80:80 \
+  -e PROXY_HOSTNAME=mail.example.com \
+  -e FLAREMAIL_API_URL=https://mailapi.example.com \
+  -v flaremail-proxy:/data \
+  flaremail/proxy
+```
+
+4. In a mail app, enter `mail.example.com` as the incoming and outgoing server, the full email address as the username, and an app password created in the web inbox as the password.
+
+| Protocol | Port | Security          |
+| -------- | ---- | ----------------- |
+| IMAP     | 993  | SSL/TLS           |
+| POP3     | 995  | SSL/TLS           |
+| SMTP     | 465  | SSL/TLS           |
+| SMTP     | 587  | STARTTLS          |
+
+Users on every domain use the same server name: the address in the login selects the mailbox.
+
+To build the image yourself:
+
+```sh
+docker build -t flaremail/proxy apps/proxy          # from the repository root
+docker build --build-arg VERSION=1.0.0 -t flaremail/proxy .   # from apps/proxy
+```
+
+## Configuration
+
+Everything is set with environment variables.
+
+| Variable             | Default   | Meaning                                                                                                     |
+| -------------------- | --------- | ----------------------------------------------------------------------------------------------------------- |
+| `PROXY_HOSTNAME`     | required  | The proxy's own DNS name, such as `mail.example.com`. The certificate is issued for it.                     |
+| `FLAREMAIL_API_URL`  | required  | The Worker's API hostname, such as `https://mailapi.example.com`. A trailing `/v1` is accepted.             |
+| `DATA_DIR`           | `/data`   | Where the Let's Encrypt account key and certificate are cached. The only thing the proxy writes.            |
+| `TLS_CERT_FILE`      |           | PEM certificate chain to use instead of Let's Encrypt. Set together with `TLS_KEY_FILE`.                    |
+| `TLS_KEY_FILE`       |           | PEM private key for `TLS_CERT_FILE`. Both files are re-read within a minute after they change.             |
+| `ACME_EMAIL`         |           | Optional contact address given to Let's Encrypt for expiry notices.                                        |
+| `ACME_DIRECTORY_URL` |           | Optional ACME directory, such as Let's Encrypt staging while testing.                                       |
+| `IMAPS_ADDR`         | `:993`    | IMAP listen address (implicit TLS). `off` turns it off.                                                     |
+| `POP3S_ADDR`         | `:995`    | POP3 listen address (implicit TLS). `off` turns it off.                                                     |
+| `SMTPS_ADDR`         | `:465`    | SMTP submission listen address (implicit TLS). `off` turns it off.                                          |
+| `SUBMISSION_ADDR`    | `:587`    | SMTP submission listen address (STARTTLS). `off` turns it off.                                              |
+| `HTTP_ADDR`          | `:80`     | Listen address for Let's Encrypt HTTP-01 challenges. Not used with `TLS_CERT_FILE`. `off` turns it off.     |
+| `LOG_LEVEL`          | `info`    | `debug`, `info`, `warn` or `error`.                                                                         |
+
+### Certificates
+
+By default the proxy gets a certificate from Let's Encrypt with the HTTP-01 challenge, so port 80 must be reachable from the internet at `PROXY_HOSTNAME`. It asks for the certificate at start-up, renews it about 30 days before it expires, and keeps it in `DATA_DIR` so a restart does not ask again. Keep `/data` on a volume: without it, every new container requests a new certificate and can hit Let's Encrypt's rate limits.
+
+If you already have a certificate (for example from a reverse proxy or a DNS-01 client), mount it and set `TLS_CERT_FILE` and `TLS_KEY_FILE`. Port 80 is then not needed.
+
+### Permissions
+
+The image runs as the unprivileged user 65532. A named volume (as above) is created with the right owner. If you bind-mount a host directory instead, make it writable for that user first:
+
+```sh
+mkdir -p /srv/flaremail-proxy && sudo chown 65532:65532 /srv/flaremail-proxy
+docker run ... -v /srv/flaremail-proxy:/data flaremail/proxy
+```
+
+Docker lets unprivileged processes bind ports below 1024 inside a container's own network namespace. With `--network host` that is not the case: either set the `*_ADDR` variables to high ports and forward to them, or add `--user 0`.
+
+## Behaviour
+
+**Logins** are accepted only over TLS (on 587 only after `STARTTLS`). The username is the full email address and the password is an app password. The proxy sends them to `POST /v1/sessions` with the client's IP address and gets a short-lived token for that one mailbox; it renews the token before it expires and keeps the password only in the memory of that connection. Too many failed logins are refused by the Worker for a while (`[UNAVAILABLE]` in IMAP, `[SYS/TEMP]` in POP3, `454` in SMTP).
+
+**IMAP** is IMAP4rev1 with IDLE, UIDPLUS, MOVE, SPECIAL-USE, NAMESPACE, CHILDREN, LIST-EXTENDED, LIST-STATUS, STATUS=SIZE, UNSELECT, LITERAL+ and AUTHENTICATE PLAIN. Flags, sizes, envelopes, structures and headers come from the mailbox index; message bodies and parts are streamed from R2 with byte ranges and never buffered whole. `SEARCH` on headers, flags, dates and sizes runs on the index; `BODY` and `TEXT` use the Worker's full-text search. While a client idles, the proxy holds a WebSocket to the mailbox and reports new mail, flag changes and expunges within about a second. Changes made by other clients also show up on the next command.
+
+**POP3** sees only the inbox. The message list is fixed at login. `RETR` marks a message as read and `DELE` moves it to Trash, both when the client sends `QUIT`; a dropped connection changes nothing. Supported: `USER`, `PASS`, `AUTH PLAIN`, `CAPA`, `STAT`, `LIST`, `UIDL`, `RETR`, `TOP`, `DELE`, `RSET`, `NOOP`, `QUIT`.
+
+**SMTP** submission takes `AUTH PLAIN` and `AUTH LOGIN`, at most 50 recipients and 25 MiB per message. The envelope sender is accepted as given; the Worker checks that the message's `From` address belongs to the mailbox. Mail apps save their own copy to Sent over IMAP, so the proxy asks the Worker not to save another. Worker errors become SMTP replies: rate limits and daily sending limits are temporary (`451`, `452`), a suppressed recipient or a sender that is not allowed is `550`, a message that is too big is `552`.
+
+**Logs** go to standard error, one line per event: logins, logouts, failures and sends with counts and sizes. They never contain passwords, message contents or subjects.
+
+## Development
+
+```sh
+cd apps/proxy
+go vet ./...
+go test ./...
+go build -o flaremail-proxy ./cmd/flaremail-proxy
+```
+
+To try it against a local Worker (`wrangler dev`), use a self-signed certificate and high ports:
+
+```sh
+openssl req -x509 -newkey rsa:2048 -nodes -days 30 -subj /CN=localhost \
+  -keyout key.pem -out cert.pem
+PROXY_HOSTNAME=localhost FLAREMAIL_API_URL=http://127.0.0.1:8787 \
+TLS_CERT_FILE=cert.pem TLS_KEY_FILE=key.pem HTTP_ADDR=off \
+IMAPS_ADDR=127.0.0.1:1993 POP3S_ADDR=127.0.0.1:1995 \
+SMTPS_ADDR=127.0.0.1:1465 SUBMISSION_ADDR=127.0.0.1:1587 \
+./flaremail-proxy
+```
+
+```sh
+openssl s_client -quiet -connect 127.0.0.1:1993          # IMAP
+openssl s_client -quiet -connect 127.0.0.1:1995          # POP3
+openssl s_client -quiet -starttls smtp -connect 127.0.0.1:1587
+```
+
+Layout:
+
+```text
+cmd/flaremail-proxy   main: configuration, listeners, shutdown
+internal/config       environment variables
+internal/tlsconf      Let's Encrypt (autocert) or certificate files
+internal/api          Worker API client: sessions, token renewal, live events
+internal/imapbackend  IMAP on go-imap v2 (folders, sync, fetch, store, search)
+internal/pop3         POP3 server
+internal/smtpbackend  SMTP submission on go-smtp
+internal/uidset       UID set parsing and formatting
+```

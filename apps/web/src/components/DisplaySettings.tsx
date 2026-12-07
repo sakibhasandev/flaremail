@@ -1,0 +1,248 @@
+// Pickers for how the inbox looks, with small drawings of each choice as in
+// Gmail's quick settings. Used in the quick settings panel and in Settings.
+
+import type { ReactNode } from "react";
+import { RadioGroup } from "@base-ui/react/radio-group";
+import { Radio } from "@base-ui/react/radio";
+import { Check, FileText, Mail, Star } from "./icons";
+import { BACKDROPS, chooseLook, density, inboxType, useLook, type Backdrop, type Density, type InboxType } from "../lib/display";
+import { useTheme, type Theme } from "../lib/theme";
+import { cx, Tip } from "./ui";
+
+function RadioDot() {
+  return (
+    <span className="grid size-5 shrink-0 place-items-center rounded-full border-2 border-muted group-data-checked:border-accent">
+      <Radio.Indicator className="size-2.5 rounded-full bg-accent" />
+    </span>
+  );
+}
+
+/** A choice with its name, and a drawing of it at the end. */
+function OptionRow({ value, label, children }: { value: string; label: ReactNode; children: ReactNode }) {
+  return (
+    <Radio.Root
+      value={value}
+      className="group flex w-full cursor-pointer items-center gap-4 rounded-xl py-2 pr-2 pl-3 text-left hover:bg-hover"
+    >
+      <RadioDot />
+      <span className="flex-1 text-sm">{label}</span>
+      <span aria-hidden className="flex h-14 w-32 shrink-0 flex-col overflow-hidden rounded-lg border border-line bg-surface">
+        {children}
+      </span>
+    </Radio.Root>
+  );
+}
+
+const box = <span className="size-1.5 shrink-0 rounded-[2px] border border-line-strong" />;
+const bar = (width: string) => <span className="h-1 rounded-full bg-line-strong/70" style={{ width }} />;
+
+/** One message row in a drawing: a checkbox and a line of text. */
+function RowDrawing({ width, className }: { width: string; className?: string }) {
+  return (
+    <span className={cx("flex flex-1 items-center gap-1.5 border-b border-line px-2 last:border-b-0", className)}>
+      {box}
+      {bar(width)}
+    </span>
+  );
+}
+
+const DENSITIES: { value: Density; label: string; drawing: ReactNode }[] = [
+  {
+    value: "default",
+    label: "Default",
+    drawing: (
+      <span className="flex flex-1 flex-col justify-center gap-1.5 px-2">
+        <span className="flex items-center gap-1.5">
+          {box}
+          {bar("75%")}
+        </span>
+        <span className="ml-3 flex h-4 w-16 items-center gap-1 rounded-full bg-accent-soft px-1.5">
+          <FileText className="size-2.5 text-accent" />
+          <span className="h-0.5 flex-1 rounded-full bg-accent/50" />
+        </span>
+      </span>
+    ),
+  },
+  {
+    value: "comfortable",
+    label: "Comfortable",
+    drawing: (
+      <>
+        <RowDrawing width="75%" />
+        <RowDrawing width="60%" />
+      </>
+    ),
+  },
+  {
+    value: "compact",
+    label: "Compact",
+    drawing: (
+      <>
+        <RowDrawing width="75%" />
+        <RowDrawing width="60%" />
+        <RowDrawing width="70%" />
+      </>
+    ),
+  },
+];
+
+export function DensityOptions() {
+  const value = density.use();
+  return (
+    <RadioGroup aria-label="Density" value={value} onValueChange={(v) => density.set(v as Density)} className="flex flex-col gap-0.5">
+      {DENSITIES.map((d) => (
+        <OptionRow key={d.value} value={d.value} label={d.label}>
+          {d.drawing}
+        </OptionRow>
+      ))}
+    </RadioGroup>
+  );
+}
+
+/** A section of a drawing headed by an icon, like an inbox section. */
+function SectionDrawing({ icon }: { icon: ReactNode }) {
+  return (
+    <>
+      <span className="flex flex-1 items-center justify-between border-b border-line px-2">
+        {bar("30%")}
+        {icon}
+      </span>
+      <span className="flex flex-1 items-center px-2">{bar("30%")}</span>
+    </>
+  );
+}
+
+const INBOX_TYPES: { value: InboxType; label: string; drawing: ReactNode }[] = [
+  {
+    value: "default",
+    label: "Default",
+    drawing: (
+      <>
+        <RowDrawing width="70%" />
+        <RowDrawing width="55%" />
+        <RowDrawing width="65%" />
+      </>
+    ),
+  },
+  { value: "unread", label: "Unread first", drawing: <SectionDrawing icon={<Mail className="size-3.5 text-accent" />} /> },
+  {
+    value: "starred",
+    label: "Starred first",
+    drawing: <SectionDrawing icon={<Star filled className="size-3.5 text-amber-400" />} />,
+  },
+];
+
+export function InboxTypeOptions() {
+  const value = inboxType.use();
+  return (
+    <RadioGroup aria-label="Inbox type" value={value} onValueChange={(v) => inboxType.set(v as InboxType)} className="flex flex-col gap-0.5">
+      {INBOX_TYPES.map((t) => (
+        <OptionRow key={t.value} value={t.value} label={t.label}>
+          {t.drawing}
+        </OptionRow>
+      ))}
+    </RadioGroup>
+  );
+}
+
+interface LookOption {
+  id: string;
+  name: string;
+  kind: "basic" | Backdrop["kind"];
+  theme: Theme;
+  backdrop?: Backdrop;
+}
+
+const LOOKS: LookOption[] = [
+  { id: "light", name: "Light", kind: "basic", theme: "light" },
+  { id: "dark", name: "Dark", kind: "basic", theme: "dark" },
+  ...BACKDROPS.map((b) => ({ id: b.id, name: b.name, kind: b.kind, theme: b.theme, backdrop: b })),
+];
+
+const GROUPS: { kind: LookOption["kind"]; title: string }[] = [
+  { kind: "basic", title: "Basics" },
+  { kind: "photo", title: "Photos" },
+  { kind: "gradient", title: "Gradients" },
+  { kind: "color", title: "Solid colors" },
+];
+
+/** Themes as a grid of pictures: the first `limit`, or all of them under headings with `grouped`. */
+export function ThemeOptions({ limit, grouped, className }: { limit?: number; grouped?: boolean; className?: string }) {
+  const look = useLook(useTheme());
+  const grid = cx("grid gap-2.5", className);
+  return (
+    <RadioGroup aria-label="Theme" value={look} onValueChange={(v) => chooseLook(v as string)} className={grouped ? "flex flex-col gap-5" : grid}>
+      {grouped
+        ? GROUPS.map((g) => (
+            <div key={g.kind} role="group" aria-labelledby={`theme-group-${g.kind}`}>
+              <h3 id={`theme-group-${g.kind}`} className="mb-2 text-[13px] font-medium text-muted">
+                {g.title}
+              </h3>
+              <div className={grid}>
+                {LOOKS.filter((l) => l.kind === g.kind).map((l) => (
+                  <LookTile key={l.id} look={l} />
+                ))}
+              </div>
+            </div>
+          ))
+        : LOOKS.slice(0, limit).map((l) => <LookTile key={l.id} look={l} />)}
+    </RadioGroup>
+  );
+}
+
+function LookTile({ look }: { look: LookOption }) {
+  const b = look.backdrop;
+  return (
+    <Tip label={b?.credit ? `${look.name} · Photo by ${b.credit}` : look.name}>
+      <Radio.Root
+        value={look.id}
+        aria-label={look.name}
+        className="relative aspect-[4/3] cursor-pointer overflow-hidden rounded-lg border border-line outline-offset-2 transition-shadow hover:shadow-md data-checked:ring-2 data-checked:ring-accent data-checked:ring-offset-2 data-checked:ring-offset-surface"
+      >
+        {!b ? (
+          <ThemePreview theme={look.theme} />
+        ) : b.thumb ? (
+          <img src={b.thumb} alt="" loading="lazy" className="absolute inset-0 size-full object-cover" />
+        ) : (
+          <span className="absolute inset-0" style={{ backgroundColor: b.color, backgroundImage: b.image }}>
+            {/* The message list over it, in the theme it uses. */}
+            <span
+              className={cx(
+                "absolute top-[22%] right-[8%] bottom-[10%] left-[30%] rounded-sm",
+                b.theme === "dark" ? "bg-[#2b2b2b]/90" : "bg-white/90",
+              )}
+            />
+          </span>
+        )}
+        <Radio.Indicator className="absolute top-1 right-1 grid size-5 place-items-center rounded-full bg-accent text-accent-fg shadow">
+          <Check className="size-3" />
+        </Radio.Indicator>
+      </Radio.Root>
+    </Tip>
+  );
+}
+
+const PREVIEW_COLORS: Record<Theme, { bg: string; surface: string; bar: string; compose: string; selected: string }> = {
+  light: { bg: "#f6f8fc", surface: "#ffffff", bar: "#d5dce6", compose: "#d8eaff", selected: "#c4ddfc" },
+  dark: { bg: "#121212", surface: "#2b2b2b", bar: "#4a4a4a", compose: "#f4f4f4", selected: "#515151" },
+};
+
+/** A small drawing of the inbox in a theme's colors. */
+function ThemePreview({ theme }: { theme: Theme }) {
+  const c = PREVIEW_COLORS[theme];
+  return (
+    <span aria-hidden className="absolute inset-0 flex overflow-hidden" style={{ background: c.bg }}>
+      <span className="flex w-[28%] shrink-0 flex-col gap-[8%] p-[6%]">
+        <span className="h-[14%] w-[80%] rounded-sm" style={{ background: c.compose }} />
+        <span className="-ml-[25%] h-[8%] w-[110%] rounded-r-full" style={{ background: c.selected }} />
+        <span className="h-[6%] w-[70%] rounded-full" style={{ background: c.bar }} />
+        <span className="h-[6%] w-[60%] rounded-full" style={{ background: c.bar }} />
+      </span>
+      <span className="my-[8%] mr-[6%] flex flex-1 flex-col justify-around rounded-sm px-[6%]" style={{ background: c.surface }}>
+        {[85, 70, 90, 60].map((w, i) => (
+          <span key={i} className="h-[6%] rounded-full" style={{ background: c.bar, width: `${w}%` }} />
+        ))}
+      </span>
+    </span>
+  );
+}

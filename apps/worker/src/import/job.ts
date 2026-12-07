@@ -1,0 +1,237 @@
+// The MailImport Durable Object: one per IMAP import, reached by import ID.
+//
+// It holds the import's settings (including the provider password, until
+// the import ends) and its position in each folder, and runs the import in
+// steps from its alarm: each run connects, imports for up to a minute, saves
+// its place and schedules the next. A run that fails for a reason that may
+// pass waits and tries again. After each step it publishes the job's
+// progress to the directory's `imports` table, which the API reads.
+//
+// When the import ends, for any reason, the object deletes everything it
+// stored, so the password is kept no longer than needed.
+
+import { DurableObject } from "cloudflare:workers";
+import type { ImportErrorCode, ImportJob, ImportProviderId } from "@flaremail/api";
+import { mailboxStub, type AppEnv } from "../env";
+import { getMailbox } from "../directory/directory";
+import { ApiError } from "../lib/errors";
+import { putRaw } from "../mail/ingest";
+import { ImapError, connectAndLogin, quoteMessage, type ImapClient } from "./imap";
+import { ImportStopped, MailboxFull, runImport, summarize, type ImportConfig, type ImportState } from "./run";
+
+/** How long one run imports before it saves and schedules the next. */
+const RUN_MS = 60_000;
+/** How much one run downloads at most, to stay well inside the CPU limit for parsing. */
+const RUN_BYTES = 150 * 1024 * 1024;
+const GROUP_SIZE = 25;
+/** Waits after temporary failures in a row; the import fails after the last. */
+const BACKOFF_MS = [60_000, 2 * 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000, 60 * 60_000];
+/** Gmail limits IMAP downloads per day; its limit resets within a day. */
+const LIMIT_WAIT_MS = 60 * 60_000;
+/** A run that has not saved for this long has stopped; the next request starts another. */
+export const STALE_MS = 10 * 60_000;
+
+export interface StartImportInput {
+  id: string;
+  mailbox_id: string;
+  provider: ImportProviderId;
+  config: ImportConfig;
+}
+
+function describeError(err: unknown, host: string): { code: ImportErrorCode; message: string } {
+  if (err instanceof MailboxFull) {
+    return {
+      code: "mailbox_full",
+      message: "The mailbox is full. Make room or raise its storage limit, then start the import again; it continues where it stopped.",
+    };
+  }
+  if (err instanceof ImapError) {
+    switch (err.kind) {
+      case "auth":
+        return { code: "auth_failed", message: `${host} refused the sign-in (${quoteMessage(err.message)}). Start the import again with a new password.` };
+      case "limit":
+        return { code: "provider_limit", message: `${host} is limiting downloads for now (${quoteMessage(err.message)}).` };
+      case "connection":
+        return { code: "connection_failed", message: `The connection to ${host} failed (${quoteMessage(err.message)}).` };
+      case "protocol":
+        return { code: "protocol", message: `${host} gave an answer the import could not use (${quoteMessage(err.message)}).` };
+    }
+  }
+  return { code: "internal", message: err instanceof Error ? err.message : "Something went wrong." };
+}
+
+export class MailImport extends DurableObject<AppEnv> {
+  /** Set by cancel(), so a run in progress stops instead of saving. */
+  private stopped = false;
+
+  private async load(): Promise<ImportState | null> {
+    return (await this.ctx.storage.get<ImportState>("state")) ?? null;
+  }
+
+  private async publish(job: ImportJob): Promise<void> {
+    await this.env.DB.prepare("UPDATE imports SET status = ?, job = ?, updated_at = ? WHERE id = ?")
+      .bind(job.status, JSON.stringify(job), job.updated_at, job.id)
+      .run();
+  }
+
+  private async save(state: ImportState): Promise<void> {
+    if (this.stopped) throw new ImportStopped();
+    state.job.updated_at = Date.now();
+    summarize(state);
+    await this.ctx.storage.put("state", state);
+    await this.publish(state.job);
+  }
+
+  /**
+   * Checks the server and the password, so a mistake shows at once, then
+   * records the job and schedules its first run. Throws an ImapError when
+   * the server cannot be reached or refuses the sign-in.
+   */
+  async start(input: StartImportInput): Promise<ImportJob> {
+    const { host, port } = input.config;
+    try {
+      const client = await connectAndLogin(input.config, input.config.username, input.config.password);
+      await client.logout();
+    } catch (err) {
+      // Only the message crosses RPC, so turn it into an API error here.
+      const e = err instanceof ImapError ? err : new ImapError("connection", String(err));
+      if (e.kind === "auth") {
+        throw new ApiError(400, "bad_request", `${host} refused the sign-in (${quoteMessage(e.message)}). Check the username and password.`);
+      }
+      if (e.kind === "limit") throw new ApiError(429, "rate_limited", `${host} is limiting this account for now (${quoteMessage(e.message)}).`);
+      throw new ApiError(502, "connection_failed", `Could not connect to ${host} on port ${port}: ${quoteMessage(e.message)}.`);
+    }
+    const now = Date.now();
+    const job: ImportJob = {
+      id: input.id,
+      mailbox_id: input.mailbox_id,
+      provider: input.provider,
+      account: input.config.username,
+      host: input.config.host,
+      status: "running",
+      retry_at: null,
+      imported: 0,
+      duplicates: 0,
+      skipped: 0,
+      total: 0,
+      folders: [],
+      error: null,
+      created_at: now,
+      updated_at: now,
+      finished_at: null,
+    };
+    const state: ImportState = { job, config: input.config, folders: null, failures: 0, crashes: 0, running_since: null };
+    await this.ctx.storage.put("state", state);
+    await this.env.DB.prepare(
+      "INSERT INTO imports (id, mailbox_id, account, host, status, job, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    )
+      .bind(job.id, job.mailbox_id, job.account.toLowerCase(), job.host.toLowerCase(), job.status, JSON.stringify(job), now, now)
+      .run();
+    await this.ctx.storage.setAlarm(now);
+    return job;
+  }
+
+  /** Stops the import and deletes what it stored. Mail already imported stays. */
+  async cancel(): Promise<void> {
+    this.stopped = true;
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+
+  /** Starts a run if the import is active but nothing is scheduled, for example after a lost alarm. */
+  async ensureScheduled(): Promise<void> {
+    const state = await this.load();
+    if (!state || (state.job.status !== "running" && state.job.status !== "waiting")) return;
+    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now());
+  }
+
+  override async alarm(): Promise<void> {
+    const state = await this.load();
+    if (!state || (state.job.status !== "running" && state.job.status !== "waiting")) return;
+    const mailbox = await getMailbox(this.env.DB, state.job.mailbox_id);
+    if (!mailbox) {
+      // The mailbox was deleted, and its imports with it.
+      await this.cancel();
+      return;
+    }
+    if (state.running_since !== null) state.crashes++;
+    state.running_since = Date.now();
+    state.job.status = "running";
+    state.job.retry_at = null;
+    let client: ImapClient | null = null;
+    try {
+      await this.save(state);
+      client = await connectAndLogin(state.config, state.config.username, state.config.password);
+      const outcome = await runImport(state, {
+        client,
+        mailbox: mailboxStub(this.env, mailbox.id),
+        putRaw: (raw) => putRaw(this.env, mailbox.id, raw),
+        deleteRaw: (keys) => this.env.MESSAGES.delete(keys),
+        quotaBytes: mailbox.quota_bytes,
+        save: (s) => this.save(s),
+        now: () => Date.now(),
+        deadline: Date.now() + RUN_MS,
+        maxBytes: RUN_BYTES,
+        groupSize: state.crashes > 0 ? 1 : GROUP_SIZE,
+        skipNext: state.crashes >= 3,
+      });
+      state.failures = 0;
+      state.crashes = 0;
+      state.running_since = null;
+      state.job.error = null;
+      if (outcome === "done") {
+        await this.finish(state, "done", null);
+      } else {
+        await this.save(state);
+        await this.ctx.storage.setAlarm(Date.now() + 1000);
+      }
+    } catch (err) {
+      if (err instanceof ImportStopped || this.stopped) return;
+      state.running_since = null;
+      state.crashes = 0;
+      await this.handleFailure(state, err);
+    } finally {
+      await client?.logout();
+    }
+  }
+
+  private async handleFailure(state: ImportState, err: unknown): Promise<void> {
+    const error = describeError(err, state.config.host);
+    if (error.code === "internal") console.error("import failed", state.job.id, err);
+    if (error.code === "auth_failed" || error.code === "mailbox_full") {
+      await this.finish(state, "failed", error);
+      return;
+    }
+    let wait: number;
+    if (error.code === "provider_limit") {
+      wait = LIMIT_WAIT_MS;
+    } else {
+      state.failures++;
+      if (state.failures > BACKOFF_MS.length) {
+        await this.finish(state, "failed", error);
+        return;
+      }
+      wait = BACKOFF_MS[state.failures - 1]!;
+    }
+    state.job.status = "waiting";
+    state.job.error = error;
+    state.job.retry_at = Date.now() + wait;
+    await this.save(state);
+    await this.ctx.storage.setAlarm(state.job.retry_at);
+  }
+
+  private async finish(state: ImportState, status: "done" | "failed", error: ImportJob["error"]): Promise<void> {
+    if (this.stopped) return;
+    const now = Date.now();
+    summarize(state);
+    state.job.status = status;
+    state.job.error = error;
+    state.job.retry_at = null;
+    state.job.finished_at = now;
+    state.job.updated_at = now;
+    await this.publish(state.job);
+    // The password and positions are no longer needed; the directory keeps the summary.
+    await this.ctx.storage.deleteAlarm();
+    await this.ctx.storage.deleteAll();
+  }
+}

@@ -1,0 +1,167 @@
+import type { EmailAddress, Folder, FolderRole } from "@flaremail/api";
+
+const timeFmt = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+const dayFmt = new Intl.DateTimeFormat(undefined, { month: "short", day: "numeric" });
+const yearFmt = new Intl.DateTimeFormat(undefined, { year: "numeric", month: "short", day: "numeric" });
+const fullFmt = new Intl.DateTimeFormat(undefined, { dateStyle: "full", timeStyle: "short" });
+const relFmt = new Intl.RelativeTimeFormat(undefined, { numeric: "auto" });
+
+/** A short date for lists: the time today, the day this year, the full date before. */
+export function listDate(ms: number): string {
+  const d = new Date(ms);
+  const now = new Date();
+  if (d.toDateString() === now.toDateString()) return timeFmt.format(d);
+  if (d.getFullYear() === now.getFullYear()) return dayFmt.format(d);
+  return yearFmt.format(d);
+}
+
+export function fullDate(ms: number): string {
+  return fullFmt.format(new Date(ms));
+}
+
+export function relativeTime(ms: number | null): string {
+  if (!ms) return "never";
+  const diff = ms - Date.now();
+  const abs = Math.abs(diff);
+  if (abs < 60_000) return "just now";
+  if (abs < 3_600_000) return relFmt.format(Math.round(diff / 60_000), "minute");
+  if (abs < 86_400_000) return relFmt.format(Math.round(diff / 3_600_000), "hour");
+  if (abs < 30 * 86_400_000) return relFmt.format(Math.round(diff / 86_400_000), "day");
+  return yearFmt.format(new Date(ms));
+}
+
+export function formatBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  const units = ["KB", "MB", "GB", "TB"];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) {
+    v /= 1024;
+    i++;
+  }
+  return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
+}
+
+export function displayName(a: EmailAddress | null | undefined): string {
+  if (!a) return "(unknown sender)";
+  return a.name?.trim() || a.address;
+}
+
+export function formatAddress(a: EmailAddress): string {
+  if (!a.name) return a.address;
+  const name = /[",<>@()[\]:;\\]/.test(a.name) ? `"${a.name.replace(/(["\\])/g, "\\$1")}"` : a.name;
+  return `${name} <${a.address}>`;
+}
+
+export function formatAddressList(list: EmailAddress[]): string {
+  return list.map(formatAddress).join(", ");
+}
+
+const ADDRESS_RE = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]+$/;
+
+export function isValidAddress(s: string): boolean {
+  return ADDRESS_RE.test(s);
+}
+
+/**
+ * Parses what a person types into a recipient field: addresses separated by
+ * commas or semicolons, each optionally as `Name <address>`.
+ */
+export function parseAddressInput(input: string): { addresses: EmailAddress[]; invalid: string[] } {
+  const addresses: EmailAddress[] = [];
+  const invalid: string[] = [];
+  // Split on separators that are not inside quotes or angle brackets.
+  const parts: string[] = [];
+  let cur = "";
+  let quoted = false;
+  let angle = false;
+  for (const ch of input) {
+    if (ch === '"') quoted = !quoted;
+    else if (ch === "<" && !quoted) angle = true;
+    else if (ch === ">" && !quoted) angle = false;
+    if ((ch === "," || ch === ";" || ch === "\n") && !quoted && !angle) {
+      parts.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  parts.push(cur);
+  for (const raw of parts) {
+    const part = raw.trim();
+    if (!part) continue;
+    const m = /^(.*)<([^>]+)>\s*$/.exec(part);
+    if (m) {
+      const address = m[2]!.trim();
+      const name = m[1]!.trim().replace(/^"(.*)"$/, "$1").replace(/\\(.)/g, "$1") || null;
+      if (isValidAddress(address)) addresses.push({ name, address });
+      else invalid.push(part);
+    } else if (isValidAddress(part)) addresses.push({ name: null, address: part });
+    else invalid.push(part);
+  }
+  return { addresses, invalid };
+}
+
+// ---------------------------------------------------------------- folders
+
+export const ROLE_ORDER: FolderRole[] = ["inbox", "drafts", "sent", "archive", "junk", "trash"];
+
+const ROLE_LABELS: Record<FolderRole, string> = {
+  inbox: "Inbox",
+  drafts: "Drafts",
+  sent: "Sent",
+  archive: "Archive",
+  junk: "Junk",
+  trash: "Trash",
+};
+
+/** How a folder appears in URLs: its role for system folders, its numeric ID otherwise. */
+/**
+ * Gmail's Starred: starred mail in every folder but Junk and Trash. It is a view, not a
+ * folder, so it stands in as one with ID 0, which no real folder has.
+ */
+export const STARRED: Folder = {
+  id: 0,
+  name: "Starred",
+  role: null,
+  uid_validity: 0,
+  uid_next: 0,
+  total: 0,
+  unseen: 0,
+  size: 0,
+  highest_modseq: 0,
+  subscribed: true,
+};
+
+export function folderSlug(f: Folder): string {
+  return f.id === STARRED.id ? "starred" : (f.role ?? String(f.id));
+}
+
+export function findFolder(folders: Folder[] | undefined, slug: string): Folder | undefined {
+  if (slug === "starred") return STARRED;
+  if (!folders) return undefined;
+  return folders.find((f) => f.role === slug || String(f.id) === slug);
+}
+
+export function folderLabel(f: Folder): string {
+  if (f.role) return ROLE_LABELS[f.role];
+  const parts = f.name.split("/");
+  return parts[parts.length - 1] ?? f.name;
+}
+
+export function folderPathLabel(f: Folder): string {
+  return f.role ? ROLE_LABELS[f.role] : f.name;
+}
+
+/** Role folders in a fixed order, then the others sorted by path. */
+export function sortFolders(folders: Folder[]): Folder[] {
+  const roles = ROLE_ORDER.map((r) => folders.find((f) => f.role === r)).filter((f): f is Folder => Boolean(f));
+  const others = folders.filter((f) => !f.role).sort((a, b) => a.name.localeCompare(b.name));
+  return [...roles, ...others];
+}
+
+export function folderDepth(f: Folder): number {
+  return f.role ? 0 : f.name.split("/").length - 1;
+}
+
+export function hasFlag(flags: string[], flag: string): boolean {
+  return flags.some((f) => f.toLowerCase() === flag.toLowerCase());
+}

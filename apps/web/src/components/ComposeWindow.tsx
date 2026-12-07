@@ -1,0 +1,564 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ComposeSearch } from "../lib/composeWindow";
+import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { FileText, Paperclip, Maximize2, Minimize2, Minus, Type, Link2, ImagePlus, Smile, PenLine, Trash2, X } from "./icons";
+import type { AppendResult, Mailbox, SaveDraftRequest, SendRequest, SendResult } from "@flaremail/api";
+import { MAX_RECIPIENTS } from "@flaremail/api";
+import { api, errorMessage } from "../lib/api";
+import { keys, mbPath, meQuery, messageQuery } from "../lib/queries";
+import {
+  draftState,
+  emptyState,
+  fetchAttachments,
+  fileToAttachment,
+  forwardState,
+  replyState,
+  type ComposeAttachment,
+  type ComposeState,
+} from "../lib/compose";
+import { formatBytes, parseAddressInput } from "../lib/format";
+import { composeBodies, htmlToPlain } from "../lib/richtext";
+import { Collapsible } from "@base-ui/react/collapsible";
+import { Dialog } from "@base-ui/react/dialog";
+import { Popover } from "@base-ui/react/popover";
+import { Toggle } from "@base-ui/react/toggle";
+import { Button, cx, ErrorBox, IconButton, Loading, PlainButton, PlainInput, PopupTheme, Select, Tip, useConfirm, useToast } from "./ui";
+import { RichTextEditor, type RichTextEditorHandle } from "./RichTextEditor";
+import { HtmlBody } from "./MessageBody";
+
+/** Attachments are base64 in the JSON body; keep the whole message under the 25 MiB limit. */
+const MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024;
+
+export function ComposeWindow({ mailboxId, search, leave }: { mailboxId: string; search: ComposeSearch; leave: () => void }) {
+  const { data: me } = useSuspenseQuery(meQuery);
+  const mailbox = me.mailboxes.find((m) => m.id === mailboxId)!;
+  const sourceId = search.reply ?? search.forward ?? search.draft;
+  const source = useQuery({ ...messageQuery(mailboxId, sourceId ?? ""), enabled: sourceId !== undefined });
+  const [initial, setInitial] = useState<ComposeState | null>(null);
+  const [loadError, setLoadError] = useState<unknown>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setInitial(null);
+    const build = async (): Promise<ComposeState> => {
+      if (sourceId === undefined) {
+        const s = emptyState(mailbox);
+        if (search.to) s.to = search.to;
+        return s;
+      }
+      if (!source.data) throw new Error("pending");
+      const m = source.data;
+      const base = `${mbPath(mailboxId)}/messages/${m.id}`;
+      if (search.reply !== undefined) return replyState(m, mailbox, Boolean(search.all));
+      if (search.forward !== undefined) return forwardState(m, mailbox, await fetchAttachments(base, m.attachments));
+      return draftState(m, mailbox, await fetchAttachments(base, m.attachments));
+    };
+    if (sourceId !== undefined && !source.data) {
+      if (source.error) setLoadError(source.error);
+      return;
+    }
+    build().then(
+      (s) => !cancelled && setInitial(s),
+      (err) => !cancelled && setLoadError(err),
+    );
+    return () => {
+      cancelled = true;
+    };
+    // The source message and the mode decide the starting state; later refetches must not reset the form.
+  }, [sourceId, source.data === undefined, source.error, search.reply, search.forward, search.draft]);
+
+  if (loadError) {
+    return (
+      <div className="compose-window theme-light gap-3 p-6">
+        <ErrorBox error={loadError} title="The original message could not be loaded." />
+        <Button className="self-start" onClick={leave}>
+          Close
+        </Button>
+      </div>
+    );
+  }
+  if (!initial) return <div className="compose-window"><Loading /></div>;
+  return (
+    <ComposeForm
+      key={`${sourceId ?? "new"}:${search.reply ? "r" : search.forward ? "f" : search.draft ? "d" : "n"}`}
+      mailbox={mailbox}
+      initial={initial}
+      leave={leave}
+      draftId={search.draft}
+      title={search.reply !== undefined ? "Reply" : search.forward !== undefined ? "Forward" : search.draft !== undefined ? "Draft" : "New message"}
+    />
+  );
+}
+
+function ComposeForm({
+  mailbox,
+  initial,
+  leave,
+  draftId: initialDraftId,
+  title,
+}: {
+  mailbox: Mailbox;
+  initial: ComposeState;
+  leave: () => void;
+  draftId?: string;
+  title: string;
+}) {
+  const [state, setState] = useState(initial);
+  const [showCc, setShowCc] = useState(Boolean(initial.cc));
+  const [showBcc, setShowBcc] = useState(Boolean(initial.bcc));
+  const [sending, setSending] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "error">(initialDraftId ? "saved" : "idle");
+  const draftId = useRef<string | undefined>(initialDraftId);
+  const dirty = useRef(false);
+  const saving = useRef<Promise<void> | null>(null);
+  const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  const idempotencyKey = useRef(crypto.randomUUID());
+  const stateRef = useRef(state);
+  stateRef.current = state;
+  /** Set once the message is sent or discarded, so leaving does not save it as a draft again. */
+  const sentRef = useRef(false);
+  const qc = useQueryClient();
+  const toast = useToast();
+  const confirm = useConfirm();
+  // Docked and minimized, the window sits over the page without blocking it; expanded, it is modal.
+  const [mode, setMode] = useState<"dock" | "expanded" | "min">("dock");
+  const emojiPopup = useRef<HTMLDivElement>(null);
+  const [formatting, setFormatting] = useState(true);
+  const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
+  const [emoji, setEmoji] = useState(false);
+  const photoRef = useRef<HTMLInputElement>(null);
+  const editorRef = useRef<RichTextEditorHandle>(null);
+  const toRef = useRef<HTMLInputElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+  const [dragging, setDragging] = useState(false);
+  // The window's contents mount in a portal a render after this component does.
+  const [popup, setPopup] = useState<HTMLDivElement | null>(null);
+  // A forward's quote is the message itself, so it starts open; a reply's starts folded away.
+  const [showQuote, setShowQuote] = useState(Boolean(initial.forwarded));
+  const base = mbPath(mailbox.id);
+
+  useEffect(() => {
+    if (!popup) return;
+    if (initial.replyToMessageId !== undefined && !initial.forwarded && initial.to) editorRef.current?.focusStart();
+    else toRef.current?.focus();
+  }, [initial, popup]);
+
+  /** Content IDs the quoted original shows as images; those attachments travel inline. */
+  const shownCids = useMemo(() => {
+    const ids = new Set<string>();
+    for (const m of (state.html + (state.quote ?? "")).matchAll(/cid:([^"'\s)>]+)/gi)) {
+      let id = m[1]!;
+      try {
+        id = decodeURIComponent(id);
+      } catch {
+        // Not percent-encoded after all.
+      }
+      ids.add(id.toLowerCase());
+    }
+    return ids;
+  }, [state.html, state.quote]);
+  const isShownInline = (a: ComposeAttachment) => a.disposition === "inline" && Boolean(a.content_id) && shownCids.has(a.content_id!.toLowerCase());
+  const quoteImage = useCallback(
+    (cid: string) => {
+      const a = stateRef.current.attachments.find((x) => x.content_id?.toLowerCase() === cid.toLowerCase());
+      return a ? `data:${a.content_type};base64,${a.content}` : null;
+    },
+    [],
+  );
+
+  const set = <K extends keyof ComposeState>(key: K, value: ComposeState[K]) => {
+    setState((s) => ({ ...s, [key]: value }));
+    dirty.current = true;
+    setError(null);
+    clearTimeout(saveTimer.current);
+    saveTimer.current = setTimeout(() => void saveDraft(), 2500);
+  };
+
+  const body = (s: ComposeState) => {
+    // HTML like other webmail, with a plain-text version for mail apps that want one.
+    const { html, text } = composeBodies(s.html, s.quote);
+    return {
+      from: { name: mailbox.display_name, address: s.from },
+      to: parseAddressInput(s.to).addresses,
+      cc: parseAddressInput(s.cc).addresses,
+      bcc: parseAddressInput(s.bcc).addresses,
+      subject: s.subject,
+      text,
+      html,
+      in_reply_to: s.inReplyTo,
+      references: s.references,
+      attachments: s.attachments.map((a) => {
+        // An inline image whose quote was removed goes as an ordinary attachment.
+        const inline = a.disposition === "inline" && Boolean(a.content_id) && html.toLowerCase().includes(`cid:${a.content_id!.toLowerCase()}`);
+        return {
+          filename: a.filename,
+          content_type: a.content_type,
+          content: a.content,
+          disposition: inline ? ("inline" as const) : ("attachment" as const),
+          content_id: inline ? a.content_id : undefined,
+        };
+      }),
+    };
+  };
+
+  const saveDraft = useCallback(async (): Promise<void> => {
+    if (saving.current) {
+      await saving.current;
+      if (!dirty.current) return;
+    }
+    if (!dirty.current) return;
+    dirty.current = false;
+    setDraftStatus("saving");
+    const req: SaveDraftRequest = { ...body(stateRef.current), replace_id: draftId.current };
+    saving.current = api<AppendResult>(`${base}/drafts`, { method: "POST", body: req })
+      .then((res) => {
+        draftId.current = res.id;
+        setDraftStatus("saved");
+        void qc.invalidateQueries({ queryKey: keys.folders(mailbox.id) });
+      })
+      .catch(() => {
+        dirty.current = true;
+        setDraftStatus("error");
+      })
+      .finally(() => {
+        saving.current = null;
+      });
+    await saving.current;
+  }, [base, mailbox.id, qc]);
+
+  // Save on leaving the page with unsaved changes.
+  useEffect(() => {
+    const onUnload = (e: BeforeUnloadEvent) => {
+      if (dirty.current || saving.current) e.preventDefault();
+    };
+    window.addEventListener("beforeunload", onUnload);
+    return () => {
+      window.removeEventListener("beforeunload", onUnload);
+      clearTimeout(saveTimer.current);
+      if (dirty.current && !sentRef.current) void saveDraft();
+    };
+  }, [saveDraft]);
+
+  const send = async () => {
+    const to = parseAddressInput(state.to);
+    const cc = parseAddressInput(state.cc);
+    const bcc = parseAddressInput(state.bcc);
+    const invalid = [...to.invalid, ...cc.invalid, ...bcc.invalid];
+    const count = to.addresses.length + cc.addresses.length + bcc.addresses.length;
+    if (invalid.length) return setError(`Not a valid address: ${invalid.join(", ")}`);
+    if (count === 0) return setError("Add at least one recipient.");
+    if (count > MAX_RECIPIENTS) return setError(`A message can have at most ${MAX_RECIPIENTS} recipients.`);
+    if (!state.subject.trim() && !(await confirm({ title: "Send without a subject?", confirmLabel: "Send" }))) return;
+    setSending(true);
+    setError(null);
+    clearTimeout(saveTimer.current);
+    if (saving.current) await saving.current;
+    const req: SendRequest = {
+      ...body(state),
+      draft_id: draftId.current,
+      reply_to_message_id: state.replyToMessageId,
+      forwarded: state.forwarded,
+    };
+    try {
+      const res = await api<SendResult>(`${base}/send`, {
+        method: "POST",
+        body: req,
+        headers: { "Idempotency-Key": idempotencyKey.current },
+      });
+      sentRef.current = true;
+      dirty.current = false;
+      // The draft is gone now; refetching it would only fail.
+      const sentDraft = draftId.current;
+      void qc.invalidateQueries({
+        queryKey: keys.mailbox(mailbox.id),
+        predicate: (q) => sentDraft === undefined || q.queryKey.join("/") !== keys.message(mailbox.id, sentDraft).join("/"),
+      });
+      toast.info(res.dropped.length ? `Sent, but not to ${res.dropped.join(", ")} (suppressed).` : "Message sent.");
+      leave();
+    } catch (err) {
+      // A refused send can be retried after changes; a new key keeps it from replaying the refusal.
+      idempotencyKey.current = crypto.randomUUID();
+      setError(errorMessage(err));
+      setSending(false);
+    }
+  };
+
+  const discard = async () => {
+    clearTimeout(saveTimer.current);
+    sentRef.current = true;
+    dirty.current = false;
+    if (saving.current) await saving.current;
+    if (draftId.current !== undefined) {
+      await api(`${base}/messages/${encodeURIComponent(draftId.current)}`, { method: "DELETE" }).catch(() => undefined);
+      void qc.invalidateQueries({ queryKey: keys.mailbox(mailbox.id) });
+    }
+    leave();
+  };
+
+  const addFiles = async (files: FileList | File[], inline = false) => {
+    const list = [...files];
+    const total = state.attachments.reduce((n, a) => n + a.size, 0) + list.reduce((n, f) => n + f.size, 0);
+    if (total > MAX_ATTACHMENT_BYTES) {
+      setError(`Attachments can total at most ${formatBytes(MAX_ATTACHMENT_BYTES)}.`);
+      return;
+    }
+    const added = await Promise.all(list.map(fileToAttachment));
+    if (inline) {
+      for (const a of added) {
+        if (!/^image\/(png|jpeg|gif|webp)$/i.test(a.content_type)) continue;
+        a.content_id = crypto.randomUUID() + "@flaremail";
+        a.disposition = "inline";
+        editorRef.current?.insertImage(a.content_id, `data:${a.content_type};base64,${a.content}`, a.filename);
+      }
+    }
+    set("attachments", [...stateRef.current.attachments, ...added]);
+  };
+
+  const removeAttachment = (a: ComposeAttachment) =>
+    set(
+      "attachments",
+      state.attachments.filter((x) => x.key !== a.key),
+    );
+
+  const row = "flex items-center gap-2 border-b border-line px-4";
+  const label = "shrink-0 text-[13px] text-muted";
+  const input = "h-10 min-w-0 flex-1 bg-transparent text-sm focus:outline-none";
+
+  return (
+    <Dialog.Root
+      open
+      modal={mode === "expanded"}
+      // Only the window's own buttons close it, so the draft is saved first.
+      disablePointerDismissal
+      onOpenChange={(open, details) => {
+        // Escape docks an expanded window, as minimizing does.
+        if (!open && details.reason === "escape-key" && mode === "expanded") setMode("dock");
+      }}
+    >
+    <Dialog.Portal>
+    {mode === "expanded" && <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/50" />}
+    <Dialog.Popup
+      ref={setPopup}
+      // The form puts focus in To or the message itself.
+      initialFocus={false}
+      finalFocus={false}
+      data-mode={mode}
+      className={cx("compose-window", dragging && "ring-2 ring-accent ring-inset")}
+      onDragOver={(e) => {
+        if (e.dataTransfer.types.includes("Files")) {
+          e.preventDefault();
+          setDragging(true);
+        }
+      }}
+      onDragLeave={() => setDragging(false)}
+      onDrop={(e) => {
+        setDragging(false);
+        // Text dragged within the editor drops as usual.
+        if (!e.dataTransfer.types.includes("Files")) return;
+        e.preventDefault();
+        if (e.dataTransfer.files.length) void addFiles(e.dataTransfer.files);
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
+          e.preventDefault();
+          if (!sending) void send();
+        }
+      }}
+    >
+      <PopupTheme.Provider value="theme-light">
+      <div data-compose-header className="flex h-10 shrink-0 items-center gap-0.5 bg-subtle px-3">
+        <Dialog.Title render={<h1 />} className="min-w-0 flex-1 truncate pl-1 font-semibold">
+          {mode === "min" ? <PlainButton className="w-full truncate text-left" onClick={() => setMode("dock")}>{state.subject || title}</PlainButton> : title}
+        </Dialog.Title>
+        <span className="text-xs text-muted" aria-live="polite">
+          {draftStatus === "saving" ? "Saving draft…" : draftStatus === "saved" ? "Draft saved" : draftStatus === "error" ? "Draft not saved" : ""}
+        </span>
+        <IconButton label={mode === "min" ? "Restore" : "Minimize"} onClick={() => setMode(mode === "min" ? "dock" : "min")}><Minus className="size-4" /></IconButton>
+        <IconButton label={mode === "expanded" ? "Dock" : "Expand"} onClick={() => setMode(mode === "expanded" ? "dock" : "expanded")}>{mode === "expanded" ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}</IconButton>
+        <IconButton label="Close" disabled={sending} onClick={() => void saveDraft().then(() => { if (!dirty.current) leave(); else setMode("dock"); })}>
+          <X className="size-4" />
+        </IconButton>
+      </div>
+      <div className="scroll-pane flex min-h-0 flex-1 flex-col">
+        {mailbox.addresses.length > 1 && <div className={row}>
+          <span className={label}>From</span>
+          <Select
+            bare
+            aria-label="From"
+            className="flex-1"
+            value={state.from}
+            onValueChange={(v) => set("from", v)}
+            items={mailbox.addresses.map((a) => ({ value: a, label: `${mailbox.display_name} <${a}>` }))}
+          />
+        </div>}
+        <RecipientRow label="To" value={state.to} onChange={(v) => set("to", v)} inputRef={toRef}>
+          {!showCc && <PlainButton aria-label="Add Cc recipients" className="text-sm text-muted hover:text-fg" onClick={() => setShowCc(true)}>Cc</PlainButton>}
+          {!showBcc && <PlainButton aria-label="Add Bcc recipients" className="text-sm text-muted hover:text-fg" onClick={() => setShowBcc(true)}>Bcc</PlainButton>}
+        </RecipientRow>
+        {showCc && <RecipientRow label="Cc" value={state.cc} onChange={(v) => set("cc", v)} />}
+        {showBcc && <RecipientRow label="Bcc" value={state.bcc} onChange={(v) => set("bcc", v)} />}
+        <div className={row}>
+          
+          <PlainInput className={input} placeholder="Subject" value={state.subject} onChange={(e) => set("subject", e.target.value)} aria-label="Subject" maxLength={998} />
+        </div>
+        <RichTextEditor imagePreview={quoteImage} toolbar={formatting ? toolbar : null} ref={editorRef} initialHtml={initial.html} onChange={(html) => set("html", html)} onFiles={(files) => void addFiles(files)} />
+        {state.quote && (
+          <Collapsible.Root open={showQuote} onOpenChange={setShowQuote} className="px-4 pb-3">
+            <div className="flex items-center gap-2">
+              <Tip label={showQuote ? "Hide quoted text" : "Show quoted text"}>
+                <Collapsible.Trigger
+                  className="rounded bg-subtle px-2 py-0.5 text-xs font-medium text-muted hover:bg-hover"
+                  aria-label={showQuote ? "Hide quoted text" : "Show quoted text"}
+                >
+                  •••
+                </Collapsible.Trigger>
+              </Tip>
+              {showQuote && (
+                <PlainButton className="text-xs text-muted hover:text-fg" onClick={() => set("quote", null)}>
+                  {initial.forwarded ? "Remove forwarded message" : "Remove quoted text"}
+                </PlainButton>
+              )}
+            </div>
+            <Collapsible.Panel className="mt-2 rounded-md border border-line p-2">
+              <HtmlBody html={state.quote} allowRemote={false} cidUrl={quoteImage} foldQuote={false} />
+            </Collapsible.Panel>
+          </Collapsible.Root>
+        )}
+        {state.attachments.some((a) => !isShownInline(a)) && (
+          <div className="flex flex-wrap gap-2 px-4 pb-3">
+            {state.attachments.filter((a) => !isShownInline(a)).map((a) => (
+              <span key={a.key} className="flex items-center gap-2 rounded-md border border-line py-1 pr-1 pl-2 text-[13px]">
+                <FileText className="size-4 text-muted" />
+                <span className="max-w-48 truncate">{a.filename}</span>
+                <span className="text-xs text-muted">{formatBytes(a.size)}</span>
+                <IconButton label={`Remove ${a.filename}`} className="size-6" onClick={() => removeAttachment(a)}>
+                  <X className="size-3.5" />
+                </IconButton>
+              </span>
+            ))}
+          </div>
+        )}
+      </div>
+      {error && (
+        <div role="alert" className="mx-4 mb-2 rounded-md bg-danger-soft px-3 py-2 text-sm text-danger">
+          {error}
+        </div>
+      )}
+      <div ref={setToolbar} className="mx-3 shrink-0 overflow-x-auto" />
+      <div className="relative flex flex-wrap items-center gap-1 px-3 py-3">
+        <Tip label="Send (Ctrl+Enter)" side="top">
+          <Button className="rounded-full px-5" variant="primary" busy={sending} onClick={() => void send()}>
+            Send
+          </Button>
+        </Tip>
+        <input
+          ref={fileRef}
+          type="file"
+          multiple
+          hidden
+          onChange={(e) => {
+            if (e.target.files?.length) void addFiles(e.target.files);
+            e.target.value = "";
+          }}
+        />
+        <IconButton label="Formatting options" render={<Toggle pressed={formatting} onPressedChange={setFormatting} />}><Type className="size-4" /></IconButton>
+        <IconButton label="Attach files" onClick={() => fileRef.current?.click()}>
+          <Paperclip className="size-4" />
+        </IconButton>
+        <IconButton label="Insert link" onMouseDown={(e) => e.preventDefault()} onClick={() => editorRef.current?.link()}><Link2 className="size-4" /></IconButton>
+        <Popover.Root open={emoji} onOpenChange={setEmoji}>
+          {/* The mouse leaves focus, and the selection, in the editor. */}
+          <IconButton label="Insert emoji" render={<Popover.Trigger />} onMouseDown={(e) => e.preventDefault()}><Smile className="size-4" /></IconButton>
+          <Popover.Portal>
+            <Popover.Positioner side="top" align="start" sideOffset={6} className="z-50">
+              <Popover.Popup
+                ref={emojiPopup}
+                aria-label="Choose emoji"
+                // From the keyboard, focus goes to the first emoji; from the mouse, it stays in the editor.
+                initialFocus={(type) => type === "keyboard"}
+                // Back to the button only if focus is still in the picker; after a pick it is in the editor.
+                finalFocus={() => emojiPopup.current?.contains(document.activeElement) ?? false}
+                className="theme-light flex rounded-xl border border-line bg-surface p-1 shadow-md outline-none transition-opacity duration-100 data-starting-style:opacity-0 data-ending-style:opacity-0"
+              >
+                {EMOJI.map((item) => (
+                  <PlainButton
+                    key={item}
+                    className="rounded p-2 hover:bg-hover"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => {
+                      editorRef.current?.insertText(item);
+                      setEmoji(false);
+                    }}
+                  >
+                    {item}
+                  </PlainButton>
+                ))}
+              </Popover.Popup>
+            </Popover.Positioner>
+          </Popover.Portal>
+        </Popover.Root>
+        <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden ref={photoRef} onChange={(e) => { if (e.target.files) void addFiles(e.target.files, true); e.target.value = ""; }} />
+        <IconButton label="Insert photos" onClick={() => photoRef.current?.click()}><ImagePlus className="size-4" /></IconButton>
+        <IconButton label="Insert signature" onMouseDown={(e) => e.preventDefault()} onClick={() => editorRef.current?.insertText(`\n—\n${mailbox.display_name}\n${state.from}`)}><PenLine className="size-4" /></IconButton>
+        <div className="flex-1" />
+        <IconButton
+          label="Discard"
+          onClick={async () => {
+            if (!htmlToPlain(state.html).trim() && !state.to && !state.subject) return void discard();
+            const ok = await confirm({ title: "Discard this message?", description: "Its draft is deleted too.", confirmLabel: "Discard", danger: true });
+            if (ok) void discard();
+          }}
+        >
+          <Trash2 className="size-4" />
+        </IconButton>
+      </div>
+      {dragging && (
+        <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-surface/80 text-sm font-medium text-accent">
+          Drop files to attach them
+        </div>
+      )}
+      </PopupTheme.Provider>
+    </Dialog.Popup>
+    </Dialog.Portal>
+    </Dialog.Root>
+  );
+}
+
+const EMOJI = ["🙂", "👍", "🎉", "❤️", "👋", "✅"];
+
+function RecipientRow({
+  label,
+  value,
+  onChange,
+  inputRef,
+  children,
+}: {
+  label: string;
+  value: string;
+  onChange: (v: string) => void;
+  inputRef?: React.Ref<HTMLInputElement>;
+  children?: React.ReactNode;
+}) {
+  const [touched, setTouched] = useState(false);
+  const invalid = touched ? parseAddressInput(value).invalid : [];
+  return (
+    <div className="flex items-center gap-2 border-b border-line px-4">
+      <span className="shrink-0 text-[13px] text-muted">{label}</span>
+      <PlainInput
+        ref={inputRef}
+        className={cx("h-10 min-w-0 flex-1 bg-transparent text-sm focus:outline-none", invalid.length > 0 && "text-danger")}
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        onBlur={() => setTouched(true)}
+        onFocus={() => setTouched(false)}
+        aria-label={label}
+        aria-invalid={invalid.length > 0}
+        autoComplete="off"
+        spellCheck={false}
+      />
+      {invalid.length > 0 && <span className="text-xs text-danger">Check {invalid[0]}</span>}
+      {children}
+    </div>
+  );
+}

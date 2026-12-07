@@ -1,0 +1,47 @@
+{
+  "name": "flaremail",
+  "private": true,
+  "description": "Mailboxes on your own domains, in your own Cloudflare account",
+  "license": "MIT",
+  "scripts": {
+    "build": "turbo run build",
+    "dev": "turbo run dev",
+    "test": "turbo run test",
+    "lint": "turbo run lint",
+    "check-types": "turbo run check-types",
+    "format": "prettier --write \"**/*.{ts,tsx,md}\"",
+    "deploy": "pnpm run build && pnpm run db:migrate && wrangler deploy",
+    "db:migrate": "wrangler d1 migrations apply DB --remote"
+  },
+  "cloudflare": {
+    "bindings": {
+      "OWNER_EMAIL": {
+        "description": "The email address you sign in to Cloudflare Access with. Only this address can create the owner account. Use an address **outside** the domains you will add to flaremail."
+      },
+      "WEB_HOSTNAME": {
+        "description": "Leave empty for now. After deploying, set it to the hostname of the web inbox, such as `webmail.example.com`. See the README."
+      },
+      "ACCESS_TEAM_DOMAIN": {
+        "description": "Leave empty for now. Your Zero Trust team domain, such as `myteam.cloudflareaccess.com`."
+      },
+      "ACCESS_AUD": {
+        "description": "Leave empty for now. The audience tag of the Access application in front of the web inbox."
+      },
+      "CF_ACCOUNT_ID": {
+        "description": "Optional. Your Cloudflare account ID. flaremail can find it from the API token instead."
+      }
+    }
+  },
+  "devDependencies": {
+    "prettier": "3.9.6",
+    "turbo": "^2.11.13",
+    "typescript": "7.0.2",
+    "wrangler": "^4.171.1"
+  },
+  "devEngines": {
+    "packageManager": {
+      "name": "pnpm",
+      "version": "12.25.1"
+    }
+  }
+}

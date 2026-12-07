@@ -1,0 +1,478 @@
+// Importing mail from other providers: the IMAP client's parsing, folder and
+// label mapping, whole imports against a fake IMAP server, and messages
+// uploaded from export files.
+
+import { afterEach, beforeAll, describe, expect, it } from "vitest";
+import { runDurableObjectAlarm } from "cloudflare:test";
+import { env, exports } from "cloudflare:workers";
+import type { Folder, ImportJob, ImportMessageResult, Mailbox, Me, MessageSummary, Page } from "@flaremail/api";
+import { ImapClient, decodeFolderName, parseInternalDate, parseValues, setTransportFactory } from "../src/import/imap";
+import { runImport, summarize, type ImportState, type RunDeps } from "../src/import/run";
+import type { ImportCandidate, ImportItem, ImportItemResult } from "../src/mailbox/types";
+import { cleanFolderName, gmailFolder, parseTakeoutLabels, planFolders, takeoutPlacement } from "../src/import/mapping";
+import { filePlacement, toCrlf } from "../src/import/file";
+import { parseHeaderFields } from "../src/mail/mime";
+import { deliver, json, web } from "./helpers";
+import { fakeImapServer, rawMessage, type FakeAccount } from "./fake-imap";
+
+const enc = new TextEncoder();
+const dec = new TextDecoder();
+
+describe("IMAP parsing", () => {
+  it("reads lists, quoted strings, NIL and literals", () => {
+    const literal = enc.encode("Message-ID: <a@b>\r\n\r\n");
+    const values = parseValues([
+      'FETCH (UID 7 FLAGS (\\Seen $Forwarded) INTERNALDATE "02-Mar-2021 10:00:00 +0000" X-GM-LABELS (\\Inbox "My \\"Work\\"") ENVELOPE NIL BODY[HEADER.FIELDS (MESSAGE-ID)] {21}',
+      literal,
+      ")",
+    ], "FETCH ".length);
+    const items = values[0] as unknown[];
+    expect(items.slice(0, 4)).toEqual(["UID", "7", "FLAGS", ["\\Seen", "$Forwarded"]]);
+    expect(items[5]).toBe("02-Mar-2021 10:00:00 +0000");
+    expect(items[7]).toEqual(["\\Inbox", 'My "Work"']);
+    expect(items[9]).toBeNull();
+    expect(items[10]).toBe("BODY[HEADER.FIELDS (MESSAGE-ID)]");
+    expect(dec.decode(items[11] as Uint8Array)).toBe("Message-ID: <a@b>\r\n\r\n");
+  });
+
+  it("decodes modified UTF-7 folder names", () => {
+    expect(decodeFolderName("Entw&APw-rfe")).toBe("Entwürfe");
+    expect(decodeFolderName("&ZeVnLIqe-")).toBe("日本語");
+    expect(decodeFolderName("Tom &- Jerry")).toBe("Tom & Jerry");
+  });
+
+  it("reads INTERNALDATE with its zone", () => {
+    expect(parseInternalDate("17-Jul-1996 02:44:25 -0700")).toBe(Date.UTC(1996, 6, 17, 9, 44, 25));
+    expect(parseInternalDate(" 2-Mar-2021 10:00:00 +0000")).toBe(Date.UTC(2021, 2, 2, 10));
+    expect(parseInternalDate("yesterday")).toBeNull();
+  });
+});
+
+describe("folder and label mapping", () => {
+  const folder = (name: string, attributes: string[] = [], delimiter = "/") => ({
+    name,
+    display: decodeFolderName(name),
+    delimiter,
+    attributes: attributes.map((a) => a.toLowerCase()),
+  });
+
+  it("imports only All Mail from Gmail, plus Spam and Trash when asked", () => {
+    const listed = [
+      folder("INBOX"),
+      folder("[Gmail]", ["\\Noselect"]),
+      folder("[Gmail]/All Mail", ["\\All"]),
+      folder("[Gmail]/Sent Mail", ["\\Sent"]),
+      folder("[Gmail]/Spam", ["\\Junk"]),
+      folder("[Gmail]/Trash", ["\\Trash"]),
+      folder("Work"),
+    ];
+    expect(planFolders(listed, { gmail: true, includeTrashAndJunk: false })).toEqual([
+      { name: "[Gmail]/All Mail", display: "[Gmail]/All Mail", target: { gmail_labels: true } },
+    ]);
+    expect(planFolders(listed, { gmail: true, includeTrashAndJunk: true }).map((p) => p.target)).toEqual([
+      { gmail_labels: true },
+      { role: "junk" },
+      { role: "trash" },
+    ]);
+  });
+
+  it("maps other servers' folders by special use, then by name", () => {
+    const listed = [
+      folder("INBOX.Work.2026", [], "."),
+      folder("INBOX", [], "."),
+      folder("Sent Items", [], "."),
+      folder("Gesendet", ["\\Sent"], "."),
+      folder("Deleted Items", [], "."),
+      folder("Starred", ["\\Flagged"], "."),
+      folder("Archive", [], "."),
+      folder("Pro*jects", [], "."),
+    ];
+    const plan = planFolders(listed, { gmail: false, includeTrashAndJunk: false });
+    expect(plan.map((p) => [p.name, p.target])).toEqual([
+      ["INBOX", { role: "inbox" }],
+      ["Gesendet", { role: "sent" }],
+      ["Sent Items", { role: "sent" }],
+      ["Archive", { role: "archive" }],
+      ["INBOX.Work.2026", { name: "Work/2026" }],
+      ["Pro*jects", { name: "Pro_jects" }],
+    ]);
+  });
+
+  it("puts each Gmail message in one folder", () => {
+    expect(gmailFolder(["\\Inbox", "\\Sent", "Work"])).toEqual({ role: "sent" });
+    expect(gmailFolder(["\\Important", "\\Inbox", "Work"])).toEqual({ role: "inbox" });
+    expect(gmailFolder(["\\Starred", "Clients/Acme", "Work"])).toEqual({ name: "Clients/Acme" });
+    expect(gmailFolder(["\\Draft"])).toEqual({ role: "drafts" });
+    expect(gmailFolder([])).toEqual({ role: "archive" });
+    expect(gmailFolder(["Spam", "Inbox"])).toEqual({ role: "junk" });
+  });
+
+  it("reads Takeout labels and flags", () => {
+    expect(parseTakeoutLabels('Inbox,"Clients, big",=?UTF-8?Q?Pr=C3=BCfung?=')).toEqual(["Inbox", "Clients, big", "Prüfung"]);
+    expect(takeoutPlacement("Archived,Category Updates,Unread")).toEqual({ folder: { role: "archive" }, flags: [] });
+    expect(takeoutPlacement("Opened,Starred,Receipts")).toEqual({ folder: { name: "Receipts" }, flags: ["\\Seen", "\\Flagged"] });
+  });
+
+  it("reads flags from Thunderbird and mbox status headers", () => {
+    const fields = (lines: string[]) => parseHeaderFields(lines.join("\r\n"));
+    expect(filePlacement(fields(["X-Mozilla-Status: 0005"]), { role: "inbox" }).flags).toEqual(["\\Seen", "\\Flagged"]);
+    expect(filePlacement(fields(["Status: O"]), { role: "inbox" }).flags).toEqual([]);
+    expect(filePlacement(fields(["Subject: x"]), { role: "sent" }).flags).toEqual(["\\Seen"]);
+  });
+
+  it("cleans names flaremail cannot use", () => {
+    expect(cleanFolderName("INBOX/Projects", "/")).toBe("Projects");
+    expect(cleanFolderName(" a / b ", "/")).toBe("a/b");
+    expect(cleanFolderName("INBOX", "/")).toBe("INBOX");
+    expect(cleanFolderName("///", "/")).toBeNull();
+  });
+
+  it("adds CRs to bare line feeds", () => {
+    expect(dec.decode(toCrlf(enc.encode("a\nb\r\nc\n")))).toBe("a\r\nb\r\nc\r\n");
+  });
+});
+
+// ---------------------------------------------------------------- whole imports
+
+let mailbox: Mailbox;
+const mb = () => `/v1/mailboxes/${mailbox.id}`;
+
+beforeAll(async () => {
+  const me = await json<Me>(web("/v1/me"));
+  await json(web("/v1/domains", { method: "POST", body: { name: "import.test", mode: "manual" } }));
+  mailbox = await json<Mailbox>(
+    web("/v1/mailboxes", { method: "POST", body: { display_name: "Me", address: "me@import.test", user_ids: [me.user!.id] } }),
+  );
+});
+
+afterEach(() => setTransportFactory(null));
+
+let servers: ReturnType<typeof fakeImapServer>[] = [];
+function serve(account: FakeAccount): void {
+  servers = [];
+  setTransportFactory(() => {
+    const server = fakeImapServer(account);
+    servers.push(server);
+    return server.transport;
+  });
+}
+
+async function runUntilDone(id: string): Promise<ImportJob> {
+  const stub = env.IMPORTS.getByName(id);
+  for (let i = 0; i < 50; i++) {
+    await runDurableObjectAlarm(stub);
+    const job = await json<ImportJob>(web(`${mb()}/imports/${id}`));
+    if (job.status !== "running") return job;
+    await new Promise((r) => setTimeout(r, 20));
+  }
+  throw new Error("The import did not finish.");
+}
+
+async function folders(): Promise<Folder[]> {
+  return (await json<Page<Folder>>(web(`${mb()}/folders`))).items;
+}
+
+async function messagesIn(folder: string): Promise<MessageSummary[]> {
+  return (await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=${folder}&limit=100`))).items;
+}
+
+const gmail: FakeAccount = {
+  username: "me@gmail.test",
+  password: "abcdefghijklmnop",
+  gmail: true,
+  folders: [
+    { name: "INBOX", attributes: ["\\HasNoChildren"], uidValidity: 1, messages: [] },
+    { name: "[Gmail]", attributes: ["\\Noselect", "\\HasChildren"], uidValidity: 1, messages: [] },
+    {
+      name: "[Gmail]/All Mail",
+      attributes: ["\\All", "\\HasNoChildren"],
+      uidValidity: 11,
+      messages: [
+        { uid: 3, gmailId: "1001", labels: ["\\Inbox", "\\Important"], flags: ["\\Seen"], date: "02-Mar-2021 10:00:00 +0000", raw: rawMessage({ id: "g1", subject: "Hello from Gmail" }) },
+        { uid: 5, gmailId: "1002", labels: ["\\Sent"], flags: ["\\Seen"], raw: rawMessage({ id: "g2", from: "me@gmail.test", to: "friend@old.test" }) },
+        { uid: 9, gmailId: "1003", labels: ["Receipts/2021", "\\Starred"], flags: ["\\Flagged"], raw: rawMessage({ id: "g3" }) },
+        { uid: 12, gmailId: "1004", labels: [], flags: ["\\Seen"], raw: rawMessage({ id: "g4" }) },
+        { uid: 13, gmailId: "1005", labels: ["\\Inbox"], raw: rawMessage({ id: "forwarded" }) },
+      ],
+    },
+    { name: "[Gmail]/Spam", attributes: ["\\Junk"], uidValidity: 12, messages: [{ uid: 1, gmailId: "1006", raw: rawMessage({ id: "spam" }) }] },
+  ],
+};
+
+describe("importing from Gmail", () => {
+  let job: ImportJob;
+
+  it("refuses a wrong password at once", async () => {
+    serve({ ...gmail, password: "something else" });
+    const res = await web(`${mb()}/imports`, {
+      method: "POST",
+      body: { provider: "gmail", username: "me@gmail.test", password: "abcd efgh ijkl mnop" },
+    });
+    expect(res.status).toBe(400);
+    expect(await res.text()).toContain("refused the sign-in");
+  });
+
+  it("imports All Mail into one folder per message, keeping dates and flags", async () => {
+    // A message that was forwarded here before the move is not imported twice.
+    expect(await deliver(enc.encode(rawMessage({ id: "forwarded", to: "me@import.test" })), "friend@old.test", "me@import.test")).toBeNull();
+    serve(gmail);
+    // Gmail shows app passwords in groups of four; the spaces are dropped.
+    const started = await json<ImportJob>(
+      web(`${mb()}/imports`, { method: "POST", body: { provider: "gmail", username: "me@gmail.test", password: "abcd efgh ijkl mnop" } }),
+    );
+    expect(started.status).toBe("running");
+    job = await runUntilDone(started.id);
+    expect(job).toMatchObject({ status: "done", imported: 4, duplicates: 1, skipped: 0, total: 5, error: null });
+    expect(job.folders).toEqual([{ source: "[Gmail]/All Mail", target: "By Gmail label", total: 5, done: 5 }]);
+
+    const inbox = await messagesIn("inbox");
+    const hello = inbox.find((m) => m.subject === "Hello from Gmail")!;
+    expect(hello.flags).toContain("\\Seen");
+    expect(hello.received_at).toBe(Date.UTC(2021, 2, 2, 10));
+    expect(inbox.filter((m) => m.message_id === "<forwarded@old.test>")).toHaveLength(1);
+    expect((await messagesIn("sent")).map((m) => m.message_id)).toEqual(["<g2@old.test>"]);
+    expect((await messagesIn("archive")).map((m) => m.message_id)).toEqual(["<g4@old.test>"]);
+    const receipts = (await folders()).find((f) => f.name === "Receipts/2021")!;
+    expect(receipts).toBeDefined();
+    const [g3] = await messagesIn(String(receipts.id));
+    expect(g3?.flags).toEqual(["\\Flagged"]);
+    // Spam was left out, and nothing was ever written to the account.
+    expect((await messagesIn("junk"))).toHaveLength(0);
+    const sent = servers.flatMap((s) => s.commands).join("\n");
+    expect(sent).not.toMatch(/\b(STORE|SELECT|EXPUNGE|APPEND|COPY|MOVE)\b/);
+  });
+
+  it("downloads nothing when run again", async () => {
+    serve(gmail);
+    const again = await json<ImportJob>(
+      web(`${mb()}/imports`, { method: "POST", body: { provider: "gmail", username: "me@gmail.test", password: "abcdefghijklmnop" } }),
+    );
+    const done = await runUntilDone(again.id);
+    expect(done).toMatchObject({ status: "done", imported: 0, duplicates: 5 });
+    expect(servers.flatMap((s) => s.commands).some((c) => c.includes("BODY.PEEK[]"))).toBe(false);
+  });
+
+  it("lists imports, newest first, and removes them", async () => {
+    const list = await json<Page<ImportJob>>(web(`${mb()}/imports`));
+    expect(list.items.length).toBeGreaterThanOrEqual(2);
+    expect(list.items[list.items.length - 1]!.id).toBe(job.id);
+    expect((await web(`${mb()}/imports/${job.id}`, { method: "DELETE" })).status).toBe(204);
+    expect((await web(`${mb()}/imports/${job.id}`)).status).toBe(404);
+    // The mail it imported stays.
+    expect((await messagesIn("sent")).length).toBe(1);
+  });
+
+  it("waits and tries again later when Gmail limits downloads", async () => {
+    serve({
+      ...gmail,
+      username: "busy@gmail.test",
+      failBodiesWith: "[OVERQUOTA] Account exceeded command or bandwidth limits.",
+      folders: gmail.folders.map((f) =>
+        f.name === "[Gmail]/All Mail" ? { ...f, messages: [{ uid: 1, gmailId: "2001", labels: ["\\Inbox"], raw: rawMessage({ id: "limited" }) }] } : f,
+      ),
+    });
+    const started = await json<ImportJob>(
+      web(`${mb()}/imports`, { method: "POST", body: { provider: "gmail", username: "busy@gmail.test", password: "abcdefghijklmnop" } }),
+    );
+    const waiting = await runUntilDone(started.id);
+    expect(waiting.status).toBe("waiting");
+    expect(waiting.error?.code).toBe("provider_limit");
+    expect(waiting.retry_at).toBeGreaterThan(Date.now() + 30 * 60_000);
+    // Only one import of an account at a time.
+    const twice = await web(`${mb()}/imports`, {
+      method: "POST",
+      body: { provider: "gmail", username: "BUSY@gmail.test", password: "abcdefghijklmnop" },
+    });
+    expect(twice.status).toBe(409);
+    expect((await web(`${mb()}/imports/${started.id}`, { method: "DELETE" })).status).toBe(204);
+  });
+});
+
+describe("importing from another IMAP server", () => {
+  it("keeps the folders, mapping the special ones", async () => {
+    serve({
+      username: "me@host.test",
+      password: "secret",
+      delimiter: ".",
+      folders: [
+        { name: "INBOX", attributes: [], uidValidity: 5, messages: [{ uid: 1, flags: ["\\Seen", "\\Answered"], raw: rawMessage({ id: "o1" }) }] },
+        { name: "INBOX.Projects", attributes: [], uidValidity: 6, messages: [{ uid: 40, raw: rawMessage({ id: "o2" }) }, { uid: 900, raw: rawMessage({ id: "o3" }) }] },
+        { name: "Sent Items", attributes: [], uidValidity: 7, messages: [{ uid: 2, flags: ["\\Seen"], raw: rawMessage({ id: "o4" }) }] },
+        { name: "Trash", attributes: ["\\Trash"], uidValidity: 8, messages: [{ uid: 1, raw: rawMessage({ id: "o5" }) }] },
+        { name: "Big", attributes: [], uidValidity: 9, messages: [{ uid: 1, raw: rawMessage({ id: "big", body: "x".repeat(26 * 1024 * 1024) }) }] },
+      ],
+    });
+    const started = await json<ImportJob>(
+      web(`${mb()}/imports`, {
+        method: "POST",
+        body: { provider: "other", host: "imap.host.test", port: 993, username: "me@host.test", password: "secret" },
+      }),
+    );
+    const job = await runUntilDone(started.id);
+    expect(job).toMatchObject({ status: "done", imported: 4, skipped: 1, duplicates: 0 });
+    expect(job.folders.map((f) => [f.source, f.target])).toEqual([
+      ["INBOX", "Inbox"],
+      ["Sent Items", "Sent"],
+      ["Big", "Big"],
+      ["INBOX.Projects", "Projects"],
+    ]);
+    const projects = (await folders()).find((f) => f.name === "Projects")!;
+    expect((await messagesIn(String(projects.id))).length).toBe(2);
+    const o1 = (await messagesIn("inbox")).find((m) => m.message_id === "<o1@old.test>")!;
+    expect(o1.flags.sort()).toEqual(["\\Answered", "\\Seen"]);
+    // The 26 MiB message was never downloaded.
+    let inBig = false;
+    let bigDownloads = 0;
+    for (const c of servers.flatMap((s) => s.commands)) {
+      if (c.includes("EXAMINE")) inBig = c.includes('"Big"');
+      else if (inBig && c.includes("BODY.PEEK[]")) bigDownloads++;
+    }
+    expect(bigDownloads).toBe(0);
+  });
+
+  it("stops with a clear error when the mailbox is full", async () => {
+    await json(web(`/v1/mailboxes/${mailbox.id}`, { method: "PATCH", body: { quota_bytes: 1 } }));
+    serve({
+      username: "full@host.test",
+      password: "secret",
+      folders: [{ name: "INBOX", attributes: [], uidValidity: 1, messages: [{ uid: 1, raw: rawMessage({ id: "nofit" }) }] }],
+    });
+    const started = await json<ImportJob>(
+      web(`${mb()}/imports`, {
+        method: "POST",
+        body: { provider: "other", host: "imap.host.test", username: "full@host.test", password: "secret" },
+      }),
+    );
+    const job = await runUntilDone(started.id);
+    expect(job.status).toBe("failed");
+    expect(job.error?.code).toBe("mailbox_full");
+    await json(web(`/v1/mailboxes/${mailbox.id}`, { method: "PATCH", body: { quota_bytes: null } }));
+  });
+
+  it("checks the request", async () => {
+    const bad = async (body: unknown) => (await web(`${mb()}/imports`, { method: "POST", body })).status;
+    expect(await bad({ provider: "outlook", username: "a", password: "b" })).toBe(400);
+    expect(await bad({ provider: "other", username: "a", password: "b" })).toBe(400);
+    expect(await bad({ provider: "other", host: "not a host", username: "a", password: "b" })).toBe(400);
+    expect(await bad({ provider: "other", host: "imap.x.test", port: 25, username: "a", password: "b" })).toBe(400);
+    expect(await bad({ provider: "gmail", username: "a" })).toBe(400);
+  });
+});
+
+describe("importing from a file", () => {
+  const fetchRaw = (raw: string, query: string): Promise<Response> =>
+    exports.default.fetch(
+      new Request(`http://localhost${mb()}/imports/messages${query}`, {
+        method: "POST",
+        headers: { Origin: "http://localhost", "Content-Type": "message/rfc822" },
+        body: raw,
+      }),
+    );
+
+  it("uses Takeout's labels, and recognizes the same message uploaded again", async () => {
+    const raw = ["X-Gmail-Labels: Opened,Starred,Travel", rawMessage({ id: "takeout1", subject: "Flight" })].join("\r\n");
+    const first = await json<ImportMessageResult>(fetchRaw(raw, "?received_at=1600000000000"));
+    expect(first.status).toBe("stored");
+    const travel = (await folders()).find((f) => f.name === "Travel")!;
+    const [msg] = await messagesIn(String(travel.id));
+    expect(msg).toMatchObject({ id: first.id, subject: "Flight", received_at: 1600000000000 });
+    expect(msg!.flags.sort()).toEqual(["\\Flagged", "\\Seen"]);
+    const again = await json<ImportMessageResult>(fetchRaw(raw, ""));
+    expect(again).toEqual({ status: "duplicate", id: null, folder_id: null });
+  });
+
+  it("stores files with bare line feeds as CRLF, in the folder chosen", async () => {
+    const raw = rawMessage({ id: "thunderbird1", subject: "From Thunderbird" }).replace(/\r\n/g, "\n");
+    const res = await json<ImportMessageResult>(fetchRaw(raw, "?folder_name=Old%20mail/2019"));
+    expect(res.status).toBe("stored");
+    const folder = (await folders()).find((f) => f.name === "Old mail/2019")!;
+    expect(folder.id).toBe(res.folder_id);
+    const stored = dec.decode(await (await web(`${mb()}/messages/${res.id}/raw`)).arrayBuffer());
+    expect(stored).toContain("Subject: From Thunderbird\r\n");
+    expect(stored).not.toMatch(/[^\r]\n/);
+  });
+});
+
+describe("resuming a run", () => {
+  const account: FakeAccount = {
+    username: "u",
+    password: "p",
+    folders: [
+      {
+        name: "INBOX",
+        attributes: [],
+        uidValidity: 3,
+        messages: Array.from({ length: 23 }, (_, k) => ({ uid: k * 3 + 1, raw: rawMessage({ id: `r${k}` }) })),
+      },
+      { name: "Later", attributes: [], uidValidity: 4, messages: [{ uid: 7, raw: rawMessage({ id: "later" }) }] },
+    ],
+  };
+
+  function newState(): ImportState {
+    const job = {
+      id: "imp_test", mailbox_id: "mbx_test", provider: "other" as const, account: "u", host: "h", status: "running" as const,
+      retry_at: null, imported: 0, duplicates: 0, skipped: 0, total: 0, folders: [], error: null, created_at: 0, updated_at: 0, finished_at: null,
+    };
+    return { job, config: { host: "h", port: 993, security: "tls", username: "u", password: "p", include_trash_and_junk: false }, folders: null, failures: 0, crashes: 0, running_since: null };
+  }
+
+  /** A mailbox in memory, and a clock that moves one tick per question. */
+  function deps(client: ImapClient, store: Map<string, string>, opts: { ticks: number; groupSize?: number; skipNext?: boolean }): RunDeps {
+    let clock = 0;
+    return {
+      client,
+      mailbox: {
+        importExisting: async (cs: ImportCandidate[]) => cs.map((c) => store.has(c.key!)),
+        importMessages: async (items: ImportItem[]): Promise<ImportItemResult[]> =>
+          items.map((i) => {
+            if (store.has(i.key!)) return { status: "duplicate" };
+            store.set(i.key!, i.index.message_id!);
+            return { status: "stored", id: i.key!, folder_id: 1 };
+          }),
+      },
+      putRaw: async () => "r2",
+      deleteRaw: async () => {},
+      quotaBytes: null,
+      save: async (s) => summarize(s),
+      now: () => clock++,
+      deadline: opts.ticks,
+      maxBytes: Infinity,
+      groupSize: opts.groupSize ?? 4,
+      skipNext: opts.skipNext ?? false,
+    };
+  }
+
+  async function connect(): Promise<ImapClient> {
+    const client = await ImapClient.open({ host: "h", port: 993, security: "tls" }, fakeImapServer(account).transport);
+    await client.login("u", "p");
+    return client;
+  }
+
+  it("stops when its time is up and continues where it stopped, without repeating or missing a message", async () => {
+    const state = newState();
+    const store = new Map<string, string>();
+    let runs = 0;
+    for (;;) {
+      runs++;
+      const client = await connect();
+      const outcome = await runImport(state, deps(client, store, { ticks: 6 }));
+      await client.logout();
+      if (outcome === "done") break;
+      expect(runs).toBeLessThan(40);
+    }
+    expect(runs).toBeGreaterThan(2);
+    expect(state.job).toMatchObject({ imported: 24, duplicates: 0, skipped: 0, total: 24 });
+    expect(new Set(store.values()).size).toBe(24);
+    expect(state.folders!.map((f) => [f.done, f.total, f.finished])).toEqual([[23, 23, true], [1, 1, true]]);
+  });
+
+  it("skips the message that stopped earlier runs", async () => {
+    const state = newState();
+    const store = new Map<string, string>();
+    const client = await connect();
+    expect(await runImport(state, deps(client, store, { ticks: 1e9, groupSize: 1, skipNext: true }))).toBe("done");
+    await client.logout();
+    expect(state.job).toMatchObject({ imported: 23, skipped: 1 });
+    expect([...store.values()]).not.toContain("<r0@old.test>");
+  });
+});

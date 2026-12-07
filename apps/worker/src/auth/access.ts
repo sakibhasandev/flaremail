@@ -1,0 +1,123 @@
+// Verifies the token that Cloudflare Access adds to requests for the web
+// hostname. The Worker does not assume that Access is in front of it: a
+// request without a valid token is refused.
+
+import { base64UrlDecode } from "../lib/crypto";
+import { notConfigured, unauthorized } from "../lib/errors";
+
+interface Jwk {
+  kid: string;
+  kty: string;
+  n: string;
+  e: string;
+  alg?: string;
+}
+
+interface KeySet {
+  keys: Map<string, CryptoKey>;
+  fetchedAt: number;
+}
+
+const keySets = new Map<string, KeySet>();
+const REFETCH_INTERVAL = 30_000;
+const CLOCK_SKEW = 60;
+
+export function normalizeTeamDomain(team: string): string {
+  return team
+    .trim()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "")
+    .toLowerCase();
+}
+
+async function fetchKeys(team: string): Promise<KeySet> {
+  const res = await fetch(`https://${team}/cdn-cgi/access/certs`);
+  if (!res.ok) throw unauthorized("Could not fetch the Access signing keys.");
+  const body = (await res.json()) as { keys?: Jwk[] };
+  const keys = new Map<string, CryptoKey>();
+  for (const jwk of body.keys ?? []) {
+    if (jwk.kty !== "RSA") continue;
+    const key = await crypto.subtle.importKey(
+      "jwk",
+      { kty: "RSA", n: jwk.n, e: jwk.e, alg: "RS256", ext: true },
+      { name: "RSASSA-PKCS1-v1_5", hash: "SHA-256" },
+      false,
+      ["verify"],
+    );
+    keys.set(jwk.kid, key);
+  }
+  const set = { keys, fetchedAt: Date.now() };
+  keySets.set(team, set);
+  return set;
+}
+
+async function signingKey(team: string, kid: string): Promise<CryptoKey | null> {
+  let set = keySets.get(team);
+  if (!set) set = await fetchKeys(team);
+  let key = set.keys.get(kid);
+  // Access rotates its key every six weeks: fetch again for a key we do not have.
+  if (!key && Date.now() - set.fetchedAt > REFETCH_INTERVAL) {
+    set = await fetchKeys(team);
+    key = set.keys.get(kid);
+  }
+  return key ?? null;
+}
+
+const decoder = new TextDecoder();
+
+export interface AccessIdentity {
+  email: string;
+}
+
+export async function verifyAccessToken(token: string, teamDomain: string, audience: string): Promise<AccessIdentity> {
+  const team = normalizeTeamDomain(teamDomain);
+  const parts = token.split(".");
+  if (parts.length !== 3) throw unauthorized("Malformed Access token.");
+  const [h, p, s] = parts as [string, string, string];
+  let header: { alg?: string; kid?: string };
+  let payload: { iss?: string; aud?: string | string[]; exp?: number; nbf?: number; email?: string };
+  try {
+    header = JSON.parse(decoder.decode(base64UrlDecode(h)));
+    payload = JSON.parse(decoder.decode(base64UrlDecode(p)));
+  } catch {
+    throw unauthorized("Malformed Access token.");
+  }
+  if (header.alg !== "RS256" || !header.kid) throw unauthorized("Unexpected Access token algorithm.");
+  const key = await signingKey(team, header.kid);
+  if (!key) throw unauthorized("Unknown Access signing key.");
+  const valid = await crypto.subtle.verify(
+    "RSASSA-PKCS1-v1_5",
+    key,
+    base64UrlDecode(s),
+    new TextEncoder().encode(`${h}.${p}`),
+  );
+  if (!valid) throw unauthorized("Invalid Access token signature.");
+  const now = Math.floor(Date.now() / 1000);
+  if (payload.iss !== `https://${team}`) throw unauthorized("Access token issuer does not match.");
+  const auds = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
+  if (!auds.includes(audience)) throw unauthorized("Access token audience does not match.");
+  if (typeof payload.exp !== "number" || payload.exp < now - CLOCK_SKEW) throw unauthorized("Access token expired.");
+  if (typeof payload.nbf === "number" && payload.nbf > now + CLOCK_SKEW) throw unauthorized("Access token not yet valid.");
+  if (!payload.email) throw unauthorized("The Access identity has no email address.");
+  return { email: payload.email.toLowerCase() };
+}
+
+/** Reads and verifies the Access identity of a request to the web hostname. */
+export async function accessIdentity(
+  env: { ACCESS_TEAM_DOMAIN?: string; ACCESS_AUD?: string; WEB_HOSTNAME?: string; DEV_AUTH_EMAIL?: string },
+  request: Request,
+): Promise<AccessIdentity> {
+  const url = new URL(request.url);
+  // Local development: `wrangler dev` serves the web inbox on localhost without Access.
+  if (env.DEV_AUTH_EMAIL && url.hostname === "localhost" && env.WEB_HOSTNAME === "localhost") {
+    return { email: env.DEV_AUTH_EMAIL.toLowerCase() };
+  }
+  if (!env.ACCESS_TEAM_DOMAIN || !env.ACCESS_AUD) {
+    throw notConfigured(
+      "Cloudflare Access is not configured for the web inbox. Set ACCESS_TEAM_DOMAIN and ACCESS_AUD.",
+    );
+  }
+  const token = request.headers.get("Cf-Access-Jwt-Assertion");
+  if (!token) throw unauthorized("Sign in through Cloudflare Access.");
+  return verifyAccessToken(token, env.ACCESS_TEAM_DOMAIN, env.ACCESS_AUD);
+}

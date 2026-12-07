@@ -1,0 +1,726 @@
+import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
+import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { useInfiniteQuery, useMutation, useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import {
+  AlertTriangle,
+  Archive,
+  ArrowLeft,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+  ChevronUp,
+  ChevronsDownUp,
+  CircleCheck,
+  CircleMinus,
+  CircleX,
+  ExternalLink,
+  Printer,
+  Ban,
+  Download,
+  Forward,
+  Inbox,
+  Mail,
+  MoreVertical,
+  Paperclip,
+  Reply,
+  ReplyAll,
+  ShieldAlert,
+  Star,
+  Trash2,
+} from "../../../../components/icons";
+import {
+  UNSUBSCRIBED_KEYWORD,
+  type AttachmentInfo,
+  type EmailAddress,
+  type Folder,
+  type MessageDetail,
+  type MessageSummary,
+} from "@flaremail/api";
+import { foldersQuery, listParams, meQuery, messagesQuery, mbPath, messageQuery, sendersQuery, threadQuery } from "../../../../lib/queries";
+import { categoryPrefs, inboxType as inboxTypePref, TAB_CATEGORIES } from "../../../../lib/display";
+import { useMessageActions } from "../../../../lib/actions";
+import { api } from "../../../../lib/api";
+import { displayName, findFolder, formatBytes, fullDate, hasFlag, listDate, folderLabel } from "../../../../lib/format";
+import { showImagesByDefault, trustedImageSenders } from "../../../../lib/prefs";
+import { useHotkeys } from "../../../../lib/hotkeys";
+import { HtmlBody, TextBody, RemoteImagesBanner, cidResolver, countBlocked } from "../../../../components/MessageBody";
+import { MoveMenu } from "../../../../components/MoveMenu";
+import { detailOption, useUnsubscribe } from "../../../../components/Unsubscribe";
+import { FileIcon } from "../../../../components/FileIcon";
+import { Popover } from "@base-ui/react/popover";
+import { Toggle } from "@base-ui/react/toggle";
+import {
+  Avatar,
+  cx,
+  ErrorBox,
+  IconButton,
+  Loading,
+  Menu,
+  MenuItem,
+  MenuLinkItem,
+  MenuTrigger,
+  PlainButton,
+  Separator,
+  Tip,
+  useConfirm,
+  useToast,
+} from "../../../../components/ui";
+
+export const Route = createFileRoute("/mail/$mailboxId/$folder/$messageId")({
+  loader: ({ context, params }) => {
+    void context.queryClient.prefetchQuery(messageQuery(params.mailboxId, params.messageId));
+  },
+  component: Reader,
+});
+
+function Reader() {
+  const { mailboxId, folder: slug, messageId: id } = Route.useParams();
+  const navigate = useNavigate();
+  const search = Route.useSearch();
+  const { data: folders } = useSuspenseQuery(foldersQuery(mailboxId));
+  const listFolder = findFolder(folders, slug);
+  // The same list the page behind shows, so Newer and Older follow it.
+  const prefs = categoryPrefs.use();
+  const tabs = inboxTypePref.use() === "default" ? TAB_CATEGORIES.filter((c) => prefs.tabs.includes(c)) : [];
+  const params = listFolder ? listParams(listFolder, { q: search.q, category: search.category, tabs }) : { folder: "inbox" };
+  const list = useInfiniteQuery(messagesQuery(mailboxId, params));
+  const items = useMemo(() => list.data?.pages.flatMap((page) => page.items) ?? [], [list.data]);
+  const position = items.findIndex((item) => item.id === id);
+  const adjacent = async (step: number) => {
+    let next = items[position + step];
+    if (!next && step > 0 && list.hasNextPage) {
+      const page = await list.fetchNextPage();
+      next = page.data?.pages.flatMap((part) => part.items)[position + step];
+    }
+    if (!next) return;
+    if (folders.some((f) => f.id === next.folder_id && f.role === "drafts")) {
+      void navigate({ to: "/mail/$mailboxId/compose", params: { mailboxId }, search: { draft: next.id } });
+    } else {
+      void navigate({ to: "/mail/$mailboxId/$folder/$messageId", params: { mailboxId, folder: slug, messageId: next.id }, search });
+    }
+  };
+  const message = useQuery(messageQuery(mailboxId, id));
+  const thread = useQuery({ ...threadQuery(mailboxId, message.data?.thread_id ?? ""), enabled: message.data !== undefined });
+  const actions = useMessageActions(mailboxId, folders);
+  const confirm = useConfirm();
+
+  const close = () =>
+    void navigate({ to: "/mail/$mailboxId/$folder", params: { mailboxId, folder: slug }, search });
+
+  const m = message.data;
+  const folder = m ? folders.find((f) => f.id === m.folder_id) : undefined;
+
+  // Opening a message marks it read.
+  const seen = m ? hasFlag(m.flags, "\\Seen") : true;
+  useEffect(() => {
+    if (m && !seen) actions.setRead([m.id], true);
+  }, [m?.id, seen]);
+
+  const compose = (mode: "reply" | "all" | "forward") => {
+    if (!m) return;
+    void navigate({
+      to: "/mail/$mailboxId/compose",
+      params: { mailboxId },
+      search: mode === "forward" ? { forward: m.id } : { reply: m.id, all: mode === "all" ? true : undefined },
+    });
+  };
+  const afterRemove = () => close();
+
+  useHotkeys({
+    Escape: close,
+    r: () => compose("reply"),
+    a: () => compose("all"),
+    f: () => compose("forward"),
+    e: () => m && folder?.role !== "archive" && void actions.archive([m.id], folder).then(afterRemove),
+    "#": () => m && void actions.remove([m.id], folder).then(afterRemove),
+    s: () => m && actions.setFlagged([m.id], !hasFlag(m.flags, "\\Flagged")),
+    u: () => {
+      if (!m) return;
+      actions.setRead([m.id], false);
+      close();
+    },
+  });
+
+  if (message.isPending) return <Loading />;
+  if (message.isError || !m) {
+    return (
+      <div className="p-6">
+        <ErrorBox error={message.error} title="This message could not be opened." onRetry={() => void message.refetch()} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-0.5 px-2 py-1">
+        <IconButton round label="Back to list" onClick={close}>
+          <ArrowLeft className="size-5" />
+        </IconButton>
+        {folder?.role !== "archive" && (
+          <IconButton round label="Archive (e)" onClick={() => void actions.archive([m.id], folder).then(afterRemove)}>
+            <Archive className="size-5" />
+          </IconButton>
+        )}
+        {folder?.role === "junk" ? (
+          <NotJunkButton mailboxId={mailboxId} message={m} onDone={() => void actions.notJunk([m.id]).then(afterRemove)} />
+        ) : (
+          <IconButton round label="Move to Junk" onClick={() => void actions.junk([m.id], folder).then(afterRemove)}>
+            <ShieldAlert className="size-5" />
+          </IconButton>
+        )}
+        <IconButton round
+          label={folder?.role === "trash" ? "Delete forever" : "Delete (#)"}
+          onClick={async () => {
+            if (folder?.role === "trash") {
+              const ok = await confirm({
+                title: "Delete this message forever?",
+                description: "This cannot be undone.",
+                confirmLabel: "Delete forever",
+                danger: true,
+              });
+              if (!ok) return;
+            }
+            void actions.remove([m.id], folder).then(afterRemove);
+          }}
+        >
+          <Trash2 className="size-5" />
+        </IconButton>
+        <MoveMenu folders={folders} exclude={m.folder_id} onPick={(f) => void actions.move([m.id], f, { undoFrom: folder }).then(afterRemove)} />
+        <Separator />
+        <IconButton round
+          label="Mark as unread (u)"
+          onClick={() => {
+            actions.setRead([m.id], false);
+            close();
+          }}
+        >
+          <Mail className="size-5" />
+        </IconButton>
+        <MoreMenu mailboxId={mailboxId} message={m} />
+        {position >= 0 && <div className="ml-auto flex items-center text-xs tabular-nums text-muted">
+          <span className="hidden pr-2 sm:inline">{position + 1} of {params.q || params.is || params.category ? `${items.length}${list.hasNextPage ? "+" : ""}` : (listFolder?.total ?? items.length)}</span>
+          <IconButton round label="Previous message" disabled={!position} onClick={() => void adjacent(-1)}><ChevronLeft className="size-5" /></IconButton>
+          <IconButton round label="Next message" disabled={list.isFetchingNextPage || (!items[position + 1] && !list.hasNextPage)} onClick={() => void adjacent(1)}><ChevronRight className="size-5" /></IconButton>
+        </div>}
+      </div>
+
+      <div className="reader-paper flex min-h-0 flex-1 flex-col">
+        <div key={m.id} className="reader-content scroll-pane min-h-0 flex-1 px-3 pb-5 sm:px-5">
+          <Conversation mailboxId={mailboxId} message={m} folder={folder} thread={thread.data ?? []} folders={folders} />
+        </div>
+        <div className="flex shrink-0 flex-wrap gap-2 border-t border-line px-3 py-3 sm:pl-[72px] print:hidden">
+            <ComposeButton icon={<Reply className="size-4" />} label="Reply" onClick={() => compose("reply")} />
+            {m.to.length + m.cc.length > 1 && (
+              <ComposeButton icon={<ReplyAll className="size-4" />} label="Reply all" onClick={() => compose("all")} />
+            )}
+            <ComposeButton icon={<Forward className="size-4" />} label="Forward" onClick={() => compose("forward")} />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function ComposeButton({ icon, label, onClick }: { icon: React.ReactNode; label: string; onClick: () => void }) {
+  return (
+    <PlainButton
+      onClick={onClick}
+      className="inline-flex h-9 items-center gap-2 rounded-full border border-line-strong px-4 text-sm font-medium hover:bg-subtle"
+    >
+      {icon}
+      {label}
+    </PlainButton>
+  );
+}
+
+/** The fewest messages in a row worth folding into a count. */
+const FOLD_AT = 3;
+
+/**
+ * The open message among the rest of its conversation, as Gmail shows a long one:
+ * the first, the newest and the open message stay in view, and a run of others
+ * between them folds into a circled count until it is clicked. It opens folded
+ * every time, and Collapse all folds it again.
+ */
+function Conversation({
+  mailboxId,
+  message: m,
+  folder,
+  thread,
+  folders,
+}: {
+  mailboxId: string;
+  message: MessageDetail;
+  folder: Folder | undefined;
+  thread: MessageSummary[];
+  folders: Folder[];
+}) {
+  // Messages a click on a count has shown, and those opened in full.
+  const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
+  const [opened, setOpened] = useState<ReadonlySet<string>>(() => new Set());
+  const collapseAll = () => {
+    setUnfolded(new Set());
+    setOpened(new Set());
+  };
+  const setOpen = (id: string, open: boolean) =>
+    setOpened((s) => {
+      const next = new Set(s);
+      if (open) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+
+  const others = thread.filter((t) => t.id !== m.id).sort((a, b) => a.received_at - b.received_at);
+  const earlier = others.filter((t) => t.received_at <= m.received_at);
+  const later = others.filter((t) => t.received_at > m.received_at);
+  const keep = (t: MessageSummary) => t === earlier[0] || t === later.at(-1) || unfolded.has(t.id);
+  const item = (t: MessageSummary) => (
+    <ThreadItem
+      key={t.id}
+      mailboxId={mailboxId}
+      summary={t}
+      folders={folders}
+      open={opened.has(t.id)}
+      onOpenChange={(open) => setOpen(t.id, open)}
+    />
+  );
+
+  const rows = (items: MessageSummary[]) => {
+    const out: ReactNode[] = [];
+    let run: MessageSummary[] = [];
+    const flush = () => {
+      if (run.length >= FOLD_AT) {
+        const ids = run.map((t) => t.id);
+        out.push(
+          <FoldedMessages key={`fold-${ids[0]}`} count={ids.length} onOpen={() => setUnfolded((s) => new Set([...s, ...ids]))} />,
+        );
+      } else {
+        out.push(...run.map(item));
+      }
+      run = [];
+    };
+    for (const t of items) {
+      if (keep(t)) {
+        flush();
+        out.push(item(t));
+      } else {
+        run.push(t);
+      }
+    }
+    flush();
+    return out;
+  };
+
+  return (
+    <>
+      <div className="flex items-start gap-2 pt-5 pb-3 sm:ml-13">
+        <div className="min-w-0 flex-1">
+          <h1 className="inline text-[22px] leading-snug font-normal wrap-anywhere">{m.subject || "(no subject)"}</h1>
+          {folder && <Link to="/mail/$mailboxId/$folder" params={{ mailboxId, folder: folder.role ?? String(folder.id) }} className="ml-2 inline-block rounded bg-subtle px-1.5 py-0.5 align-middle text-xs text-muted hover:bg-hover">{folderLabel(folder)}</Link>}
+        </div>
+        <div className="flex print:hidden">
+          {(unfolded.size > 0 || opened.size > 0) && (
+            <IconButton round label="Collapse all" onClick={collapseAll}><ChevronsDownUp className="size-5" /></IconButton>
+          )}
+          <IconButton round label="Print conversation" onClick={() => window.print()}><Printer className="size-5" /></IconButton>
+          <Tip label="Open conversation in new tab">
+            <a href={window.location.href} target="_blank" rel="noopener noreferrer" aria-label="Open conversation in new tab" className="grid size-8 place-items-center rounded-md text-muted hover:bg-hover"><ExternalLink className="size-5" /></a>
+          </Tip>
+        </div>
+      </div>
+      {folder?.role === "junk" && (
+        <div className="mb-4 flex items-start gap-2 rounded-md border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">
+          <ShieldAlert className="mt-0.5 size-4 shrink-0" />
+          <span>
+            This message is in Junk. Links and images in it may not be safe. If it is from someone you know, use the
+            Not junk button.
+          </span>
+        </div>
+      )}
+      {rows(earlier)}
+      <MessageCard mailboxId={mailboxId} message={m} folders={folders} expanded />
+      {rows(later)}
+    </>
+  );
+}
+
+/** Gmail's circled count of folded messages, on a double rule; a click shows them. */
+function FoldedMessages({ count, onOpen }: { count: number; onOpen: () => void }) {
+  return (
+    <PlainButton
+      onClick={onOpen}
+      aria-label={`Show ${count} more messages`}
+      data-fold
+      className="group relative flex w-full items-center py-3 text-left"
+    >
+      <span aria-hidden className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 border-y border-line" />
+      <span className="relative grid size-9 place-items-center rounded-full border border-line-strong bg-surface text-sm text-muted tabular-nums group-hover:bg-subtle group-hover:text-fg">
+        {count}
+      </span>
+    </PlainButton>
+  );
+}
+
+/** An earlier or later message in the conversation, collapsed until clicked. */
+function ThreadItem({
+  mailboxId,
+  summary,
+  folders,
+  open,
+  onOpenChange,
+}: {
+  mailboxId: string;
+  summary: MessageSummary;
+  folders: Folder[];
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+}) {
+  const detail = useQuery({ ...messageQuery(mailboxId, summary.id), enabled: open });
+  if (open && detail.data) {
+    return <MessageCard mailboxId={mailboxId} message={detail.data} folders={folders} expanded onCollapse={() => onOpenChange(false)} />;
+  }
+  const folder = folders.find((f) => f.id === summary.folder_id);
+  return (
+    <PlainButton
+      onClick={() => onOpenChange(true)}
+      // The fold's own rules stand in for the line above it.
+      className="flex w-full items-center gap-4 border-b border-line py-4 text-left hover:bg-subtle [&:has(+[data-fold])]:border-b-transparent"
+    >
+      <Avatar name={displayName(summary.from)} />
+      <span className="min-w-0 flex-1">
+        <span className="flex items-baseline gap-2">
+          <span className="truncate text-sm font-semibold">{displayName(summary.from)}</span>
+          {folder && folder.role !== "inbox" && <span className="text-xs text-muted">{folderLabel(folder)}</span>}
+        </span>
+        <span className="block truncate text-[13px] text-muted">{open && detail.isPending ? "Loading…" : summary.snippet}</span>
+      </span>
+      <span className="shrink-0 text-xs text-muted">{listDate(summary.date ?? summary.received_at)}</span>
+    </PlainButton>
+  );
+}
+
+/** Recipients by name, with the mailbox's own addresses as "me", as Gmail shows them. */
+function useRecipients(mailboxId: string, list: EmailAddress[]): string {
+  const { data: me } = useSuspenseQuery(meQuery);
+  const own = new Set(me.mailboxes.find((x) => x.id === mailboxId)?.addresses.map((a) => a.toLowerCase()));
+  const names = list.map((a) => (own.has(a.address.toLowerCase()) ? "me" : displayName(a)));
+  // "me" first, and once.
+  const sorted = [...new Set([...names.filter((n) => n === "me"), ...names.filter((n) => n !== "me")])];
+  return sorted.join(", ") || "undisclosed recipients";
+}
+
+const CHECK_ICONS = {
+  pass: <CircleCheck className="size-3.5 text-ok" aria-hidden />,
+  fail: <CircleX className="size-3.5 text-danger" aria-hidden />,
+  none: <CircleMinus className="size-3.5 text-faint" aria-hidden />,
+};
+
+/** The full sender, recipients, date and sender checks, in a popup under the recipients line. */
+function MessageDetails({ message: m }: { mailboxId: string; message: MessageDetail }) {
+  const auth = m.authentication;
+  const rows: [string, ReactNode][] = [
+    ["from", m.from ? <Person address={m.from} /> : "unknown"],
+    ...(m.reply_to.length ? [["reply-to", <People list={m.reply_to} />] as [string, ReactNode]] : []),
+    ["to", m.to.length ? <People list={m.to} /> : "undisclosed recipients"],
+    ...(m.cc.length ? [["cc", <People list={m.cc} />] as [string, ReactNode]] : []),
+    ...(m.bcc.length ? [["bcc", <People list={m.bcc} />] as [string, ReactNode]] : []),
+    ["date", fullDate(m.date ?? m.received_at)],
+    ["subject", m.subject || "(no subject)"],
+    ...(auth?.mailed_by ? [["mailed-by", auth.mailed_by] as [string, ReactNode]] : []),
+    ...(auth?.signed_by ? [["signed-by", auth.signed_by] as [string, ReactNode]] : []),
+  ];
+  if (auth) {
+    const check = (name: string, result: string | null) => {
+      const kind = result === "pass" ? "pass" : result === "fail" || result === "softfail" ? "fail" : "none";
+      return (
+        <Tip label={`${name} ${result ?? "none"}`}>
+          <span tabIndex={0} className="inline-flex items-center gap-1 rounded outline-offset-2">
+            {CHECK_ICONS[kind]}
+            {name}
+          </span>
+        </Tip>
+      );
+    };
+    rows.push([
+      "security",
+      <span className="flex flex-wrap gap-x-3 gap-y-1">
+        {check("SPF", auth.spf)}
+        {check("DKIM", auth.dkim)}
+        {check("DMARC", auth.dmarc)}
+      </span>,
+    ]);
+  }
+  return (
+    <Popover.Root>
+      <Tip label="Show details">
+        <Popover.Trigger
+          aria-label="Show details"
+          className="grid size-5 shrink-0 place-items-center rounded text-muted hover:bg-hover hover:text-fg data-popup-open:bg-hover data-popup-open:text-fg"
+        >
+          <ChevronDown className="size-3.5" />
+        </Popover.Trigger>
+      </Tip>
+      <Popover.Portal>
+        <Popover.Positioner side="bottom" align="start" sideOffset={6} collisionPadding={12} className="z-50">
+          <Popover.Popup
+            aria-label="Message details"
+            className="theme-light max-h-(--available-height) max-w-[min(40rem,calc(100vw-1.5rem))] origin-(--transform-origin) overflow-y-auto rounded-lg border border-line bg-surface py-4 pr-6 pl-4 text-fg shadow-[0_2px_6px_rgb(0_0_0/0.15),0_8px_24px_rgb(0_0_0/0.15)] outline-none transition-[opacity,scale] duration-100 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0"
+          >
+            <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-[13px] leading-5">
+              {rows.map(([label, value]) => (
+                <Fragment key={label}>
+                  <dt className="text-right whitespace-nowrap text-muted">{label}:</dt>
+                  <dd className="min-w-0 break-words">{value}</dd>
+                </Fragment>
+              ))}
+            </dl>
+          </Popover.Popup>
+        </Popover.Positioner>
+      </Popover.Portal>
+    </Popover.Root>
+  );
+}
+
+function Person({ address: a }: { address: EmailAddress }) {
+  return a.name ? (
+    <>
+      <span className="font-semibold">{a.name}</span> <span className="text-muted">&lt;{a.address}&gt;</span>
+    </>
+  ) : (
+    <span>{a.address}</span>
+  );
+}
+
+function People({ list }: { list: EmailAddress[] }) {
+  return (
+    <span className="flex flex-col gap-0.5">
+      {list.map((a, i) => (
+        <span key={i}>
+          <Person address={a} />
+        </span>
+      ))}
+    </span>
+  );
+}
+
+/** Gmail's Unsubscribe beside the sender, for mail from a list. */
+function UnsubscribeLink({ mailboxId, message: m }: { mailboxId: string; message: MessageDetail }) {
+  const unsubscribe = useUnsubscribe(mailboxId);
+  const option = detailOption(m.unsubscribe);
+  if (!option) return null;
+  if (m.flags.includes(UNSUBSCRIBED_KEYWORD)) return <span className="ml-2 text-[13px] text-muted">Unsubscribed</span>;
+  const pending = unsubscribe.pendingId === m.id;
+  return (
+    <PlainButton
+      onClick={() => void unsubscribe.run(m.id, displayName(m.from), option)}
+      disabled={pending}
+      className="ml-2 rounded px-0.5 text-[13px] font-medium text-accent hover:underline disabled:opacity-60"
+    >
+      {pending ? "Unsubscribing…" : "Unsubscribe"}
+    </PlainButton>
+  );
+}
+
+function MessageCard({
+  mailboxId,
+  message: m,
+  folders,
+  onCollapse,
+}: {
+  mailboxId: string;
+  message: MessageDetail;
+  folders: Folder[];
+  expanded: boolean;
+  onCollapse?: () => void;
+}) {
+  const navigate = useNavigate();
+  const actions = useMessageActions(mailboxId, folders);
+  const flagged = hasFlag(m.flags, "\\Flagged");
+  const base = `${mbPath(mailboxId)}/messages/${m.id}`;
+  const sender = m.from?.address ?? "";
+  const auth = m.authentication;
+  const authFailed = auth && (auth.dmarc === "fail" || (auth.spf === "fail" && auth.dkim !== "pass"));
+  // Junk, and mail that may not be from who it says, never load images by themselves.
+  const heldBack = folders.find((f) => f.id === m.folder_id)?.role === "junk" ? "junk" : authFailed ? "unverified" : null;
+  const [showImages, setShowImages] = useState(
+    () => !heldBack && (showImagesByDefault() || (sender !== "" && trustedImageSenders.has(sender))),
+  );
+  const cidUrl = useMemo(() => cidResolver(base, m.attachments), [base, m.attachments]);
+  const blocked = useMemo(() => (m.html && !showImages ? countBlocked(m.html) : 0), [m.html, showImages]);
+  const recipients = useRecipients(mailboxId, [...m.to, ...m.cc]);
+  // Inline images the HTML already shows are not listed again as attachments.
+  const listed = m.attachments.filter((a) => !(a.content_id && m.html?.includes(`cid:${a.content_id}`)));
+
+  return (
+    <article className="min-w-0">
+      <header className="flex flex-wrap items-start gap-x-4 gap-y-1 pt-4 pb-2">
+        <Avatar name={displayName(m.from)} />
+        <div className="min-w-0 flex-1">
+          <div className="flex flex-wrap items-baseline gap-x-2">
+            <span className="font-semibold">{displayName(m.from)}</span>
+            {m.from?.name && <span className="break-all text-[13px] text-muted">&lt;{m.from.address}&gt;</span>}
+            <UnsubscribeLink mailboxId={mailboxId} message={m} />
+          </div>
+          <div className="flex min-w-0 items-center gap-0.5 text-[13px] text-muted">
+            <span className="truncate">to {recipients}</span>
+            <MessageDetails mailboxId={mailboxId} message={m} />
+          </div>
+        </div>
+        <div className="flex shrink-0 items-center gap-0.5">
+          <Tip label={fullDate(m.date ?? m.received_at)}>
+            <time className="text-xs text-muted">{listDate(m.date ?? m.received_at)}</time>
+          </Tip>
+          <IconButton round
+            label="Star message"
+            tooltip={flagged ? "Starred" : "Not starred"}
+            render={<Toggle pressed={flagged} onPressedChange={(on) => actions.setFlagged([m.id], on)} />}
+          >
+            <Star filled={flagged} className={cx("size-4", flagged && "text-amber-400")} />
+          </IconButton>
+          <IconButton round label="Reply to sender" onClick={() => void navigate({ to: "/mail/$mailboxId/compose", params: { mailboxId }, search: { reply: m.id } })}><Reply className="size-5" /></IconButton>
+          {onCollapse && <IconButton round label="Collapse message" onClick={onCollapse}><ChevronUp className="size-5" /></IconButton>}
+        </div>
+      </header>
+      <div className="min-w-0 pb-4 sm:ml-13">
+        {authFailed && (
+          <div className="mb-3 flex items-start gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
+            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+            <span>
+              This message failed sender checks (SPF {auth.spf ?? "none"}, DMARC {auth.dmarc ?? "none"}). It may not be from{" "}
+              {m.from?.address ?? "the sender it shows"}.
+            </span>
+          </div>
+        )}
+        {blocked > 0 && !showImages && (
+          <RemoteImagesBanner
+            reason={heldBack ?? "setting"}
+            onShow={() => setShowImages(true)}
+            onAlways={
+              heldBack || !sender
+                ? undefined
+                : () => {
+                    trustedImageSenders.add(sender);
+                    setShowImages(true);
+                  }
+            }
+          />
+        )}
+        {m.html ? (
+          <HtmlBody html={m.html} allowRemote={showImages} cidUrl={cidUrl} />
+        ) : m.text ? (
+          <TextBody text={m.text} />
+        ) : (
+          <p className="text-sm text-muted italic">This message has no text.</p>
+        )}
+        {listed.length > 0 && <Attachments base={base} attachments={listed} />}
+      </div>
+    </article>
+  );
+}
+
+const PREVIEWABLE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
+
+function Attachments({ base, attachments }: { base: string; attachments: AttachmentInfo[] }) {
+  return (
+    <div className="mt-4 border-t border-line pt-3">
+      <p className="mb-2 flex items-center gap-1.5 text-xs font-medium text-muted">
+        <Paperclip className="size-3.5" /> {attachments.length} attachment{attachments.length === 1 ? "" : "s"}
+      </p>
+      <div className="flex flex-wrap gap-2">
+        {attachments.map((a) => (
+          <a
+            key={a.index}
+            href={`${base}/attachments/${a.index}`}
+            download={a.filename ?? true}
+            className="group flex w-52 items-center gap-2.5 rounded-md border border-line p-2 hover:bg-subtle"
+          >
+            <AttachmentThumb
+              src={PREVIEWABLE.has(a.content_type.toLowerCase()) ? `${base}/attachments/${a.index}?inline=1` : undefined}
+              type={a.content_type}
+              filename={a.filename ?? ""}
+            />
+            <span className="min-w-0 flex-1">
+              <span className="block truncate text-[13px] font-medium">{a.filename ?? "attachment"}</span>
+              <span className="block text-xs text-muted">{formatBytes(a.size)}</span>
+            </span>
+            <Download className="size-4 shrink-0 text-muted opacity-0 group-hover:opacity-100" />
+          </a>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+/** A picture's preview, or its file type's icon when there is none or it does not load. */
+function AttachmentThumb({ src, type, filename }: { src?: string; type: string; filename: string }) {
+  const [failed, setFailed] = useState(false);
+  if (src && !failed) {
+    return <img src={src} alt="" onError={() => setFailed(true)} className="size-10 shrink-0 rounded object-cover" loading="lazy" />;
+  }
+  return (
+    <span className="flex size-10 shrink-0 items-center justify-center rounded bg-subtle">
+      <FileIcon type={type} filename={filename} className="size-5" />
+    </span>
+  );
+}
+
+function NotJunkButton({ mailboxId, message, onDone }: { mailboxId: string; message: MessageDetail; onDone: () => void }) {
+  const toast = useToast();
+  const allow = useMutation({
+    mutationFn: () => api(`${mbPath(mailboxId)}/senders`, { method: "POST", body: { pattern: message.from!.address, action: "allow" } }),
+    onError: (err) => toast.error(err),
+  });
+  return (
+    <IconButton round
+      label="Not junk"
+      onClick={() => {
+        if (message.from?.address) allow.mutate();
+        onDone();
+        toast.info(`Moved to Inbox. Mail from ${message.from?.address ?? "this sender"} will skip Junk.`);
+      }}
+    >
+      <Inbox className="size-4" />
+    </IconButton>
+  );
+}
+
+function MoreMenu({ mailboxId, message: m }: { mailboxId: string; message: MessageDetail }) {
+  const toast = useToast();
+  const senders = useQuery({ ...sendersQuery(mailboxId), enabled: false });
+  const block = useMutation({
+    mutationFn: (pattern: string) => api(`${mbPath(mailboxId)}/senders`, { method: "POST", body: { pattern, action: "block" } }),
+    onSuccess: (_d, pattern) => {
+      toast.info(`Mail from ${pattern} will go to Junk.`);
+      void senders.refetch();
+    },
+    onError: (err) => toast.error(err),
+  });
+  const address = m.from?.address;
+  const domain = address?.split("@")[1];
+  return (
+    <Menu
+      align="end"
+      trigger={
+        <IconButton round label="More" render={<MenuTrigger />}>
+          <MoreVertical className="size-5" />
+        </IconButton>
+      }
+    >
+      <MenuLinkItem href={`${mbPath(mailboxId)}/messages/${m.id}/raw`}>
+        <Download className="size-4 text-muted" /> Download original (.eml)
+      </MenuLinkItem>
+      {address && (
+        <MenuItem onClick={() => block.mutate(address)}>
+          <Ban className="size-4 text-muted" /> Send mail from {address} to Junk
+        </MenuItem>
+      )}
+      {domain && (
+        <MenuItem onClick={() => block.mutate(`@${domain}`)}>
+          <Ban className="size-4 text-muted" /> Send mail from @{domain} to Junk
+        </MenuItem>
+      )}
+      <MenuLinkItem render={<Link to="/settings/filters" />} className="text-muted">
+        Manage sender lists…
+      </MenuLinkItem>
+    </Menu>
+  );
+}

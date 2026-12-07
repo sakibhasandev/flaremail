@@ -1,0 +1,581 @@
+# flaremail system design
+
+**Status:** proposed design, written 2026-12-07. Nothing is built yet.
+
+Statements about Cloudflare were checked against Cloudflare's documentation on that date. Email Sending and inbound TCP for Workers were in beta then, so check [section 11](#11-cloudflare-limits-that-shape-the-design) again before relying on a limit. Points that still need a test or a decision are listed in [section 12](#12-open-questions).
+
+## 1. What flaremail is
+
+flaremail is an open-source email system that you deploy to your own Cloudflare account with one click. It gives you mailboxes on your own domains, a web inbox, access from ordinary mail apps over IMAP, POP3 and SMTP, and an HTTP API for other applications.
+
+Cloudflare can already receive mail for a domain (Email Routing) and send mail (Email Sending). It has no mailboxes, though: nowhere to keep messages, and no IMAP or POP3 for mail apps to connect to. flaremail is that missing layer. Cloudflare moves the mail. flaremail stores it, organizes it into mailboxes and serves it.
+
+Terms used in this document:
+
+- **Deployment:** one installation of flaremail in one Cloudflare account.
+- **Owner:** the person who deployed it and administers it.
+- **Worker:** the flaremail Cloudflare Worker, which holds almost all of the logic.
+- **Proxy:** a small separate program that lets mail apps reach the Worker.
+- **Access:** Cloudflare Access, part of Cloudflare Zero Trust. It signs people in to the web inbox.
+- **Zone:** Cloudflare's name for a domain managed in a Cloudflare account, together with its subdomains.
+
+## 2. Goals and non-goals
+
+Goals:
+
+- One deployment serves many domains and many mailboxes.
+- All mail and user data stay inside the owner's Cloudflare account. There is no central flaremail service, and the proxy stores nothing.
+- The web inbox, mail apps and the HTTP API all work on the same mail.
+- Creating a mailbox or an alias changes flaremail's own database only, never Cloudflare configuration.
+- There is no cost per mailbox.
+
+Non-goals:
+
+- Acting as a mail server towards the internet. flaremail never exchanges mail with other mail servers. Cloudflare does that in both directions. Importing mail reads an old account over IMAP, as a mail app would, and does not change this.
+- Domains that are outside the owner's Cloudflare account or that do not use Cloudflare DNS.
+- Bulk or marketing email.
+- Running the proxy on Cloudflare. That is not practical today, as [section 7.6](#76-why-the-proxy-is-not-on-cloudflare) explains.
+
+## 3. Architecture
+
+```text
+  a.com     b.com     c.com       domains in the owner's Cloudflare account
+    │         │         │         MX → Email Routing → rule: send to Worker
+    └─────────┼─────────┘
+              ▼
+     ┌──────────────────┐ ──► Directory (D1): domains, addresses, users, keys
+     │ flaremail Worker │ ──► Mailbox object (Durable Object), one per mailbox
+     │                  │ ──► Message store (R2): raw messages
+     │                  │ ──► Email Sending: outgoing mail
+     │                  │ ──► Queues: webhooks, delivery events
+     └──────────────────┘ ──► Import objects (Durable Objects) ──► other providers' IMAP servers
+        ▲     ▲     ▲
+        │     │     └── Proxy (IMAP, POP3, SMTP) ◄── mail apps
+        │     └──────── HTTP API                 ◄── other applications
+        └────────────── Web inbox ◄── Access     ◄── browsers
+```
+
+| Part           | Runs on                                       | Job                                                                                                                         |
+| -------------- | --------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Worker         | Cloudflare Workers                            | Receives mail from Email Routing, serves the HTTP API and the web inbox, sends through Email Sending, and processes queues. |
+| Directory      | D1                                            | Knows the domains, addresses, mailboxes, users and credentials.                                                             |
+| Mailbox object | Durable Objects, one per mailbox              | Holds one mailbox's folders, message index and search index, and notifies connected clients.                                |
+| Message store  | R2                                            | Holds every message as the exact bytes received or sent.                                                                    |
+| Queues         | Cloudflare Queues                             | Carry webhook deliveries and the delivery events that Email Sending reports.                                                |
+| Import object  | Durable Objects, one per import               | Signs in to an old account at another provider over IMAP and copies its mail into a mailbox ([section 5.6](#56-importing-mail)). |
+| Web inbox      | Static files served by the Worker             | A browser client of the HTTP API.                                                                                           |
+| Access         | Cloudflare Zero Trust                         | Signs people in to the web inbox. flaremail keeps no passwords.                                                             |
+| Proxy          | A Docker container on a server the owner runs | Translates IMAP, POP3 and SMTP into HTTP API calls. Stores nothing.                                                         |
+
+The one-click deploy creates the Worker and its storage. The owner then gives the Worker its two hostnames and puts Access in front of the web inbox ([section 10.2](#102-first-run-setup)). A deployment works without the proxy. It is needed only for mail apps.
+
+## 4. Data model
+
+### 4.1 Concepts
+
+| Concept      | Meaning                                                                                                                                                                                                                                                  |
+| ------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Domain       | A domain in the owner's Cloudflare account that flaremail has set up to receive and send mail. A subdomain counts as its own domain.                                                                                                                     |
+| Mailbox      | Where mail is stored. A mailbox has its own ID that never changes, so addresses can be added, renamed or removed without moving mail.                                                                                                                    |
+| Address      | `name@domain`, pointing at one or more mailboxes. This one concept covers a mailbox's main address, aliases (including aliases on other domains), shared addresses such as `support@` that feed several mailboxes, and an optional catch-all per domain. |
+| User         | A person who signs in to the web inbox through Access, known by the email address that Access reports. A user can open several mailboxes, and a shared mailbox can have several users. Roles are owner, domain administrator and member.                 |
+| App password | A generated password that lets one mail app open one mailbox through the proxy.                                                                                                                                                                          |
+| API key      | A generated key for other applications, limited to the whole deployment, one domain or one mailbox.                                                                                                                                                      |
+
+### 4.2 Directory (D1)
+
+The directory is a single D1 database. It is small, and it is read far more often than it is written.
+
+| Table             | Main columns                                                          | Notes                                                                              |
+| ----------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
+| `domains`         | `id`, `name`, `zone_id`, `status`, `catch_all_mailbox_id`             | One row per mail domain.                                                           |
+| `mailboxes`       | `id`, `display_name`, `status`, `quota_bytes`                         | The mail itself is not stored here.                                                |
+| `addresses`       | `id`, `local_part`, `domain_id`                                       | Unique on `local_part` plus `domain_id`.                                           |
+| `address_targets` | `address_id`, `mailbox_id`                                            | One address can feed several mailboxes.                                            |
+| `users`           | `id`, `email`, `role`, `last_sign_in_at`                              | `email` is the address the person signs in to Access with. There are no passwords. |
+| `mailbox_access`  | `user_id`, `mailbox_id`                                               | Which users may open which mailboxes.                                              |
+| `domain_admins`   | `user_id`, `domain_id`                                                |                                                                                    |
+| `app_passwords`   | `id`, `user_id`, `mailbox_id`, `label`, `secret_hash`, `last_used_at` |                                                                                    |
+| `api_keys`        | `id`, `label`, `secret_hash`, `scope_type`, `scope_id`, `permissions` |                                                                                    |
+| `webhooks`        | `id`, `scope_type`, `scope_id`, `url`, `signing_secret`, `events`     |                                                                                    |
+| `imports`         | `id`, `mailbox_id`, `account`, `host`, `status`, `job`                | Each import's progress, as its import object last reported it. No password.        |
+
+### 4.3 Mailbox object (Durable Object)
+
+Every mailbox has its own Durable Object with its own SQLite database. The Worker reaches it by mailbox ID (`getByName(mailboxId)`), never by email address.
+
+Reasons for one object per mailbox instead of one shared database:
+
+- **Isolation.** A query for one mailbox cannot read another mailbox's data, because that data is in a different database.
+- **No shared ceiling.** Each object can hold 10 GB, and it holds only the index. Message bodies are in R2. The number of objects is not limited on the Workers Paid plan.
+- **Ordering.** An object applies one write at a time. IMAP needs message numbers that only ever increase, and this provides them without locks.
+- **Live updates.** The object holds the open WebSockets for its mailbox and tells them when something changes. Idle sockets hibernate and are not billed for duration.
+- **Cost.** An object that is never used costs nothing.
+
+Cloudflare's [agentic-inbox](https://github.com/cloudflare/agentic-inbox) reference app uses the same layout.
+
+| Table        | Holds                                                                                                                                                         |
+| ------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `folders`    | Name, special role (inbox, sent, drafts, trash, junk, archive), `uid_validity`, `uid_next`.                                                                   |
+| `messages`   | Folder, `uid`, `modseq`, flags, received time, size, R2 key, header block, MIME structure, thread, and summary fields (sender, recipients, subject, snippet). |
+| `search`     | Full-text index (SQLite FTS5) over sender, recipients, subject and body text.                                                                                 |
+| `outbound`   | Messages sent from this mailbox: Cloudflare's message ID, recipients, delivery status.                                                                        |
+| `deliveries` | Keys of incoming messages already stored, so a retried delivery is not stored twice.                                                                          |
+| `imported`   | Keys of imported messages (account, folder and UID; Gmail's message ID; or a hash of a file's message), kept for good, so an import run again copies only what is new. |
+| `meta`       | Schema version, the mailbox's change counter, storage used, sends counted today.                                                                              |
+
+**Message IDs.** Every message has an ID such as `msg_3k9…`, random, like mailbox and domain IDs. It is what the API, the web inbox's addresses and webhooks use, and it stays the same when the message moves between folders. A conversation's `thread_id` is the ID of the message that started it.
+
+**Message numbering.** IMAP identifies a message by a UID that is unique within its folder and never reused. Each folder keeps `uid_next`, and a message takes that number when it enters the folder. Moving a message to another folder gives it a new UID there. `uid_validity` is fixed when the folder is created and tells mail apps that the UIDs they have cached are still valid.
+
+**Change counter.** The mailbox keeps one counter, `modseq`, that goes up on every change and is stamped on the row that changed. Any client can ask what changed since a given value. The web inbox and the API use this to sync, and it is what IMAP's CONDSTORE extension needs later.
+
+**Headers and structure in the index.** The header block and the MIME structure of each message are extracted once, when the message is stored, and kept in the index. Listing or syncing a folder therefore never reads R2. R2 is read only when a client asks for a body or an attachment.
+
+**Schema changes.** Each object records its schema version and upgrades itself the first time it runs after a new deploy.
+
+### 4.4 Message store (R2)
+
+One R2 bucket holds every message as the exact bytes that were received or sent, under `mailboxes/<mailbox_id>/<object_id>`.
+
+- A message delivered to several mailboxes is written once per mailbox, so deleting a mailbox means deleting its prefix.
+- Copying a message to another folder adds an index row that points at the same object. The object is deleted when the last row that points at it is removed.
+- The web inbox and the API get bodies and attachments by parsing the raw message when they are asked for, so there is one copy of every message. If parsing large messages on every read turns out to be slow, a parsed copy can be cached next to the raw one.
+
+## 5. Mail flows
+
+### 5.1 Receiving
+
+1. The sending server delivers the message to Cloudflare, because the domain's MX records point at Email Routing. Cloudflare rejects mail that fails both SPF and DKIM, mail that fails the sending domain's DMARC policy, and mail from block-listed IP addresses. It records its results in an `Authentication-Results` header.
+2. The domain's routing rule hands the message to the Worker's `email()` handler. The handler runs once for each recipient, so a message to three flaremail addresses arrives as three calls.
+3. The Worker lowercases the recipient, ignores a `+tag` suffix, and looks the address up in the directory. If the address is unknown, the message goes to the domain's catch-all mailbox when one is set. Otherwise the Worker calls `setReject`, and the sender gets a permanent failure.
+4. The Worker reads the raw message once (the stream can be read only once), extracts the header block, MIME structure and search text, and writes the raw message to R2 for each target mailbox.
+5. The Worker calls `deliver()` on each target mailbox object. In one transaction the object assigns the next UID in the inbox or junk folder, writes the index row and updates its counters. The call is keyed on the mailbox and the `Message-ID` (or a hash of the message when it has none), so a delivery that the sending server retries, or a message addressed to two of a mailbox's addresses, is stored once.
+6. If anything fails before the index row is written, the handler throws. Cloudflare then answers with a temporary failure, and the sending server retries later. An R2 object with no index row is harmless and is removed by a periodic sweep.
+7. The mailbox object tells connected clients about the new message, and the Worker puts a `message.received` event on a queue for webhooks. This work goes through a queue and not `ctx.waitUntil()`, because Cloudflare's documentation warns that `waitUntil` work can delay the reply to the sending server.
+
+A mailbox that is over its quota rejects new mail with a permanent "mailbox full" failure.
+
+### 5.2 Reading
+
+The web inbox, the proxy and other applications all read through the same HTTP API on the Worker ([section 8](#8-http-api)). The Worker checks the credential, works out which mailboxes it may open, and calls the mailbox object. Lists, flags, headers and search results come from the object's index. Bodies and attachments are streamed from R2.
+
+### 5.3 Sending
+
+Mail can be sent from three places: the web inbox, the HTTP API, and a mail app through the proxy's SMTP service. All three end at the same send endpoint on the Worker.
+
+1. **Authorize.** The From address must be an address that points at the mailbox the caller is signed in to. An API key can send only within its scope.
+2. **Limit.** Each mailbox has a daily send limit, counted in its mailbox object. Cloudflare's own daily sending quota is shared by the whole account, so one mailbox must not be able to use it up.
+3. **Prepare.** A message written in the web inbox or sent as JSON is passed to Email Sending as fields. A message that arrives already composed, from a mail app or as raw MIME through the API, is sent as raw MIME so that it goes out as written. The Worker removes its `Bcc` header and any header that Email Sending refuses, and checks that `From` and `Message-ID` are present.
+4. **Send.** The Worker calls the Email Sending binding. Cloudflare signs the message for the domain and delivers it. A message can have at most 50 recipients and be at most 25 MiB.
+5. **Record.** The mailbox object stores Cloudflare's message ID, the recipients and a status in `outbound`, so that later delivery events can be matched to the message.
+6. **Keep a copy.** Sends from the web inbox and the API are saved to the Sent folder by the Worker. Sends from a mail app are not, because mail apps save their own copy to Sent over IMAP, and a second copy would be a duplicate.
+
+### 5.4 Delivery results and bounces
+
+Email Sending reports what happened to each message as events: delivered, deferred, bounced, failed, rejected and complained. Each sending domain has an event subscription that puts these events on a queue. The Worker reads the queue, finds the mailbox from the sender address, updates the `outbound` row and triggers webhooks. For a bounce or a failure it also puts a delivery-failure notice in the sender's inbox, so that a person using a mail app sees that the message did not arrive.
+
+flaremail changes two Email Sending settings on every domain it sets up:
+
+- **Drop suppressed recipients** is turned on. Cloudflare keeps a list of addresses that bounced or complained. By default, a message with one such recipient fails for all of its recipients. With this setting on, the others are delivered, and flaremail reports the ones that were dropped.
+- **Email preview** is turned off. It is on by default for new sending domains and keeps a preview of each message in Cloudflare's logs for about seven days, which a mailbox product should not do.
+
+### 5.5 Junk mail
+
+Cloudflare filters incoming mail by authentication and IP block lists. Its documentation describes no filtering by content. The first version of flaremail decides what is junk from two things: the `Authentication-Results` header that Cloudflare adds, and each mailbox's lists of blocked and allowed senders. A message judged to be junk is stored in the Junk folder. It is never rejected for that reason.
+
+Cloudflare's guidance is to read only the first `Authentication-Results` header in the raw message and to check that it names `mx.cloudflare.net`, because a sender can add fake ones below it.
+
+### 5.6 Importing mail
+
+People moving to flaremail bring their old mail in one of two ways. Both run inside the owner's Cloudflare account, so the old account's password and mail pass through no other service.
+
+**From an account, over IMAP.** A Worker can open outgoing TCP connections (`connect()`, with TLS or STARTTLS), so the Worker itself signs in to the old provider as a mail app would. The person picks the provider (Gmail, Yahoo, AOL, iCloud, Fastmail, Zoho, or any IMAP server) and enters an app password.
+
+1. `POST …/imports` signs in once, so a wrong password is reported at once. It then creates an import object, a Durable Object of its own keyed by import ID, which keeps the settings, the password and its place in each folder, and records the job in the directory's `imports` table.
+2. The object works from its alarm, in runs of up to a minute or 150 MB. Each run signs in, imports, saves its place and schedules the next run a second later. Every save also updates the directory row, which the web inbox polls for progress.
+3. The first run decides which folders to read. Gmail is read from All Mail only, with each message's labels (`X-GM-LABELS`), because its label folders would repeat the same mail; the labels choose the one flaremail folder each message goes to (Spam, Trash, Drafts, Sent, Inbox, the first label of the person's own, otherwise Archive). Other providers' folders are matched to flaremail's role folders by their `SPECIAL-USE` attributes, then by common names, and the rest keep their names. Virtual folders (`\All`, `\Flagged`) are skipped; Spam and Trash are skipped unless the person asks for them.
+4. In each folder the object reads read-only (`EXAMINE`, `BODY.PEEK`), so nothing changes at the old provider. It asks for UIDs above the last one it finished, fetches flags, dates and `Message-ID` for 200 at a time, and asks the mailbox object which of them it already has. It downloads the rest in groups of up to 25 messages or 8 MB, parses them, writes them to R2, and stores each group in one mailbox transaction (`importMessages`) that assigns UIDs, keeps the read, answered, starred and draft flags, checks the quota and notifies connected clients once.
+
+Imported mail is stored quietly: no webhooks, no Junk check, no sender lists. Messages keep the date the old provider received them. Messages over 25 MiB, and any that cannot be read as a message, are skipped and counted.
+
+**From a file.** The web inbox reads an `.mbox` export (Google Takeout, Apple Mail, Thunderbird) or `.eml` files in the browser, one message at a time, so a file of many gigabytes is never held in memory. It undoes mboxrd's `>From` escaping, takes each message's date from its `From ` line, and uploads four messages at a time to `POST …/imports/messages`. Messages from Takeout carry their Gmail labels (`X-Gmail-Labels`) and are placed by them as above; read and starred state come from those labels or from Thunderbird's and mbox's status headers. The browser remembers how far it got in each file, so an interrupted upload continues where it stopped.
+
+**Duplicates.** The mailbox object records a key for every imported message in its `imported` table: the account, folder, UIDVALIDITY and UID, Gmail's message ID, or a hash of a file's message. A message is also a duplicate when one with the same `Message-ID` is already in the folder it would go to, which catches mail that was forwarded to flaremail before the move and a provider that resets its UIDs. Running an import again therefore copies only what is new.
+
+**Failures.** A refused sign-in or a full mailbox stops the import. A provider that limits downloads, as Gmail does per day, pauses it for an hour. Other failures retry after 1, 2, 5, 15, 30 and 60 minutes, then stop the import. A run that ends without saving, for example because one message used up the run's CPU or memory, is noticed by the next run, which then goes one message at a time; after three such runs it skips that message. An import that is stopped or finished deletes its object's storage, password included; the directory keeps its summary.
+
+**Microsoft.** Outlook.com and Microsoft 365 do not accept password sign-in from other services, and OAuth would need an application registered with Microsoft. The first version leaves them out and tells people to drag their folders across in a mail app connected to both accounts.
+
+*Not yet tested:* sign-in, error reporting and STARTTLS were checked against Gmail, Yahoo, iCloud and GMX with made-up accounts, and the import itself against a simulated IMAP server. A full import from a real account, including Gmail's download limit on a large mailbox, has not been run.
+
+## 6. Domains
+
+### 6.1 Adding a domain
+
+The owner picks a domain in the admin screen. The Worker then calls the Cloudflare API with a token that the owner supplied during setup:
+
+1. Check that the domain is in this account, uses Cloudflare DNS, and has no MX records that point elsewhere. Email Routing needs sole control of the domain's MX records and refuses to turn on otherwise.
+2. Turn on Email Routing. Cloudflare adds and locks the MX, SPF and DKIM records.
+3. Set the domain's catch-all rule to send to the Worker.
+4. Turn on Email Sending. Cloudflare adds bounce-handling records on `cf-bounce.<domain>`, a DKIM key, and a DMARC record (`p=reject`) if the domain has none.
+5. Apply the two sending settings from [section 5.4](#54-delivery-results-and-bounces) and create the event subscription.
+6. Add the domain to the directory.
+
+Two things need the owner's attention, and the admin screen shows them:
+
+- If the domain already has an SPF record, Cloudflare does not merge its entry into it. The owner adds the `include` by hand.
+- The DMARC record that Cloudflare adds tells receiving servers to reject mail that is not authenticated for this domain. If another service also sends mail for the domain, the owner must first make sure that its mail passes DMARC.
+
+An owner who does not want to give flaremail an API token can do steps 1 to 5 in the Cloudflare dashboard and then add the domain to the directory.
+
+### 6.2 Subdomains
+
+Cloudflare allows a catch-all rule only on a zone's apex domain (`example.com`, not `team.example.com`). For a subdomain, flaremail creates one routing rule per address and removes it when the address is deleted. A domain can have 200 rules, and a zone can have 30 mail domains, counting the apex.
+
+### 6.3 Removing a domain
+
+Removing a domain turns off its routing rules and deletes its addresses from the directory. Mailboxes are kept until they are deleted themselves, because a mailbox can have addresses on other domains.
+
+## 7. The proxy
+
+### 7.1 What it does
+
+Mail apps speak IMAP, POP3 and SMTP over raw TCP connections, which a Worker cannot accept directly. The proxy is a small program that accepts those connections and turns each command into a call to the Worker's HTTP API.
+
+The proxy is not a mail server. Incoming mail goes to Cloudflare and outgoing mail leaves through Cloudflare, so the proxy's server needs no port 25, no reverse DNS and no sending reputation. It keeps no mail, no database and no Cloudflare credentials.
+
+### 7.2 Setting it up
+
+1. Add a DNS record such as `mail.example.com` that points at the server. It must be DNS only (not proxied), because Cloudflare's HTTP proxy does not carry mail ports.
+2. Run the container with two settings: its own hostname and the Worker's API hostname ([section 8.1](#81-hostnames)). Open ports 993 (IMAP), 995 (POP3), 465 and 587 (SMTP), and port 80, which the proxy uses to obtain and renew its own Let's Encrypt certificate.
+3. In a mail app, enter that hostname as the server, the full email address as the username, and an app password created in the web inbox.
+
+Users on every domain use the same server name. The email address in the login is what selects the domain and the mailbox.
+
+```sh
+docker build -t flaremail/proxy apps/proxy
+docker run -d --name flaremail-proxy --restart unless-stopped \
+  -p 993:993 -p 995:995 -p 465:465 -p 587:587 -p 80:80 \
+  -e PROXY_HOSTNAME=mail.example.com \
+  -e FLAREMAIL_API_URL=https://mailapi.example.com \
+  -v flaremail-proxy:/data \
+  flaremail/proxy
+```
+
+Every setting, and running it with a certificate you already have, is in [`apps/proxy/README.md`](../apps/proxy/README.md).
+
+### 7.3 A session
+
+```text
+Mail app              Proxy                   flaremail Worker
+   │                     │                           │
+   │─ TLS, LOGIN ───────►│─ POST /v1/sessions ──────►│ check app password
+   │                     │◄─ token for one mailbox ──│
+   │─ FETCH / RETR ─────►│─ GET messages ───────────►│ mailbox index + R2
+   │◄─ message ──────────│◄─ headers, raw body ──────│
+   │─ IDLE ─────────────►│═ WebSocket ══════════════►│ pushes "new mail"
+   │─ SMTP send ────────►│─ POST send (raw MIME) ───►│ Email Sending
+```
+
+- **Login.** The proxy passes the address and app password to the Worker and gets back a short-lived token for that one mailbox. It keeps the login in memory for the life of the connection and renews the token when it expires. Revoking an app password therefore cuts off open connections within minutes.
+- **Reading.** Each IMAP or POP3 command becomes an API call. The proxy keeps only per-connection state in memory, such as the selected folder and IMAP's sequence numbers.
+- **New mail.** While a mail app waits in IMAP `IDLE`, the proxy holds a WebSocket to the mailbox object and relays its change events.
+- **Sending.** The proxy hands the raw message and its recipients to the Worker's send endpoint.
+
+### 7.4 Protocol mapping
+
+| The mail app sends                                                        | The proxy does                                                                                                        |
+| ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- |
+| IMAP `LOGIN` or `AUTHENTICATE PLAIN`, POP3 `USER` and `PASS`, SMTP `AUTH` | Calls `POST /v1/sessions` and keeps the token in memory. Logins are accepted only over TLS.                           |
+| IMAP `LIST`, `CREATE`, `RENAME`, `DELETE`                                 | Calls the folder endpoints.                                                                                           |
+| IMAP `SELECT`, `STATUS`                                                   | Reads the folder's counters and UID list.                                                                             |
+| IMAP `FETCH` of flags, sizes, headers or structure                        | Reads the index. R2 is not touched.                                                                                   |
+| IMAP `FETCH` of a body or a part, POP3 `RETR` and `TOP`                   | Streams the raw message from R2 through the Worker.                                                                   |
+| IMAP `STORE`, `COPY`, `MOVE`, `EXPUNGE`, POP3 `DELE`                      | Calls the flag, copy, move and delete endpoints.                                                                      |
+| IMAP `APPEND`                                                             | Uploads a raw message into a folder.                                                                                  |
+| IMAP `SEARCH`                                                             | Calls the search endpoint.                                                                                            |
+| IMAP `IDLE`                                                               | Holds a WebSocket to the mailbox object.                                                                              |
+| SMTP `MAIL`, `RCPT`, `DATA`                                               | Calls the send endpoint with the raw message and its recipients. Refuses more than 50 recipients or more than 25 MiB. |
+
+The first version supports IMAP4rev1 with the IDLE, UIDPLUS, MOVE and SPECIAL-USE extensions, POP3 with `UIDL` and `TOP`, and SMTP submission with `AUTH PLAIN` and `AUTH LOGIN`. CONDSTORE and QRESYNC can follow, because the index already keeps `modseq`.
+
+POP3 sees only the inbox. The list of messages is fixed at login, and `DELE` moves a message to Trash when the session ends.
+
+### 7.5 Operating notes
+
+- **It holds nothing durable.** The only thing on its disk is its TLS certificate. It can be replaced at any time, and two can run behind the same name.
+- **If it stops, nothing is lost.** Mail apps cannot connect, but mail keeps arriving and the web inbox and the API keep working.
+- **It sees traffic in the clear.** It ends the TLS connection from the mail app, so passwords and messages pass through it. It must run on a server the owner controls.
+- **First sync of a large mailbox is the slow case.** Every command is a round trip to the Worker, so the proxy batches requests and streams bodies.
+
+### 7.6 Why the proxy is not on Cloudflare
+
+A Worker can receive a raw TCP connection only through a Spectrum application, and that feature is in public beta. As of 2026-12-07:
+
+- Spectrum is not available on Free zones.
+- A Pro or Business zone can have one Spectrum application that targets a Worker, on one port.
+- Below Spectrum Enterprise, Spectrum passes TLS through untouched, and a Worker cannot perform the TLS handshake itself. A Cloudflare Container would have to sit behind the Worker to do it.
+
+IMAP, POP3 and SMTP need at least three ports, so this route would take three paid zones or Spectrum Enterprise. That does not fit a product that should work on a Free zone. Because the proxy needs only the HTTP API, the same program could later run in a Cloudflare Container if these limits loosen.
+
+## 8. HTTP API
+
+The web inbox, the proxy and other applications use one API. It is JSON over HTTPS under `/v1`.
+
+### 8.1 Hostnames
+
+The Worker answers on two hostnames. Both are Custom Domains of the Worker, in a zone in the owner's account.
+
+| Hostname | Example               | In front of it        | Serves                                         | Accepts                        |
+| -------- | --------------------- | --------------------- | ---------------------------------------------- | ------------------------------ |
+| Web      | `webmail.example.com` | An Access application | The web inbox, and the API calls that it makes | Only the Access token          |
+| API      | `mailapi.example.com` | Nothing               | The API under `/v1`                            | Only API keys and proxy tokens |
+
+There are two because Access stops every request that has not signed in through a browser, and the proxy and other applications cannot do that. Access service tokens would let them through, but then every application and every proxy would need a second credential that cannot be limited to one mailbox. Cloudflare's switch that puts Access in front of a whole Worker does not help: it covers every hostname of the Worker, including `workers.dev`, and it refuses WebSocket upgrades with a `403`. flaremail therefore uses an ordinary Access application on the web hostname alone. Such an application must be on a domain in a zone in the account, so the web inbox cannot be served from `workers.dev`.
+
+The Worker decides by hostname which credential it accepts, and never accepts both kinds on the same hostname. Any hostname other than the web hostname, including `workers.dev`, behaves as the API hostname and does not serve the web inbox.
+
+### 8.2 Web sign-in
+
+Access signs people in. flaremail decides what each of them can open.
+
+- **Who gets in.** The Access application's policy decides who can reach the web hostname. flaremail then looks the person up in `users`. Someone who passes Access but has no flaremail user sees a page that says so. This differs from agentic-inbox, where anyone who passes Access can open every mailbox.
+- **Checking the token.** On every request, Access adds a signed token in the `Cf-Access-Jwt-Assertion` header. The Worker verifies it with the public keys at `https://<team>.cloudflareaccess.com/cdn-cgi/access/certs`, checks the issuer, the application's audience tag (`aud`) and the expiry time, and reads the person's address from the `email` claim. Access rotates its signing key every six weeks, so the Worker caches the keys and fetches them again when a token names a key it does not have.
+- **Failing closed.** The Worker does not assume that Access is in front of it. A request without a valid token is refused, and until the team domain and audience tag are configured, every request to the web hostname is refused. A missing or misconfigured Access application therefore lets nobody in, not everybody.
+- **Adding and removing people.** The owner adds a person in flaremail by email address and adds the same address to the Access policy. Doing the second step automatically is [open question 10](#12-open-questions). Access takes a seat for each person at their first sign-in ([section 11](#11-cloudflare-limits-that-shape-the-design)).
+- **Identity providers.** A new Zero Trust organization signs people in with their Cloudflare account, limited to members of the owner's Cloudflare account. That is enough for the owner. Everyone else needs another identity provider, such as one-time PIN by email, Google or GitHub. [Section 9](#9-security) describes a risk with one-time PIN.
+- **Cross-site requests.** The browser sends Access's `CF_Authorization` cookie with requests to the web hostname, and the cookie's `SameSite` setting defaults to `None`. A page on another site could therefore make the browser send a request that Access lets through. The Worker refuses any request that changes something, and any WebSocket upgrade, unless its `Origin` is the web hostname. The owner also sets the application's cookie to `SameSite=Lax` and `HttpOnly`.
+- **Sessions.** An Access session lasts 24 hours unless the policy or the application sets another length. When it ends, the web inbox's API calls fail, and the web inbox reloads the page so that Access can sign the person in again. Signing out goes to `/cdn-cgi/access/logout` on the web hostname, which ends the person's Access session for every application in the account.
+
+### 8.3 Credentials
+
+| Credential     | Used by                                           | Can reach                                                                                                  |
+| -------------- | ------------------------------------------------- | ---------------------------------------------------------------------------------------------------------- |
+| Access sign-in | The web inbox, on the web hostname                | The mailboxes the signed-in user has access to, plus admin functions for owners and domain administrators. |
+| API key        | Other applications, on the API hostname           | The whole deployment, one domain or one mailbox, with read, send or manage permission.                     |
+| App password   | Mail apps, through the proxy, on the API hostname | One mailbox. The proxy exchanges it for a short-lived token.                                               |
+
+### 8.4 Endpoints
+
+| Area         | Method and path                                                        | Purpose                                                                                                                           |
+| ------------ | ---------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| Domains      | `GET`, `POST /v1/domains`; `DELETE /v1/domains/{domain}`               | List, add and remove mail domains.                                                                                                |
+| Mailboxes    | `GET`, `POST /v1/mailboxes`; `PATCH`, `DELETE /v1/mailboxes/{mailbox}` | List, create, change and delete mailboxes.                                                                                        |
+| Addresses    | `GET`, `POST /v1/addresses`; `DELETE /v1/addresses/{address}`          | Point an address or alias at one or more mailboxes.                                                                               |
+| Users        | `GET`, `POST /v1/users`; `PATCH`, `DELETE /v1/users/{user}`            | Add people by the email address they sign in to Access with, and set their role and the mailboxes they can open.                  |
+| Folders      | `GET`, `POST /v1/mailboxes/{mailbox}/folders`                          | List and create folders.                                                                                                          |
+| Messages     | `GET /v1/mailboxes/{mailbox}/messages`                                 | List, search, or fetch what changed since a counter value.                                                                        |
+|              | `GET /v1/mailboxes/{mailbox}/messages/{message}`                       | Headers, text, HTML and attachment list. Adding `/raw` returns the original bytes, and `/attachments/{n}` returns one attachment. |
+|              | `PATCH`, `DELETE /v1/mailboxes/{mailbox}/messages/{message}`           | Change flags, move to another folder, delete.                                                                                     |
+|              | `POST /v1/mailboxes/{mailbox}/messages`                                | Store a raw message in a folder. Used for drafts and IMAP `APPEND`.                                                               |
+| Imports      | `GET`, `POST /v1/mailboxes/{mailbox}/imports`; `GET`, `DELETE …/imports/{import}` | Copy mail from another provider's account over IMAP, and follow or stop the import ([section 5.6](#56-importing-mail)). |
+|              | `POST /v1/mailboxes/{mailbox}/imports/messages`                        | Store one message from an export file, recognizing one already imported.                                                          |
+| Sending      | `POST /v1/mailboxes/{mailbox}/send`                                    | Send as one of the mailbox's addresses, from JSON fields or raw MIME.                                                             |
+| Live updates | `GET /v1/mailboxes/{mailbox}/events`                                   | A WebSocket that reports changes as they happen.                                                                                  |
+| Webhooks     | `GET`, `POST /v1/webhooks`; `DELETE /v1/webhooks/{webhook}`            | Register a URL to be called when events occur.                                                                                    |
+| Credentials  | `POST /v1/sessions`; `/v1/app-passwords`; `/v1/api-keys`               | Exchange an app password for a proxy token, and create or revoke app passwords and API keys.                                      |
+
+Message paths include the mailbox because messages live in per-mailbox storage. The Worker needs the mailbox ID to find the right mailbox object.
+
+[docs/api.md](api.md) is the complete reference, with request and response shapes.
+
+### 8.5 Webhooks
+
+A webhook is registered for the whole deployment, one domain or one mailbox. The events are `message.received`, `message.delivered`, `message.bounced`, `message.failed` and `message.complained`.
+
+- The payload carries IDs and a summary (sender, recipients, subject), not the message body. The application fetches the body through the API if it needs it. Queue messages are limited to 128 KB, and this also keeps mail content out of third-party logs.
+- Each call is signed with the webhook's secret over a timestamp and the body, so the receiver can verify it.
+- Calls are delivered through a queue and retried with a delay when the receiver fails. A receiver can get the same event more than once and should handle that.
+
+### 8.6 Conventions
+
+- Authentication is a bearer token for API keys and proxy tokens on the API hostname, and the Access token on the web hostname.
+- Lists are paged with a cursor.
+- `POST .../send` accepts an `Idempotency-Key` header, so a retried request does not send twice.
+- Errors have a stable code and a readable message. Email Sending's error codes, such as a reached daily limit or a suppressed recipient, are mapped to these.
+- Breaking changes get a new version prefix. An older proxy keeps working against a newer Worker within `/v1`.
+
+## 9. Security
+
+- **Mailbox isolation.** Every request is resolved to a credential, then to the mailbox IDs that credential may open, then to those mailbox objects. No query spans mailboxes. R2 keys start with the mailbox ID.
+- **Credentials.** App passwords and API keys are random values that flaremail generates, shows once and stores as hashes. flaremail has no user passwords, because people sign in through Access.
+- **Sign-in.** Access signs people in to the web inbox, and the Worker verifies Access's token on every request instead of trusting that Access is in front ([section 8.2](#82-web-sign-in)). A new deployment cannot be claimed by a stranger who finds its URL first: the owner's email address is set at deploy time, and only that person, signed in through Access, can create the owner account.
+- **One-time PIN to a flaremail address.** With one-time PIN, Access emails a code to the address the person signs in with. If that address is on one of the deployment's own domains, anyone who can read the mailbox it reaches can sign in as that person. That includes the other users of a shared address and, for an address that does not exist, whoever reads the domain's catch-all mailbox. People should sign in with an address outside flaremail or with another identity provider. The admin screen warns when a user's sign-in address is on one of the deployment's domains.
+- **Login throttling.** Failed app-password logins are counted in 15-minute windows: 10 for one address from one client IP address, 30 from one client IP address, 100 for one address, and 1,000 from the proxy's own IP address. Counting the address and the client together means a device that keeps retrying an old password does not lock out the user's other devices. App passwords carry about 79 bits of randomness, so the per-address limit only has to stop guessing spread over many addresses. The proxy passes the mail app's IP address to the Worker for this. Web sign-in goes through Access, not through flaremail.
+- **Sending.** The From check in [section 5.3](#53-sending) stops one mailbox from sending as another. The per-mailbox daily limit protects the account's shared sending quota and reputation.
+- **The proxy.** A compromised proxy can read what passes through it while it is compromised. It cannot read other mailboxes, because it has no credential of its own.
+- **Cloudflare API token.** It is stored as a Worker secret, used only for domain setup, and should be limited to the zones flaremail manages.
+- **Passwords for imports.** The app password for an old account is sent to the owner's Worker and kept in that import's own Durable Object, never in the directory or a log, and only until the import ends. Importing needs the `manage` permission on the mailbox. The Worker connects only to the host the person names, never on port 25.
+- **HTML mail.** The web inbox sanitizes HTML, shows it in a sandboxed frame, and blocks remote images until the user allows them.
+
+## 10. Deployment and operations
+
+### 10.1 One-click deploy
+
+The repository carries a Deploy to Cloudflare button. Clicking it copies the repository into the owner's GitHub or GitLab account, builds it with Workers Builds, and creates the resources named in the Worker's configuration: the D1 database, the R2 bucket, the Durable Object classes and the queues. The deploy script applies D1 migrations before it deploys. The button does not create Custom Domains or the Access application, because both depend on the owner's own domain. [Section 10.2](#102-first-run-setup) covers them.
+
+The button has two constraints that affect the repository:
+
+- The repository must be public on GitHub or GitLab.
+- Monorepos are only partly supported. The directory that the button points at must be self-contained, including its dependencies. [Section 13](#13-repository-layout) covers what that means here.
+
+### 10.2 First-run setup
+
+1. Deploy with the button. It asks for the owner's email address, `OWNER_EMAIL`.
+2. Add the web hostname and the API hostname to the Worker as Custom Domains ([section 8.1](#81-hostnames)).
+3. In Cloudflare Zero Trust, create a self-hosted Access application for the web hostname, with an Allow policy that includes the owner's email address. Set its cookie to `SameSite=Lax` and `HttpOnly`.
+4. Set the Worker's variables `WEB_HOSTNAME`, `ACCESS_TEAM_DOMAIN` and `ACCESS_AUD`, the application's audience tag. Until they are set, the web hostname refuses every request.
+5. Open the web hostname and sign in through Access. The Worker creates the owner account for `OWNER_EMAIL` and for no other address.
+6. Optionally set a Cloudflare API token as the Worker secret `CF_API_TOKEN`, so that flaremail sets up domains itself. Without it, each domain is set up by hand in the dashboard, following the steps the web inbox lists.
+7. Add the first domain and create the first mailbox.
+8. Before adding other people, add an identity provider that they can use ([section 8.2](#82-web-sign-in)).
+9. Start the proxy with the API hostname, if mail apps are needed.
+
+### 10.3 Plan and cost
+
+flaremail needs the Workers Paid plan. On the Free plan, Email Sending delivers only to verified addresses, and a Worker gets 10 ms of CPU time per request, which is tight for parsing mail. Access works on the Zero Trust Free plan for up to 50 people.
+
+| Item              | Cost on 2026-12-07                                                                                                                                                                                                  |
+| ----------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Workers Paid plan | $5 a month minimum. Includes 10 million requests and 30 million CPU milliseconds a month.                                                                                                                           |
+| Incoming mail     | No charge from Email Routing. The Worker's requests count towards the plan.                                                                                                                                         |
+| Outgoing mail     | 3,000 messages a month included, then $0.35 per 1,000.                                                                                                                                                              |
+| R2                | 10 GB of storage free, then billed per GB.                                                                                                                                                                          |
+| Durable Objects   | 5 GB of SQLite storage included, then $0.20 per GB a month. 1 million requests a month included, then $0.15 per million. Running time beyond an included amount is also billed. Idle objects are not billed for it. |
+| Queues            | 1 million operations a month included, then $0.40 per million.                                                                                                                                                      |
+| Access            | Zero Trust Free plan: 50 users. Above that, the pay-as-you-go plan is $7 per user a month. API keys and app passwords do not count as users.                                                                        |
+| Proxy             | Any small Linux server with a public IP address.                                                                                                                                                                    |
+
+### 10.4 Updates
+
+- **Worker.** The owner updates their copy of the repository and Workers Builds redeploys. D1 migrations run in the deploy script, and each mailbox object upgrades its own schema when it next runs.
+- **Proxy.** The owner pulls the new image.
+
+### 10.5 Backup and export
+
+- Any mail app connected over IMAP can copy all mail out.
+- Each mailbox object's database can be restored to any point in the last 30 days. This is a Durable Objects feature.
+- Raw messages in R2 are not covered by that. A message removed from R2 is gone, so emptying Trash is final.
+
+## 11. Cloudflare limits that shape the design
+
+Values are as documented on 2026-12-07.
+
+| Limit                             | Value                                                                                                                                                               | What it means for flaremail                                                                                                 |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| Message size, in and out          | 25 MiB                                                                                                                                                              | Cloudflare refuses larger mail before flaremail sees it.                                                                    |
+| Recipients per outgoing message   | 50                                                                                                                                                                  | The proxy and the API refuse more.                                                                                          |
+| Outgoing mail on Workers Free     | Verified addresses only                                                                                                                                             | Workers Paid is required.                                                                                                   |
+| Daily sending quota               | Starts low for a new account and grows with reputation. The figure is not published.                                                                                | It is shared by all domains and mailboxes, so flaremail keeps its own per-mailbox limit.                                    |
+| Intended use of Email Sending     | Cloudflare describes it as transactional email                                                                                                                      | Person-to-person mailbox use is not addressed. See section 12.                                                              |
+| Catch-all rule                    | Apex domain only                                                                                                                                                    | Addresses on a subdomain need one rule each.                                                                                |
+| Routing rules per domain          | 200                                                                                                                                                                 | A subdomain can have at most 200 addresses.                                                                                 |
+| Mail domains per zone             | 30, counting the apex domain                                                                                                                                        | Limits the number of subdomains used for mail.                                                                              |
+| MX records                        | Email Routing needs sole control                                                                                                                                    | A domain cannot split its mail with another provider.                                                                       |
+| Verified destination addresses    | 200 per account                                                                                                                                                     | Forwarding to outside addresses with `message.forward()` is limited to these.                                               |
+| Durable Object storage            | 10 GB per object                                                                                                                                                    | This is the per-mailbox index limit. Bodies are in R2.                                                                      |
+| D1 database size                  | 10 GB                                                                                                                                                               | Ample for the directory.                                                                                                    |
+| Worker memory                     | 128 MB                                                                                                                                                              | A 25 MiB message can be held in memory and parsed.                                                                          |
+| Queue message size                | 128 KB                                                                                                                                                              | Webhook events carry IDs and summaries, not bodies.                                                                         |
+| Rate Limiting binding             | Approximate, counted separately in each Cloudflare location, windows of 10 or 60 seconds                                                                            | Usable for coarse flood control only. Strict limits are counted in the mailbox object.                                      |
+| Access users on Zero Trust Free   | 50. A person takes a seat at their first sign-in and keeps it until removed from the Zero Trust organization. When all seats are taken, further people are blocked. | At most 50 people can use the web inbox for free, counting anyone who signs in to other Access applications in the account. |
+| Access in front of a whole Worker | Covers every hostname of the Worker, including `workers.dev`. Refuses WebSocket upgrades with a `403`.                                                              | Not used. An Access application covers the web hostname only.                                                               |
+| Access application domain         | Must be in an active zone in the account                                                                                                                            | The web inbox needs a custom domain and cannot be served from `workers.dev`.                                                |
+| Inbound TCP to a Worker           | Only through Spectrum, in beta. Not on Free zones. One application and one port on Pro or Business.                                                                 | The proxy runs outside Cloudflare.                                                                                          |
+| Deploy to Cloudflare button       | Public GitHub or GitLab repository. The deployed directory must be self-contained.                                                                                  | Shapes the repository layout.                                                                                               |
+
+## 12. Open questions
+
+### To test first
+
+The design rests on these, and the documentation does not settle them.
+
+1. **One Worker for several domains.** The rule format allows it, but Cloudflare's documentation never shows one Worker receiving mail for more than one domain. Test with two zones before building anything else.
+2. **The Worker action in the routing API.** The API reference does not say whether the action's value is the Worker's name or another identifier.
+3. **Raw sending.** For a raw MIME message, the documentation does not say whether the binding accepts several recipients in one call, whether the message's own `Message-ID` is kept, or whether the header allowlist that applies to SMTP also applies. If the binding takes one recipient at a time, Cloudflare's `send_raw` REST endpoint, which takes a list, is the fallback. Mail apps add many headers of their own, such as Outlook's `Thread-Index`, so the Worker may have to remove some. *As built:* the Worker sends raw MIME through `send_raw` when it has an API token and an account ID, and otherwise through the binding with one call per recipient. It keeps a short list of standard headers plus `X-*`, `Content-*` and threading headers, and drops the rest, including `Bcc`. Wrangler's local simulator gave the message a new `Message-ID`; what production does is still to be tested.
+4. **Delivery events and bounces.** One sentence in the event documentation says that events are published for mail to verified destination addresses, while its examples show other recipients. Another page says that a hard bounce sends a notification to the sender address. Find out what a mailbox user actually receives.
+5. **API token permissions.** The permission needed to turn Email Routing on for a domain is not named. `Email Routing Rules Write` and `Email Sending Write` are named for rules and for sending.
+6. **Deploy button.** Confirm that it handles this repository's layout, the `send_email` binding and queue consumers, and that it asks for `OWNER_EMAIL`. Its documentation describes Wrangler projects and does not mention Cloudflare's newer `cf` CLI, so the Worker should use a Wrangler configuration unless that is confirmed.
+7. **Access in front of the web hostname.** Cloudflare's documentation recommends an Access application on a hostname for Workers that use WebSockets, but does not say outright that upgrades pass through one. Test the web inbox's live updates through it. Also test whether the Worker's `ctx.access` is filled in for such an application. If it is, the Worker can read the person's identity from it instead of verifying the token itself.
+
+### To decide
+
+8. **Whether Cloudflare accepts mailbox use of Email Sending.** Cloudflare describes the service as transactional and does not say whether ordinary person-to-person mail is acceptable. Together with the beta status and the unpublished daily quota, this is the largest risk to the product. Ask Cloudflare before building the sending side.
+9. **Proxy language.** Go has an IMAP server library with a pluggable storage layer (`emersion/go-imap`, whose v2 server package was in beta when checked) and an SMTP server library from the same author. A search found no clearly maintained IMAP server library for Node.js, so a TypeScript proxy would mean writing and maintaining the IMAP protocol layer in this repository. Recommendation: Go, accepting a second language in the repository. *As built:* the first version follows this recommendation, in Go with `emersion/go-imap` v2 and `emersion/go-smtp` (`apps/proxy`).
+10. **Keeping Access in step with flaremail's users.** Adding a person in flaremail does not let them past Access, and removing them does not free their Access seat. Through the Cloudflare API, flaremail could keep one reusable Access policy that lists every user's address, and remove departed users from the Zero Trust organization. That needs Access permissions on the owner's API token. Without a token, both steps stay manual.
+11. **Junk filtering.** Authentication results and sender lists will not catch authenticated spam. Content scoring, for example with Workers AI, is a later addition.
+12. **Forwarding to outside addresses.** `message.forward()` reaches only verified destination addresses, 200 per account. Re-sending through Email Sending is the alternative. It counts as outgoing mail, and the From address has to be rewritten for the forwarded message to pass DMARC.
+13. **Mail app auto-configuration.** flaremail could publish per-domain records so that mail apps find the server without the user typing it.
+14. **Caching parsed messages.** See [section 4.4](#44-message-store-r2).
+15. **Importing from Microsoft accounts.** It needs OAuth: an application registered with Microsoft, either by each owner in their own tenant (more setup, but nothing shared) or once by the project (simpler, but a shared registration that every deployment depends on). See [section 5.6](#56-importing-mail).
+
+## 13. Repository layout
+
+The repository is a pnpm and Turborepo workspace.
+
+```text
+apps/
+  worker/   the Worker: email handler, HTTP API, mailbox object, import object,
+            queue consumers
+  web/      web inbox: React with TanStack Router and TanStack Query, built by Vite
+            into apps/web/dist, which the Worker serves as static assets
+  proxy/    IMAP, POP3 and SMTP proxy in Go, shipped as a Docker image
+packages/
+  api/      API request and response types shared by the Worker and its clients
+docs/
+  system-design.md
+  api.md
+wrangler.jsonc   the Worker's configuration
+```
+
+The Deploy to Cloudflare button needs the directory it points at to be self-contained. The Worker's `wrangler.jsonc` therefore sits at the repository root, and the button points at the root: the whole workspace is the self-contained directory. Its `deploy` script builds the web inbox, applies D1 migrations and deploys, and Wrangler bundles `packages/api` into the Worker. Whether Workers Builds installs a pnpm workspace this way is still part of open question 6.
+
+## References
+
+Cloudflare Email Service:
+
+- [Limits](https://developers.cloudflare.com/email-service/platform/limits/)
+- [Pricing](https://developers.cloudflare.com/email-service/platform/pricing/)
+- [Email handler for Workers](https://developers.cloudflare.com/email-service/api/route-emails/email-handler/)
+- [Routing rules and addresses](https://developers.cloudflare.com/email-service/configuration/email-routing-addresses/)
+- [Subdomains](https://developers.cloudflare.com/email-service/configuration/subdomains/)
+- [Domain configuration and DNS records](https://developers.cloudflare.com/email-service/configuration/domains/)
+- [Postmaster information](https://developers.cloudflare.com/email-service/reference/postmaster/)
+- [Sending from Workers](https://developers.cloudflare.com/email-service/api/send-emails/workers-api/)
+- [Sending over SMTP](https://developers.cloudflare.com/email-service/api/send-emails/smtp/)
+- [Email headers](https://developers.cloudflare.com/email-service/reference/headers/)
+- [Event subscriptions](https://developers.cloudflare.com/email-service/reference/event-subscriptions/)
+- [Deliverability](https://developers.cloudflare.com/email-service/concepts/deliverability/)
+
+Cloudflare Workers platform:
+
+- [Workers `connect()` handler](https://developers.cloudflare.com/workers/runtime-apis/handlers/connect/)
+- [Spectrum protocols per plan](https://developers.cloudflare.com/spectrum/protocols-per-plan/)
+- [Route TCP traffic to a Worker](https://developers.cloudflare.com/spectrum/how-to/route-tcp-traffic-to-a-worker/)
+- [Deploy to Cloudflare buttons](https://developers.cloudflare.com/workers/platform/deploy-buttons/)
+- [Workers pricing](https://developers.cloudflare.com/workers/platform/pricing/)
+- [Rate Limiting binding](https://developers.cloudflare.com/workers/runtime-apis/bindings/rate-limit/)
+- [Durable Objects limits](https://developers.cloudflare.com/durable-objects/platform/limits/)
+- [Durable Objects SQLite storage](https://developers.cloudflare.com/durable-objects/api/sqlite-storage-api/)
+- [Durable Objects WebSockets](https://developers.cloudflare.com/durable-objects/best-practices/websockets/)
+- [D1 limits](https://developers.cloudflare.com/d1/platform/limits/)
+- [Queues limits](https://developers.cloudflare.com/queues/platform/limits/)
+- [Cloudflare Access on Workers](https://developers.cloudflare.com/workers/configuration/cloudflare-access/)
+
+Cloudflare Access:
+
+- [Self-hosted public application](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/self-hosted-public-app/)
+- [Access policies](https://developers.cloudflare.com/cloudflare-one/access-controls/policies/)
+- [Validate the Access token](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/validating-json/)
+- [Authorization cookie](https://developers.cloudflare.com/cloudflare-one/access-controls/applications/http-apps/authorization-cookie/)
+- [Session management](https://developers.cloudflare.com/cloudflare-one/access-controls/access-settings/session-management/)
+- [Seat management](https://developers.cloudflare.com/cloudflare-one/team-and-resources/users/seat-management/)
+- [Cloudflare as an identity provider](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/cloudflare/)
+- [One-time PIN](https://developers.cloudflare.com/cloudflare-one/integrations/identity-providers/one-time-pin/)
+- [Zero Trust plans](https://www.cloudflare.com/plans/sase-zero-trust.md)
+
+Other:
+
+- [cloudflare/agentic-inbox](https://github.com/cloudflare/agentic-inbox)
+- [go-imap v2 `imapserver` package](https://pkg.go.dev/github.com/emersion/go-imap/v2/imapserver)

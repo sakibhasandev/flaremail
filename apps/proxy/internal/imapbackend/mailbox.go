@@ -1,0 +1,262 @@
+package imapbackend
+
+import (
+	"errors"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapserver"
+
+	"github.com/flaremail/flaremail/apps/proxy/internal/api"
+	"github.com/flaremail/flaremail/apps/proxy/internal/uidset"
+)
+
+// selected is the state of the selected folder.
+type selected struct {
+	folder   api.Folder
+	readOnly bool
+	view     view
+	// modseq is the folder's highest_modseq when the view was last synced.
+	modseq int64
+	// stamp is the watcher's stamp for the folder at the last sync.
+	stamp    uint64
+	lastSync time.Time
+	// force makes the next poll sync, after this session changed the folder.
+	force bool
+	// pendingExpunge is set when messages are gone but the client could not
+	// be told yet (EXPUNGE is not allowed during FETCH, STORE and SEARCH).
+	pendingExpunge bool
+	// echo holds the modseq of flag changes this session already reported,
+	// so they are not reported again as unsolicited FETCH responses.
+	echo map[uint32]int64
+}
+
+// fallbackPoll is how often a poll checks the Worker when the live-updates
+// socket is down.
+const fallbackPoll = time.Second
+
+func (s *session) Select(mailbox string, options *imap.SelectOptions) (*imap.SelectData, error) {
+	f, err := s.findFolder(mailbox, false)
+	if err != nil {
+		return nil, err
+	}
+	s.startWatch()
+	var stamp uint64
+	if s.watch != nil {
+		_, stamp = s.watch.Stamp(f.ID)
+	}
+	ctx, cancel := s.ctx()
+	defer cancel()
+	fu, err := s.api.FolderUIDs(ctx, api.FolderRef(f.ID))
+	if err != nil {
+		return nil, s.imapErr(err, "select")
+	}
+	uids, err := uidset.Expand(fu.UIDs)
+	if err != nil {
+		return nil, s.imapErr(err, "select")
+	}
+	sel := &selected{
+		folder:   *f,
+		readOnly: options.ReadOnly,
+		view:     uids,
+		modseq:   fu.HighestModseq,
+		stamp:    stamp,
+		lastSync: time.Now(),
+		echo:     map[uint32]int64{},
+	}
+	sel.folder.UIDValidity = fu.UIDValidity
+	s.sel = sel
+	data := &imap.SelectData{
+		Flags:          mailboxFlags,
+		PermanentFlags: permanentFlags,
+		NumMessages:    uint32(len(uids)),
+		UIDNext:        imap.UID(fu.UIDNext),
+		UIDValidity:    fu.UIDValidity,
+		ReadOnly:       options.ReadOnly,
+	}
+	if options.ReadOnly {
+		data.PermanentFlags = []imap.Flag{}
+	}
+	if fu.FirstUnseenUID != nil {
+		data.FirstUnseenSeqNum = sel.view.seqOf(*fu.FirstUnseenUID)
+	}
+	return data, nil
+}
+
+func (s *session) Unselect() error {
+	s.sel = nil
+	return nil
+}
+
+// updateWriter is the part of imapserver.UpdateWriter that sync uses.
+type updateWriter interface {
+	WriteExpunge(seqNum uint32) error
+	WriteNumMessages(n uint32) error
+	WriteMessageFlags(seqNum uint32, uid imap.UID, flags []imap.Flag) error
+}
+
+func (s *session) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
+	if s.sel == nil || !s.needSync(allowExpunge) {
+		return nil
+	}
+	return s.sync(w, allowExpunge)
+}
+
+func (s *session) needSync(allowExpunge bool) bool {
+	sel := s.sel
+	if sel.force || (allowExpunge && sel.pendingExpunge) {
+		return true
+	}
+	if s.watch == nil {
+		return time.Since(sel.lastSync) > fallbackPoll
+	}
+	live, stamp := s.watch.Stamp(sel.folder.ID)
+	if !live {
+		return time.Since(sel.lastSync) > fallbackPoll
+	}
+	return stamp != sel.stamp
+}
+
+var (
+	errFolderGone   = errors.New("the selected folder was replaced")
+	errLoginRevoked = errors.New("the login is no longer accepted")
+)
+
+// sync brings the client's view up to date: EXPUNGE for messages that are
+// gone, EXISTS for new ones, and FETCH FLAGS for flag changes. API failures
+// are logged and skipped (the next poll tries again); only write failures
+// are returned, because they end the connection.
+func (s *session) sync(w updateWriter, allowExpunge bool) error {
+	sel := s.sel
+	var stamp uint64
+	if s.watch != nil {
+		_, stamp = s.watch.Stamp(sel.folder.ID)
+	}
+	ctx, cancel := s.ctx()
+	defer cancel()
+	ref := api.FolderRef(sel.folder.ID)
+	fu, err := s.api.FolderUIDs(ctx, ref)
+	if api.Code(err) == "not_found" {
+		// The folder was deleted: every message is gone.
+		fu, err = &api.FolderUIDs{UIDValidity: sel.folder.UIDValidity, HighestModseq: sel.modseq}, nil
+	}
+	if api.IsUnauthorized(err) {
+		// Renewing the token failed: the app password was revoked or the
+		// mailbox suspended. Idling clients would otherwise never notice.
+		_ = s.conn.Bye("Your login is no longer valid")
+		return errLoginRevoked
+	}
+	if err != nil {
+		s.log.Warn("sync failed", "err", err)
+		return nil
+	}
+	if fu.UIDValidity != sel.folder.UIDValidity {
+		_ = s.conn.Bye("The folder was recreated, please reconnect")
+		return errFolderGone
+	}
+	current, err := uidset.Expand(fu.UIDs)
+	if err != nil {
+		s.log.Warn("sync failed", "err", err)
+		return nil
+	}
+	removed, added := sel.view.diff(current)
+
+	type flagUpdate struct {
+		uid   uint32
+		flags []string
+	}
+	var updates []flagUpdate
+	if fu.HighestModseq > sel.modseq && len(sel.view) > 0 {
+		err := s.api.FetchEach(ctx, api.FetchQuery{
+			Folder:       ref,
+			UIDs:         "1:" + uitoa(sel.view.max()),
+			ChangedSince: sel.modseq,
+			Limit:        2000,
+		}, func(page []api.Message) error {
+			for _, m := range page {
+				if sel.view.index(m.UID) < 0 {
+					continue
+				}
+				if seen, ok := sel.echo[m.UID]; ok && seen == m.Modseq {
+					continue
+				}
+				updates = append(updates, flagUpdate{m.UID, m.Flags})
+			}
+			return nil
+		})
+		if err != nil {
+			s.log.Warn("sync failed", "err", err)
+			return nil
+		}
+	}
+
+	if len(removed) > 0 {
+		if allowExpunge {
+			// Highest first, so each sequence number is still valid when sent.
+			for i := len(removed) - 1; i >= 0; i-- {
+				if seq := sel.view.seqOf(removed[i]); seq > 0 {
+					if err := w.WriteExpunge(seq); err != nil {
+						return err
+					}
+				}
+			}
+			sel.view = sel.view.without(removed)
+			sel.pendingExpunge = false
+		} else {
+			sel.pendingExpunge = true
+		}
+	}
+	if len(added) > 0 {
+		sel.view = append(sel.view, added...)
+		if err := w.WriteNumMessages(uint32(len(sel.view))); err != nil {
+			return err
+		}
+	}
+	for _, u := range updates {
+		if seq := sel.view.seqOf(u.uid); seq > 0 {
+			if err := w.WriteMessageFlags(seq, imap.UID(u.uid), toIMAPFlags(u.flags)); err != nil {
+				return err
+			}
+		}
+	}
+	if fu.HighestModseq > sel.modseq {
+		sel.modseq = fu.HighestModseq
+	}
+	sel.stamp = stamp
+	sel.lastSync = time.Now()
+	sel.force = false
+	clear(sel.echo)
+	return nil
+}
+
+// Idle waits for changes and reports them until the client sends DONE.
+func (s *session) Idle(w *imapserver.UpdateWriter, stop <-chan struct{}) error {
+	s.startWatch()
+	if s.sel == nil || s.watch == nil {
+		<-stop
+		return nil
+	}
+	timer := time.NewTimer(0)
+	defer timer.Stop()
+	for {
+		if s.needSync(true) {
+			if err := s.sync(w, true); err != nil {
+				return err
+			}
+		}
+		// Check now and then even with a live socket, in case an event was
+		// lost; check often when the socket is down.
+		wait := 5 * time.Minute
+		if live, _ := s.watch.Stamp(s.sel.folder.ID); !live {
+			wait = 15 * time.Second
+		}
+		timer.Reset(wait)
+		select {
+		case <-stop:
+			return nil
+		case <-s.watch.Notify():
+		case <-timer.C:
+			s.sel.force = true
+		}
+	}
+}

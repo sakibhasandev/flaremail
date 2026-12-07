@@ -1,0 +1,271 @@
+@import "tailwindcss";
+
+/* dark: follows the theme chosen in flaremail, not the operating system's. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+
+@theme {
+  --font-sans: ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+
+  --color-compose: #d8eaff;
+  --color-compose-ink: #16385b;
+  --color-read-row: #f4f7fb;
+  /** Message rows: the text of read rows, and the background under the pointer. */
+  --color-read-fg: #1d2938;
+  --color-row-hover: #eaf0f8;
+  --color-bg: #f6f8fc;
+  --color-surface: #ffffff;
+  --color-subtle: #edf2fa;
+  --color-hover: #e4eaf3;
+  --color-line: #dfe4eb;
+  --color-line-strong: #b8c2cf;
+  --color-fg: #1d2938;
+  --color-muted: #506074;
+  --color-faint: #677689;
+  --color-accent: #145aac;
+  --color-accent-hover: #104982;
+  --color-accent-fg: #ffffff;
+  --color-accent-soft: #d8eaff;
+  --color-selected: #c4ddfc;
+  --color-danger: #c92a2a;
+  --color-danger-soft: #fff0f0;
+  --color-ok: #2b8a3e;
+  --color-ok-soft: #ebfbee;
+  --color-warn: #b45309;
+  --color-warn-soft: #fff8e6;
+}
+
+:root[data-theme="dark"] {
+    --color-bg: #121212;
+    --color-surface: #2b2b2b;
+    --color-subtle: #414141;
+    --color-hover: #444444;
+    --color-line: #414141;
+    --color-line-strong: #777777;
+    --color-fg: #f4f4f5;
+    --color-muted: #c5c5c6;
+    --color-faint: #acacad;
+    --color-accent: #9ac6ff;
+    --color-accent-hover: #bbd9ff;
+    --color-accent-fg: #122b48;
+    --color-accent-soft: #293e57;
+    --color-selected: #515151;
+    --color-danger: #ff6b6b;
+    --color-danger-soft: #3a1717;
+    --color-ok: #51cf66;
+    --color-ok-soft: #13301a;
+    --color-warn: #fcc419;
+    --color-warn-soft: #33290d;
+    --color-compose: #f4f4f4;
+    --color-compose-ink: #303134;
+    --color-read-row: #252525;
+    --color-read-fg: #c9c9cb;
+    --color-row-hover: #363636;
+    color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+/* Base UI renders popups in portals on <body>; isolating the app keeps them above it. */
+#root {
+  isolation: isolate;
+}
+
+body {
+  /* Lets dialog backdrops cover the whole visual viewport on iOS Safari. */
+  position: relative;
+  background: var(--color-bg);
+  color: var(--color-fg);
+  font-family: var(--font-sans);
+  font-size: 14px;
+  -webkit-font-smoothing: antialiased;
+}
+
+/* In the base layer, so that utilities such as outline-none can turn it off. */
+@layer base {
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 1px;
+  }
+}
+
+/* A message row under the pointer lifts off the list, as in Gmail. */
+@layer components {
+  @media (hover: hover) {
+    .mail-row:hover {
+      box-shadow:
+        inset 1px 0 0 var(--color-line),
+        inset -1px 0 0 var(--color-line),
+        0 1px 2px 0 rgb(0 0 0 / 0.18),
+        0 1px 3px 1px rgb(0 0 0 / 0.1);
+    }
+    :root[data-theme="dark"] .mail-row:hover {
+      box-shadow:
+        0 1px 2px 0 rgb(0 0 0 / 0.6),
+        0 1px 3px 1px rgb(0 0 0 / 0.3);
+    }
+  }
+}
+
+/*
+ * The background behind the sidebar and top bar. A chosen background image
+ * shows on wide screens, and the sidebar's highlights turn translucent over it.
+ */
+.app-backdrop {
+  background: var(--color-bg);
+}
+@media (min-width: 48rem) {
+  :root[data-backdrop] .app-backdrop {
+    background-color: var(--app-backdrop-color);
+    background-image: var(--app-backdrop-image);
+    background-position: center;
+    background-size: cover;
+    background-repeat: no-repeat;
+  }
+  /* A photo is busy behind the folder names: a soft shadow keeps them readable. */
+  :root[data-backdrop-kind="photo"] .app-chrome nav {
+    text-shadow: 0 1px 2px rgb(0 0 0 / 0.6), 0 0 10px rgb(0 0 0 / 0.35);
+  }
+  :root[data-backdrop-kind="photo"] .app-chrome nav svg {
+    filter: drop-shadow(0 1px 1.5px rgb(0 0 0 / 0.55));
+  }
+  :root[data-backdrop-kind="photo"][data-theme="light"] .app-chrome nav {
+    text-shadow: 0 1px 2px rgb(255 255 255 / 0.8), 0 0 10px rgb(255 255 255 / 0.5);
+  }
+  :root[data-backdrop-kind="photo"][data-theme="light"] .app-chrome nav svg {
+    filter: drop-shadow(0 1px 1.5px rgb(255 255 255 / 0.7));
+  }
+  :root[data-backdrop] .app-chrome {
+    --color-hover: color-mix(in srgb, var(--color-fg) 10%, transparent);
+    --color-selected: color-mix(in srgb, var(--color-fg) 18%, transparent);
+    --color-subtle: color-mix(in srgb, var(--color-fg) 12%, transparent);
+  }
+}
+
+/* Thin, quiet scrollbars for the panes. */
+.scroll-pane {
+  overflow-y: auto;
+  scrollbar-width: thin;
+  scrollbar-color: var(--color-line-strong) transparent;
+}
+
+/* The message editor: formatting shows as it will in the sent message. */
+.rich-text ul { list-style: disc; padding-left: 1.75em; }
+.rich-text ol { list-style: decimal; padding-left: 1.75em; }
+.rich-text blockquote { margin: 0 0 0 .5em; padding-left: .75em; border-left: 3px solid var(--color-line-strong); color: var(--color-muted); }
+.rich-text a[href] { color: var(--color-accent); text-decoration: underline; }
+.rich-text p { margin: 0 0 1em; }
+.rich-text h1 { font-size: 1.5em; font-weight: 600; }
+.rich-text h2 { font-size: 1.25em; font-weight: 600; }
+.rich-text h3 { font-size: 1.1em; font-weight: 600; }
+.rich-text pre, .rich-text code { font-family: var(--font-mono); }
+.rich-text b, .rich-text strong { font-weight: 700; }
+
+/* The compose window is always light, and so are the popups opened from it. */
+.compose-window,
+.theme-light {
+  --color-surface: white;
+  --color-bg: white;
+  --color-fg: #202124;
+  --color-muted: #444746;
+  --color-faint: #64686d;
+  --color-subtle: #f1f5fa;
+  --color-hover: #e4ebf4;
+  --color-line: #e5e8ec;
+  --color-line-strong: #bcc5d1;
+  --color-accent: #0b57d0;
+  --color-accent-hover: #0847aa;
+  --color-accent-fg: white;
+  --color-accent-soft: #d3e3fd;
+  --color-danger: #a42121;
+  --color-danger-soft: #fce8e6;
+  color-scheme: light;
+}
+
+.compose-window {
+  position: fixed;
+  inset: auto 3vw 0 auto;
+  z-index: 45;
+  margin: 0;
+  width: min(600px, 94vw);
+  height: min(570px, 84dvh);
+  max-width: none;
+  max-height: none;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: white;
+  color: #202124;
+  border-radius: 18px 18px 0 0;
+  box-shadow: 0 8px 40px #0005, 0 2px 8px #0003;
+}
+.compose-window[data-mode="expanded"] {
+  inset: 5dvh 6vw;
+  width: auto;
+  height: auto;
+  border-radius: 20px;
+}
+.compose-window[data-mode="min"] { width: min(330px, 94vw); height: 40px; }
+.compose-window[data-mode="min"] > :not([data-compose-header]) { display: none; }
+@media (max-width: 639px) {
+  .compose-window:not([data-mode="min"]) { inset: 0; width: 100%; height: 100dvh; border-radius: 0; }
+}
+
+.reader-paper {
+  color-scheme: light;
+  --color-fg: #202124;
+  --color-muted: #54575b;
+  --color-faint: #696d72;
+  --color-surface: white;
+  --color-subtle: #edf0f2;
+  --color-hover: #e3e7eb;
+  --color-line: #e5e7eb;
+  --color-line-strong: #90959b;
+  --color-accent: #1556ae;
+  --color-warn: #854500;
+  --color-warn-soft: #fff5db;
+  --color-danger: #a42121;
+  --color-danger-soft: #fce8e6;
+  color: var(--color-fg);
+  background: white;
+}
+
+@media print {
+  body:has(.reader-content) :is(#root, div, main, section):has(.reader-content),
+  body:has(.reader-content) .reader-content {
+    display: block;
+    height: auto;
+    max-height: none;
+    overflow: visible;
+    margin: 0;
+    padding: 0;
+    background: white;
+  }
+  body:has(.reader-content) > :not(#root),
+  body :has(.reader-content) > :not(.reader-content):not(:has(.reader-content)),
+  .reader-content :is(button[aria-label], [role="menu"]) { display: none; }
+}
+
+@media (min-width: 48rem) {
+  #sidebar[data-collapsed="true"] {
+    width: 4rem;
+    .sidebar-label { display: none; }
+    .sidebar-header { justify-content: center; }
+    nav { padding-inline: 0; }
+    .sidebar-item {
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      width: 2.5rem;
+      height: 2.5rem;
+      margin-inline: auto;
+      padding-inline: 0 !important; /* Overrides custom folder indentation. */
+      border-radius: 0.875rem;
+    }
+    .sidebar-folder-heading { justify-content: center; padding-inline: 0; }
+  }
+}

@@ -1,0 +1,185 @@
+// Mutations on messages: flags, move, delete. Lists update at once and roll
+// back if the request fails; live updates then bring in the server's view.
+
+import { useMutation, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
+import type { BatchRequest, BatchResult, Category, FlagChange, Folder, MessageDetail, MessageSummary, Page } from "@flaremail/api";
+import { api } from "./api";
+import { keys, mbPath, type ListParams } from "./queries";
+import { useToast } from "../components/ui";
+import { CATEGORY_META } from "../components/categories";
+
+type ListData = InfiniteData<Page<MessageSummary>> | MessageSummary[];
+
+function applyFlags(flags: string[], change: FlagChange): string[] {
+  if (change.set) return [...change.set];
+  const lower = (s: string) => s.toLowerCase();
+  const removed = new Set((change.remove ?? []).map(lower));
+  const out = flags.filter((f) => !removed.has(lower(f)));
+  for (const f of change.add ?? []) if (!out.some((x) => lower(x) === lower(f))) out.push(f);
+  return out;
+}
+
+function mapData(data: ListData | undefined, fn: (m: MessageSummary) => MessageSummary | null): ListData | undefined {
+  if (!data) return data;
+  const mapItems = (items: MessageSummary[]) =>
+    items.flatMap((m) => {
+      const r = fn(m);
+      return r ? [r] : [];
+    });
+  if (Array.isArray(data)) return mapItems(data);
+  return { ...data, pages: data.pages.map((p) => ({ ...p, items: mapItems(p.items) })) };
+}
+
+function mapLists(qc: QueryClient, mb: string, fn: (m: MessageSummary) => MessageSummary | null) {
+  qc.setQueriesData<ListData>({ queryKey: keys.messages(mb) }, (data) => mapData(data, fn));
+}
+
+/** Moves messages to another inbox tab: lists of other tabs drop them, the rest show the new category. */
+function recategorize(qc: QueryClient, mb: string, ids: Set<string>, to: Category | "primary") {
+  for (const [key] of qc.getQueriesData<ListData>({ queryKey: keys.messages(mb) })) {
+    const params = key[3] as ListParams | string | undefined;
+    const shown = typeof params === "object" && !params.q ? params.category?.split(",") : undefined;
+    qc.setQueryData<ListData>(key, (data) =>
+      mapData(data, (m) => {
+        if (!ids.has(m.id)) return m;
+        if (shown && !shown.includes(to)) return null;
+        return { ...m, category: to === "primary" ? null : to };
+      }),
+    );
+  }
+}
+
+interface Snapshot {
+  lists: [readonly unknown[], ListData | undefined][];
+  details: [readonly unknown[], MessageDetail | undefined][];
+}
+
+async function snapshot(qc: QueryClient, mb: string): Promise<Snapshot> {
+  await qc.cancelQueries({ queryKey: keys.messages(mb) });
+  return {
+    lists: qc.getQueriesData<ListData>({ queryKey: keys.messages(mb) }),
+    details: qc.getQueriesData<MessageDetail>({ queryKey: [...keys.mailbox(mb), "message"] }),
+  };
+}
+
+function restore(qc: QueryClient, snap: Snapshot | undefined) {
+  if (!snap) return;
+  for (const [key, data] of snap.lists) qc.setQueryData(key, data);
+  for (const [key, data] of snap.details) qc.setQueryData(key, data);
+}
+
+export interface BatchVars {
+  ids: string[];
+  action: "flags" | "move" | "copy" | "delete" | "categorize";
+  flags?: FlagChange;
+  toFolderId?: number;
+  category?: Category | "primary";
+}
+
+export function useBatch(mb: string) {
+  const qc = useQueryClient();
+  const toast = useToast();
+  return useMutation({
+    mutationFn: (v: BatchVars) => {
+      const body: BatchRequest = { action: v.action, ids: v.ids, flags: v.flags, to_folder_id: v.toFolderId, category: v.category };
+      return api<BatchResult>(`${mbPath(mb)}/messages/batch`, { method: "POST", body });
+    },
+    onMutate: async (v) => {
+      const snap = await snapshot(qc, mb);
+      const ids = new Set(v.ids);
+      if (v.action === "flags" && v.flags) {
+        mapLists(qc, mb, (m) => (ids.has(m.id) ? { ...m, flags: applyFlags(m.flags, v.flags!) } : m));
+        for (const id of v.ids) {
+          qc.setQueryData<MessageDetail>(keys.message(mb, id), (d) => (d ? { ...d, flags: applyFlags(d.flags, v.flags!) } : d));
+        }
+      } else if (v.action === "move" || v.action === "delete") {
+        mapLists(qc, mb, (m) => (ids.has(m.id) ? null : m));
+      } else if (v.action === "categorize" && v.category) {
+        recategorize(qc, mb, ids, v.category);
+      }
+      return snap;
+    },
+    onError: (err, _v, snap) => {
+      restore(qc, snap);
+      toast.error(err);
+    },
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: keys.messages(mb) });
+      void qc.invalidateQueries({ queryKey: keys.folders(mb) });
+    },
+  });
+}
+
+/** Convenience wrappers over `useBatch` that speak in terms of folders and flags. */
+export function useMessageActions(mb: string, folders: Folder[] | undefined) {
+  const batch = useBatch(mb);
+  const toast = useToast();
+  const byRole = (role: string) => folders?.find((f) => f.role === role);
+
+  const move = (ids: string[], to: Folder, opts: { quiet?: boolean; undoFrom?: Folder } = {}) =>
+    batch.mutateAsync({ ids, action: "move", toFolderId: to.id }).then((res) => {
+      if (!opts.quiet) {
+        const label = ids.length === 1 ? "Message" : `${ids.length} messages`;
+        const undoFrom = opts.undoFrom;
+        const moved = res.items.map((i) => i.new_id).filter((x): x is string => typeof x === "string");
+        toast.info(
+          `${label} moved to ${to.role ? to.role[0]!.toUpperCase() + to.role.slice(1) : to.name}.`,
+          undoFrom && moved.length
+            ? { label: "Undo", run: () => void batch.mutate({ ids: moved, action: "move", toFolderId: undoFrom.id }) }
+            : undefined,
+        );
+      }
+      return res;
+    });
+
+  /** Into another inbox tab, as dragging onto one does in Gmail. */
+  const categorize = (ids: string[], to: Category | "primary") =>
+    batch.mutateAsync({ ids, action: "categorize", category: to }).then((res) => {
+      const label = ids.length === 1 ? "Message" : `${ids.length} messages`;
+      // Undo puts each back in its own tab.
+      const back = new Map<Category | "primary", string[]>();
+      for (const item of res.items) {
+        const prev = item.previous_category ?? "primary";
+        if (prev !== to) back.set(prev, [...(back.get(prev) ?? []), item.id]);
+      }
+      toast.info(
+        `${label} moved to ${CATEGORY_META[to].label}.`,
+        back.size ? { label: "Undo", run: () => back.forEach((group, category) => batch.mutate({ ids: group, action: "categorize", category })) } : undefined,
+      );
+      return res;
+    });
+
+  return {
+    batch,
+    pending: batch.isPending,
+    categorize,
+    setRead: (ids: string[], read: boolean) =>
+      batch.mutate({ ids, action: "flags", flags: read ? { add: ["\\Seen"] } : { remove: ["\\Seen"] } }),
+    setFlagged: (ids: string[], flagged: boolean) =>
+      batch.mutate({ ids, action: "flags", flags: flagged ? { add: ["\\Flagged"] } : { remove: ["\\Flagged"] } }),
+    move,
+    archive: (ids: string[], from?: Folder) => {
+      const f = byRole("archive");
+      return f ? move(ids, f, { undoFrom: from }) : Promise.resolve(undefined);
+    },
+    junk: (ids: string[], from?: Folder) => {
+      const f = byRole("junk");
+      return f ? move(ids, f, { undoFrom: from }) : Promise.resolve(undefined);
+    },
+    notJunk: (ids: string[]) => {
+      const f = byRole("inbox");
+      return f ? move(ids, f, { quiet: true }) : Promise.resolve(undefined);
+    },
+    /** Moves to Trash, or deletes for good when already in Trash. */
+    remove: (ids: string[], from?: Folder) => {
+      const trash = byRole("trash");
+      if (!trash || from?.id === trash.id) {
+        return batch.mutateAsync({ ids, action: "delete" }).then((res) => {
+          toast.info(ids.length === 1 ? "Message deleted." : `${ids.length} messages deleted.`);
+          return res;
+        });
+      }
+      return move(ids, trash, { undoFrom: from });
+    },
+  };
+}

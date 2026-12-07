@@ -1,0 +1,420 @@
+// The HTTP API end to end: hostnames and credentials, delivery, reading,
+// flags and folders, app passwords and proxy tokens, API key scopes.
+// Storage is shared by the tests in this file, so they build on each other.
+
+import { beforeAll, describe, expect, it } from "vitest";
+import { exports } from "cloudflare:workers";
+import type {
+  BatchResult,
+  CreateApiKeyResponse,
+  CreateAppPasswordResponse,
+  Folder,
+  FolderUids,
+  Mailbox,
+  Me,
+  MessageChanges,
+  MessageDetail,
+  MessageIndexEntry,
+  MessageSummary,
+  Page,
+  SessionResponse,
+  UnsubscribeResult,
+} from "@flaremail/api";
+import { api, deliver, json, mime, textMessage, web } from "./helpers";
+
+let mailbox: Mailbox;
+let me: Me;
+
+beforeAll(async () => {
+  me = await json<Me>(web("/v1/me"));
+  await json(web("/v1/domains", { method: "POST", body: { name: "example.com", mode: "manual" } }));
+  mailbox = await json<Mailbox>(
+    web("/v1/mailboxes", { method: "POST", body: { display_name: "Alice", address: "alice@example.com", user_ids: [me.user!.id] } }),
+  );
+});
+
+const mb = () => `/v1/mailboxes/${mailbox.id}`;
+const inbox = async () => (await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=inbox`))).items;
+
+describe("hostnames and credentials", () => {
+  it("makes the first person who matches OWNER_EMAIL the owner", () => {
+    expect(me.credential).toBe("access");
+    expect(me.is_owner).toBe(true);
+    expect(me.user?.email).toBe("owner@example.com");
+  });
+
+  it("refuses changes from another site on the web hostname", async () => {
+    const res = await web("/v1/domains", { method: "POST", body: { name: "evil.test" }, origin: "https://evil.test" });
+    expect(res.status).toBe(403);
+  });
+
+  it("requires a bearer credential on the API hostname", async () => {
+    expect((await api(null, "/v1/me")).status).toBe(401);
+    expect((await api("fmk_nope", "/v1/me")).status).toBe(401);
+  });
+
+  it("does not hand out proxy tokens on the web hostname", async () => {
+    expect((await web("/v1/sessions", { method: "POST", body: { address: "a@b.c", password: "x" } })).status).toBe(403);
+  });
+});
+
+describe("receiving", () => {
+  it("stores a message and indexes its structure", async () => {
+    const raw = mime([
+      "From: Bob <bob@sender.test>",
+      "To: alice@example.com",
+      "Subject: Report",
+      "Message-ID: <report@sender.test>",
+      "Authentication-Results: mx.cloudflare.net; spf=pass smtp.mailfrom=bounce@mail.sender.test; dkim=pass header.d=sender.test; dmarc=pass",
+      'Content-Type: multipart/mixed; boundary="b"',
+      "",
+      "--b",
+      "Content-Type: text/plain",
+      "",
+      "See attached.",
+      "--b",
+      'Content-Type: text/csv; name="r.csv"',
+      "Content-Disposition: attachment; filename=r.csv",
+      "",
+      "a,b",
+      "--b--",
+      "",
+    ]);
+    expect(await deliver(raw, "bob@sender.test", "alice+reports@example.com")).toBeNull();
+    const [m] = await inbox();
+    expect(m).toMatchObject({ subject: "Report", has_attachments: true, flags: [] });
+    expect(m!.attachment_preview).toEqual([{ filename: "r.csv", content_type: "text/csv" }]);
+    expect(m!.snippet).toBe("See attached.");
+    expect(m!.id).toMatch(/^msg_[0-9a-z]{20}$/);
+
+    const detail = await json<MessageDetail>(web(`${mb()}/messages/${m!.id}`));
+    expect(detail.authentication).toEqual({
+      spf: "pass",
+      dkim: "pass",
+      dmarc: "pass",
+      mailed_by: "mail.sender.test",
+      signed_by: "sender.test",
+    });
+    expect(detail.attachments).toMatchObject([{ index: 0, filename: "r.csv", content_type: "text/csv" }]);
+
+    // The structure's offsets fetch one part with a Range request.
+    const folders = await json<Page<Folder>>(web(`${mb()}/folders`));
+    const inboxFolder = folders.items.find((f) => f.role === "inbox")!;
+    const entries = await json<Page<MessageIndexEntry>>(web(`${mb()}/messages?folder=${inboxFolder.id}&uids=1:*&fields=structure,header`));
+    const part = entries.items[0]!.structure!.parts![1]!;
+    const raw2 = new Uint8Array(await (await web(`${mb()}/messages/${m!.id}/raw`)).arrayBuffer());
+    const partial = new TextDecoder().decode(raw2.subarray(part.body_start, part.body_end));
+    expect(partial).toBe("a,b");
+    expect(entries.items[0]!.header).toContain("Subject: Report\r\n");
+  });
+
+  it("serves byte ranges of the raw message", async () => {
+    const [m] = await inbox();
+    const res = await web(`${mb()}/messages/${m!.id}/raw`);
+    const all = new Uint8Array(await res.arrayBuffer());
+    const ranged = await exports.default.fetch(
+      new Request(`http://localhost${mb()}/messages/${m!.id}/raw`, { headers: { Range: "bytes=0-9" } }),
+    );
+    expect(ranged.status).toBe(206);
+    expect(ranged.headers.get("Content-Range")).toBe(`bytes 0-9/${all.length}`);
+    expect(new Uint8Array(await ranged.arrayBuffer())).toEqual(all.subarray(0, 10));
+  });
+
+  it("refuses unknown recipients and stores duplicates once", async () => {
+    expect(await deliver(textMessage({ to: "nobody@example.com" }), "eve@sender.test", "nobody@example.com")).toBe("No such user here");
+    const raw = textMessage({ subject: "twice" });
+    await deliver(raw, "eve@sender.test", "alice@example.com");
+    await deliver(raw, "eve@sender.test", "alice@example.com");
+    expect((await inbox()).filter((m) => m.subject === "twice")).toHaveLength(1);
+  });
+
+  it("files mail that fails DMARC in Junk", async () => {
+    const raw = textMessage({ subject: "phish", headers: ["Authentication-Results: mx.cloudflare.net; spf=fail; dkim=none; dmarc=fail"] });
+    await deliver(raw, "eve@sender.test", "alice@example.com");
+    const junk = await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=junk`));
+    expect(junk.items.map((m) => m.subject)).toContain("phish");
+    expect(junk.items[0]!.flags).toContain("$Junk");
+  });
+
+  it("threads replies with their original", async () => {
+    const reply = mime([
+      "From: alice@example.com",
+      "To: bob@sender.test",
+      "Subject: Re: Report",
+      "Message-ID: <reply@example.com>",
+      "In-Reply-To: <report@sender.test>",
+      "",
+      "Thanks",
+      "",
+    ]);
+    await deliver(reply, "alice@example.com", "alice@example.com");
+    const list = await inbox();
+    const original = list.find((m) => m.subject === "Report")!;
+    const thread = await json<Page<MessageSummary>>(web(`${mb()}/messages?thread=${original.thread_id}`));
+    expect(thread.items.map((m) => m.subject).sort()).toEqual(["Re: Report", "Report"]);
+  });
+
+  it("finds messages by full-text search", async () => {
+    const res = await json<Page<MessageSummary>>(web(`${mb()}/messages?q=${encodeURIComponent("from:bob attached")}`));
+    expect(res.items.map((m) => m.subject)).toEqual(["Report"]);
+  });
+});
+
+describe("categories and list filters", () => {
+  it("sorts incoming mail into categories, and lists and counts them", async () => {
+    await deliver(textMessage({ from: "LinkedIn <notifications-noreply@linkedin.com>", subject: "cat social" }), "x@linkedin.com", "alice@example.com");
+    await deliver(
+      textMessage({ from: "Shop <deals@shop.test>", subject: "cat 40% off", headers: ["List-Unsubscribe: <https://shop.test/u>"] }),
+      "deals@shop.test",
+      "alice@example.com",
+    );
+    await deliver(textMessage({ subject: "cat personal" }), "eve@sender.test", "alice@example.com");
+    const subjects = async (query: string) =>
+      (await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=inbox&${query}`))).items
+        .map((m) => m.subject)
+        .filter((s) => s.startsWith("cat "));
+    expect(await subjects("category=social")).toEqual(["cat social"]);
+    expect(await subjects("category=primary")).toEqual(["cat personal"]);
+    expect(await subjects("category=primary,promotions")).toEqual(["cat personal", "cat 40% off"]);
+    expect((await inbox()).find((m) => m.subject === "cat social")?.category).toBe("social");
+
+    const folders = (await json<Page<Folder>>(web(`${mb()}/folders`))).items;
+    const box = folders.find((f) => f.role === "inbox")!;
+    expect(box.categories?.social).toEqual({ total: 1, unseen: 1 });
+    expect(folders.find((f) => f.role === "sent")!.categories).toBeUndefined();
+    expect((await web(`${mb()}/messages?folder=inbox&category=junkmail`)).status).toBe(400);
+  });
+
+  it("lists only unread, read, starred or unstarred mail", async () => {
+    const personal = (await inbox()).find((m) => m.subject === "cat personal")!;
+    await json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "flags", ids: [personal.id], flags: { add: ["\\Flagged", "\\Seen"] } } }));
+    const list = async (is: string) =>
+      (await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=inbox&is=${is}`))).items.map((m) => m.subject);
+    expect(await list("starred")).toEqual(["cat personal"]);
+    expect(await list("unstarred")).not.toContain("cat personal");
+    expect(await list("read")).toContain("cat personal");
+    expect(await list("unread")).not.toContain("cat personal");
+    expect((await web(`${mb()}/messages?folder=inbox&is=new`)).status).toBe(400);
+    // Starred across folders, as Gmail's Starred view lists it.
+    const everywhere = await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=all&is=starred`));
+    expect(everywhere.items.map((m) => m.subject)).toContain("cat personal");
+    expect(everywhere.items.every((m) => m.flags.includes("\\Flagged"))).toBe(true);
+    // Later tests flag the newest inbox message and expect it to change.
+    await json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "flags", ids: [personal.id], flags: { remove: ["\\Flagged", "\\Seen"] } } }));
+  });
+
+  it("moves mail to another inbox tab, as dragging onto one does", async () => {
+    const promo = (await inbox()).find((m) => m.subject === "cat 40% off")!;
+    const categorize = (category: string) =>
+      web(`${mb()}/messages/batch`, { method: "POST", body: { action: "categorize", ids: [promo.id], category } });
+    const moved = await json<BatchResult>(categorize("social"));
+    expect(moved.items).toEqual([expect.objectContaining({ id: promo.id, previous_category: "promotions", modseq: promo.modseq })]);
+    expect((await inbox()).find((m) => m.id === promo.id)?.category).toBe("social");
+    const box = (await json<Page<Folder>>(web(`${mb()}/folders`))).items.find((f) => f.role === "inbox")!;
+    expect(box.categories?.social?.total).toBe(2);
+
+    // Primary is no category at all.
+    expect((await json<BatchResult>(categorize("primary"))).items[0]!.previous_category).toBe("social");
+    expect((await inbox()).find((m) => m.id === promo.id)?.category).toBeNull();
+    expect((await categorize("junkmail")).status).toBe(400);
+    await json(categorize("promotions"));
+  });
+});
+
+describe("unsubscribing", () => {
+  const find = async (subject: string) => (await inbox()).find((m) => m.subject === subject)!;
+
+  it("offers the sender's page when it has only one", async () => {
+    await deliver(
+      textMessage({ subject: "unsub page", headers: ["List-Unsubscribe: <https://list.test/u/1>"] }),
+      "news@list.test",
+      "alice@example.com",
+    );
+    const m = await find("unsub page");
+    // Lists say so from the header, for the button on the row.
+    expect(m.list_unsubscribe).toEqual({ method: "website", url: "https://list.test/u/1" });
+    const detail = await json<MessageDetail>(web(`${mb()}/messages/${m.id}`));
+    expect(detail.unsubscribe).toEqual({ source: "header", url: "https://list.test/u/1", mailto: null, one_click: false });
+    const res = await json<UnsubscribeResult>(web(`${mb()}/messages/${m.id}/unsubscribe`, { method: "POST" }));
+    expect(res).toEqual({ method: "website", url: "https://list.test/u/1" });
+    // Not done until the reader finishes on the page.
+    expect((await json<MessageDetail>(web(`${mb()}/messages/${m.id}`))).flags).not.toContain("$Unsubscribed");
+  });
+
+  it("writes to the list from the address the message came to", async () => {
+    await deliver(
+      textMessage({ subject: "unsub mail", headers: ["List-Unsubscribe: <mailto:leave@list.test?subject=remove>"] }),
+      "news@list.test",
+      "alice@example.com",
+    );
+    const m = await find("unsub mail");
+    expect(m.list_unsubscribe).toEqual({ method: "email" });
+    const res = await json<UnsubscribeResult>(web(`${mb()}/messages/${m.id}/unsubscribe`, { method: "POST" }));
+    expect(res).toEqual({ method: "email" });
+    expect((await json<MessageDetail>(web(`${mb()}/messages/${m.id}`))).flags).toContain("$Unsubscribed");
+  });
+
+  it("refuses a message with no way to unsubscribe", async () => {
+    await deliver(textMessage({ subject: "unsub none" }), "eve@sender.test", "alice@example.com");
+    const m = await find("unsub none");
+    expect(m.list_unsubscribe).toBeUndefined();
+    expect((await json<MessageDetail>(web(`${mb()}/messages/${m.id}`))).unsubscribe).toBeNull();
+    expect((await web(`${mb()}/messages/${m.id}/unsubscribe`, { method: "POST" })).status).toBe(409);
+  });
+});
+
+describe("flags, folders and sync", () => {
+  it("changes flags and reports what changed since a modseq", async () => {
+    const before = await json<FolderUids>(web(`${mb()}/folders/inbox/uids`));
+    const [m] = await inbox();
+    const res = await json<BatchResult>(
+      web(`${mb()}/messages/batch`, { method: "POST", body: { action: "flags", ids: [m!.id], flags: { add: ["\\Seen", "\\Flagged"] } } }),
+    );
+    expect(res.items[0]!.flags.sort()).toEqual(["\\Flagged", "\\Seen"]);
+    const changes = await json<MessageChanges>(web(`${mb()}/messages?since_modseq=${before.highest_modseq}`));
+    expect(changes.messages.map((x) => x.id)).toContain(m!.id);
+    expect(changes.resync).toBe(false);
+  });
+
+  it("skips messages changed since a CONDSTORE modseq", async () => {
+    const [m] = await inbox();
+    const res = await json<BatchResult>(
+      web(`${mb()}/messages/batch`, {
+        method: "POST",
+        body: { action: "flags", ids: [m!.id], flags: { remove: ["\\Flagged"] }, unchanged_since: 1 },
+      }),
+    );
+    expect(res.modified).toEqual([m!.id]);
+  });
+
+  it("creates nested folders, moves messages with new UIDs, and expunges", async () => {
+    const folder = await json<Folder>(web(`${mb()}/folders`, { method: "POST", body: { name: "Projects/2026" } }));
+    const folders = (await json<Page<Folder>>(web(`${mb()}/folders`))).items.map((f) => f.name);
+    expect(folders).toEqual(expect.arrayContaining(["Projects", "Projects/2026"]));
+
+    const [m] = await inbox();
+    const moved = await json<BatchResult>(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "move", ids: [m!.id], to_folder_id: folder.id } }));
+    // The message keeps its ID; only its UID changes.
+    expect(moved.items[0]).toMatchObject({ new_id: m!.id, new_uid: 1 });
+    expect(moved.dest_uid_validity).toBe(folder.uid_validity);
+
+    const uids = await json<FolderUids>(web(`${mb()}/folders/${folder.id}/uids`));
+    expect(uids.uids).toBe("1");
+
+    await json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "flags", folder_id: folder.id, uids: "1", flags: { add: ["\\Deleted"] } } }));
+    await json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "expunge", folder_id: folder.id } }));
+    expect((await json<FolderUids>(web(`${mb()}/folders/${folder.id}/uids`))).total).toBe(0);
+
+    // A folder with children cannot be deleted; its child can.
+    expect((await web(`${mb()}/folders/${(await json<Page<Folder>>(web(`${mb()}/folders`))).items.find((f) => f.name === "Projects")!.id}`, { method: "DELETE" })).status).toBe(409);
+    expect((await web(`${mb()}/folders/${folder.id}`, { method: "DELETE" })).status).toBe(204);
+  });
+
+  it("appends raw messages to a folder", async () => {
+    const res = await exports.default.fetch(
+      new Request(`http://localhost${mb()}/messages?folder=archive&flags=${encodeURIComponent("\\Seen")}`, {
+        method: "POST",
+        headers: { Origin: "http://localhost", "Content-Type": "message/rfc822" },
+        body: textMessage({ subject: "imported" }),
+      }),
+    );
+    expect(res.status).toBe(201);
+    const archive = await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=archive`));
+    expect(archive.items[0]).toMatchObject({ subject: "imported", flags: ["\\Seen"] });
+  });
+});
+
+describe("app passwords and the proxy", () => {
+  let password: string;
+
+  it("exchanges an app password for a token that opens one mailbox", async () => {
+    const created = await json<CreateAppPasswordResponse>(web("/v1/app-passwords", { method: "POST", body: { mailbox_id: mailbox.id, label: "phone" } }));
+    password = created.password;
+    expect(password).toMatch(/^[a-z2-9]{4}(-[a-z2-9]{4}){3}$/);
+
+    const session = await json<SessionResponse>(
+      api(null, "/v1/sessions", { method: "POST", body: { address: "ALICE@example.com", password: password.toUpperCase(), client_ip: "192.0.2.1" } }),
+    );
+    expect(session.mailbox.id).toBe(mailbox.id);
+    expect(session.token).toMatch(/^fmp_/);
+
+    const folders = await api(session.token, `${mb()}/folders`);
+    expect(folders.status).toBe(200);
+    expect((await api(session.token, "/v1/users")).status).toBe(403);
+    expect((await api(session.token, "/v1/mailboxes/mbx_other/folders")).status).toBe(404);
+  });
+
+  it("refuses a wrong password and a catch-all login address", async () => {
+    const wrong = await api(null, "/v1/sessions", { method: "POST", body: { address: "alice@example.com", password: "aaaa-bbbb-cccc-dddd", client_ip: "192.0.2.2" } });
+    expect(wrong.status).toBe(401);
+    const other = await api(null, "/v1/sessions", { method: "POST", body: { address: "nobody@example.com", password, client_ip: "192.0.2.2" } });
+    expect(other.status).toBe(401);
+  });
+
+  it("throttles repeated failures from one client", async () => {
+    let last = 0;
+    for (let i = 0; i < 11; i++) {
+      last = (await api(null, "/v1/sessions", { method: "POST", body: { address: "alice@example.com", password: "wrong", client_ip: "192.0.2.3" } })).status;
+    }
+    expect(last).toBe(429);
+    // Another client is not affected.
+    const ok = await api(null, "/v1/sessions", { method: "POST", body: { address: "alice@example.com", password, client_ip: "192.0.2.4" } });
+    expect(ok.status).toBe(200);
+  });
+});
+
+describe("API keys", () => {
+  it("limit a key to its scope and permissions", async () => {
+    const { key } = await json<CreateApiKeyResponse>(
+      web("/v1/api-keys", { method: "POST", body: { label: "reader", scope_type: "mailbox", scope_id: mailbox.id, permissions: ["read"] } }),
+    );
+    expect((await api(key, `${mb()}/folders`)).status).toBe(200);
+    const flag = await api(key, `${mb()}/messages/batch`, { method: "POST", body: { action: "flags", ids: ["msg_x"], flags: { add: ["\\Seen"] } } });
+    expect(flag.status).toBe(403);
+    const send = await api(key, `${mb()}/send`, { method: "POST", body: { from: "alice@example.com", to: ["x@y.test"], subject: "s", text: "t" } });
+    expect(send.status).toBe(403);
+    // Keys are refused on the web hostname: there only Access counts.
+    const viaWeb = await exports.default.fetch(
+      new Request("http://localhost/v1/me", { headers: { Authorization: `Bearer ${key}` } }),
+    );
+    expect(((await viaWeb.json()) as Me).credential).toBe("access");
+  });
+
+  it("rejects a scope ID on a deployment-wide key", async () => {
+    const res = await web("/v1/api-keys", { method: "POST", body: { label: "x", scope_type: "deployment", scope_id: "dom_x", permissions: ["read"] } });
+    expect(res.status).toBe(400);
+  });
+});
+
+describe("sending", () => {
+  it("checks the From address against the mailbox", async () => {
+    const res = await web(`${mb()}/send`, { method: "POST", body: { from: "ceo@example.com", to: ["bob@sender.test"], subject: "s", text: "t" } });
+    expect(res.status).toBe(403);
+    expect(((await res.json()) as { error: { code: string } }).error.code).toBe("sender_not_allowed");
+  });
+
+  it("refuses more than 50 recipients", async () => {
+    const to = Array.from({ length: 51 }, (_, i) => `r${i}@sender.test`);
+    const res = await web(`${mb()}/send`, { method: "POST", body: { from: "alice@example.com", to, subject: "s", text: "t" } });
+    expect(res.status).toBe(400);
+  });
+
+  it("saves drafts and replaces them", async () => {
+    const first = await json<{ id: string }>(web(`${mb()}/drafts`, { method: "POST", body: { to: ["bob@sender.test"], subject: "draft", text: "v1" } }));
+    const second = await json<{ id: string }>(
+      web(`${mb()}/drafts`, { method: "POST", body: { to: ["bob@sender.test"], subject: "draft", text: "v2", replace_id: first.id } }),
+    );
+    const drafts = await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=drafts`));
+    expect(drafts.items.map((d) => d.id)).toEqual([second.id]);
+    expect(drafts.items[0]!.flags).toEqual(expect.arrayContaining(["\\Draft", "\\Seen"]));
+  });
+});
+
+describe("mailbox removal", () => {
+  it("deletes the mailbox and frees its address", async () => {
+    const tmp = await json<Mailbox>(web("/v1/mailboxes", { method: "POST", body: { display_name: "Tmp", address: "tmp@example.com" } }));
+    expect(await deliver(textMessage({ to: "tmp@example.com" }), "eve@sender.test", "tmp@example.com")).toBeNull();
+    expect((await web(`/v1/mailboxes/${tmp.id}`, { method: "DELETE" })).status).toBe(204);
+    expect(await deliver(textMessage({ to: "tmp@example.com" }), "eve@sender.test", "tmp@example.com")).toBe("No such user here");
+  });
+});

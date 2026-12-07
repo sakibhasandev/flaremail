@@ -1,0 +1,90 @@
+// The flaremail Worker. This file is at the repository root so that the
+// Deploy to Cloudflare button can build the whole workspace (see README).
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "flaremail",
+  "main": "apps/worker/src/index.ts",
+  "compatibility_date": "2026-11-20",
+  "upload_source_maps": true,
+  "observability": { "enabled": true },
+
+  // Any hostname other than WEB_HOSTNAME, including workers.dev, serves only
+  // the API and accepts only API keys and proxy tokens.
+  "workers_dev": true,
+
+  // The built web inbox. The Worker runs first on every request, so it can
+  // check the Access token before it serves a file.
+  "assets": {
+    "directory": "apps/web/dist",
+    "binding": "ASSETS",
+    "run_worker_first": true,
+    "not_found_handling": "single-page-application"
+  },
+
+  // Directory: domains, addresses, mailboxes, users and credentials.
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "flaremail",
+      "migrations_dir": "apps/worker/migrations"
+    }
+  ],
+
+  // Raw messages, under mailboxes/<mailbox_id>/<object_id>.
+  "r2_buckets": [{ "binding": "MESSAGES", "bucket_name": "flaremail-messages" }],
+
+  // One Mailbox object per mailbox: folders, message index, search index.
+  // One MailImport object per import from another provider over IMAP.
+  "durable_objects": {
+    "bindings": [
+      { "name": "MAILBOX", "class_name": "Mailbox" },
+      { "name": "IMPORTS", "class_name": "MailImport" }
+    ]
+  },
+  "migrations": [
+    { "tag": "v1", "new_sqlite_classes": ["Mailbox"] },
+    { "tag": "v2", "new_sqlite_classes": ["MailImport"] }
+  ],
+
+  "queues": {
+    // flaremail-events carries webhook deliveries and mailbox purges.
+    "producers": [{ "binding": "EVENTS", "queue": "flaremail-events" }],
+    "consumers": [
+      {
+        "queue": "flaremail-events",
+        "max_batch_size": 10,
+        "max_batch_timeout": 2,
+        "max_retries": 8
+      },
+      {
+        // Email Sending publishes delivery events here through an event
+        // subscription that domain setup creates.
+        "queue": "flaremail-email-events",
+        "max_batch_size": 50,
+        "max_batch_timeout": 5,
+        "max_retries": 5
+      }
+    ]
+  },
+
+  "send_email": [{ "name": "EMAIL" }],
+
+  // Daily maintenance: removes R2 objects that no index row points at.
+  "triggers": { "crons": ["17 3 * * *"] },
+
+  "vars": {
+    // The address that may create the owner account at first sign-in.
+    "OWNER_EMAIL": "",
+    // The web inbox's hostname, such as webmail.example.com. Until it and
+    // the two Access values are set, the web inbox refuses every request.
+    "WEB_HOSTNAME": "",
+    // Zero Trust team domain, such as myteam.cloudflareaccess.com.
+    "ACCESS_TEAM_DOMAIN": "",
+    // Audience tag of the Access application on WEB_HOSTNAME.
+    "ACCESS_AUD": "",
+    // Optional. Found from the API token when empty.
+    "CF_ACCOUNT_ID": ""
+  }
+  // Secrets, set with `wrangler secret put` or in the dashboard:
+  //   CF_API_TOKEN  Cloudflare API token for domain setup (optional).
+}

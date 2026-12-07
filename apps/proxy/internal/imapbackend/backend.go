@@ -1,0 +1,201 @@
+// Package imapbackend serves IMAP4rev1 (with IDLE, UIDPLUS, MOVE,
+// SPECIAL-USE) by turning each command into calls to the flaremail API.
+//
+// A session keeps only per-connection state in memory: the login, the
+// selected folder and the client's view of its UIDs (sequence numbers).
+package imapbackend
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"net"
+	"time"
+
+	"github.com/emersion/go-imap/v2"
+	"github.com/emersion/go-imap/v2/imapserver"
+
+	"github.com/flaremail/flaremail/apps/proxy/internal/api"
+)
+
+// MaxMessageBytes is the largest message the Worker accepts.
+const MaxMessageBytes = 25 * 1024 * 1024
+
+// Backend creates IMAP sessions that use the API.
+type Backend struct {
+	API *api.Client
+	Log *slog.Logger
+}
+
+// Caps are the capabilities the server advertises (IDLE, ENABLE, UNSELECT,
+// SASL-IR and LITERAL- are added by imapserver).
+var Caps = imap.CapSet{
+	imap.CapIMAP4rev1:    {},
+	imap.CapNamespace:    {},
+	imap.CapUIDPlus:      {},
+	imap.CapMove:         {},
+	imap.CapSpecialUse:   {},
+	imap.CapChildren:     {},
+	imap.CapListExtended: {},
+	imap.CapListStatus:   {},
+	imap.CapStatusSize:   {},
+	imap.CapLiteralPlus:  {},
+}
+
+// NewServer returns an IMAP server. Connections must already be TLS
+// (implicit TLS on port 993): logins are refused on plain connections.
+func (b *Backend) NewServer() *imapserver.Server {
+	return imapserver.New(&imapserver.Options{
+		NewSession: func(conn *imapserver.Conn) (imapserver.Session, *imapserver.GreetingData, error) {
+			return b.newSession(conn), nil, nil
+		},
+		Caps:   Caps,
+		Logger: slog.NewLogLogger(b.Log.Handler(), slog.LevelWarn),
+	})
+}
+
+func (b *Backend) newSession(conn *imapserver.Conn) *session {
+	ip := ""
+	if nc := conn.NetConn(); nc != nil {
+		ip = remoteIP(nc.RemoteAddr())
+	}
+	return &session{
+		b:        b,
+		conn:     conn,
+		clientIP: ip,
+		log:      b.Log.With("proto", "imap", "ip", ip),
+	}
+}
+
+func remoteIP(addr net.Addr) string {
+	if tcp, ok := addr.(*net.TCPAddr); ok {
+		return tcp.IP.String()
+	}
+	if addr == nil {
+		return ""
+	}
+	host, _, err := net.SplitHostPort(addr.String())
+	if err != nil {
+		return addr.String()
+	}
+	return host
+}
+
+// session is one IMAP connection.
+type session struct {
+	b        *Backend
+	conn     *imapserver.Conn
+	clientIP string
+	log      *slog.Logger
+
+	api     *api.Session
+	watch   *api.Watcher
+	folders folderCache
+	sel     *selected
+}
+
+var (
+	_ imapserver.Session            = (*session)(nil)
+	_ imapserver.SessionMove        = (*session)(nil)
+	_ imapserver.SessionNamespace   = (*session)(nil)
+	_ imapserver.SessionAppendLimit = (*session)(nil)
+)
+
+// ctx returns a context for one API call.
+func (s *session) ctx() (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.Background(), 5*time.Minute)
+}
+
+func (s *session) Close() error {
+	if s.watch != nil {
+		s.watch.Close()
+		s.watch = nil
+	}
+	if s.api != nil {
+		s.log.Info("logout")
+	}
+	return nil
+}
+
+func (s *session) Login(username, password string) error {
+	ctx, cancel := s.ctx()
+	defer cancel()
+	sess, err := s.b.API.Login(ctx, username, password, s.clientIP, "imap")
+	if err != nil {
+		switch api.Code(err) {
+		case "unauthorized", "bad_request", "forbidden":
+			s.log.Info("login failed", "address", username)
+			return imapserver.ErrAuthFailed
+		case "rate_limited":
+			s.log.Warn("login throttled", "address", username)
+			return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeUnavailable, Text: "Too many failed logins, try again later"}
+		}
+		s.log.Error("login error", "address", username, "err", err)
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeUnavailable, Text: "The mail service is unavailable, try again later"}
+	}
+	s.api = sess
+	s.log = s.log.With("address", sess.Address())
+	s.log.Info("login")
+	return nil
+}
+
+// startWatch opens the live-updates WebSocket if it is not open yet.
+func (s *session) startWatch() {
+	if s.watch == nil && s.api != nil {
+		s.watch = s.api.Watch(s.log)
+	}
+}
+
+func (s *session) Namespace() (*imap.NamespaceData, error) {
+	return &imap.NamespaceData{Personal: []imap.NamespaceDescriptor{{Prefix: "", Delim: delim}}}, nil
+}
+
+func (s *session) AppendLimit() uint32 { return MaxMessageBytes }
+
+// imapErr turns an API or network error into an IMAP NO response.
+func (s *session) imapErr(err error, what string) error {
+	if err == nil {
+		return nil
+	}
+	var imapError *imap.Error
+	if errors.As(err, &imapError) {
+		return err
+	}
+	var apiErr *api.Error
+	if !errors.As(err, &apiErr) {
+		s.log.Error(what+" failed", "err", err)
+		return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeUnavailable, Text: "The mail service is unavailable, try again later"}
+	}
+	resp := &imap.Error{Type: imap.StatusResponseTypeNo, Text: apiErr.Message}
+	switch apiErr.Code {
+	case "not_found":
+		resp.Code = imap.ResponseCodeNonExistent
+	case "conflict":
+		resp.Code = imap.ResponseCodeAlreadyExists
+	case "payload_too_large":
+		resp.Code = imap.ResponseCodeTooBig
+	case "mailbox_full":
+		resp.Code = imap.ResponseCodeOverQuota
+	case "rate_limited":
+		resp.Code = imap.ResponseCodeLimit
+	case "forbidden":
+		resp.Code = imap.ResponseCodeNoPerm
+	case "bad_request":
+		resp.Code = imap.ResponseCodeCannot
+	case "unauthorized":
+		// The app password was revoked or the mailbox disabled.
+		s.log.Info("login no longer valid")
+		_ = s.conn.Bye("Your login is no longer valid")
+		resp.Code = imap.ResponseCodeAuthenticationFailed
+	default:
+		s.log.Error(what+" failed", "err", err)
+		resp.Code = imap.ResponseCodeUnavailable
+	}
+	return resp
+}
+
+func noError(code imap.ResponseCode, text string) error {
+	return &imap.Error{Type: imap.StatusResponseTypeNo, Code: code, Text: text}
+}
+
+var errReadOnly = noError(imap.ResponseCodeCannot, "The folder is open read-only")

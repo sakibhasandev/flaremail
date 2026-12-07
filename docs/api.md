@@ -1,0 +1,221 @@
+# flaremail HTTP API
+
+The flaremail Worker serves an HTTP API under `/v1`. The web inbox, the mail proxy and your own programs all use it. Request and response types are in [`packages/api/src/index.ts`](../packages/api/src/index.ts); the names below refer to them.
+
+## Hostnames and credentials
+
+The Worker decides by hostname which credential it accepts, and never accepts both kinds on one hostname ([design, section 8.1](system-design.md#81-hostnames)).
+
+| Hostname | Example | Accepts |
+| --- | --- | --- |
+| Web hostname (`WEB_HOSTNAME`) | `webmail.example.com` | Only the Cloudflare Access token. Serves the web inbox and the API calls it makes. |
+| Any other hostname, including `workers.dev` | `mailapi.example.com` | Only `Authorization: Bearer …` with an API key or a proxy token. |
+
+| Credential | Looks like | Reaches |
+| --- | --- | --- |
+| API key | `fmk_…` | The whole deployment, one domain or one mailbox, with `read`, `send` and/or `manage`. Created in the web inbox under Settings → API keys. |
+| Proxy token | `fmp_…` | One mailbox, for 10 minutes. Obtained with an app password from `POST /v1/sessions`. |
+
+On the web hostname, requests that change something and WebSocket upgrades must carry an `Origin` equal to the web hostname.
+
+### Permissions
+
+| Permission | Allows |
+| --- | --- |
+| `read` | Folders, messages, raw messages, attachments, delivery status, sender lists, live updates. |
+| `send` | `POST …/send` from the mailbox's own addresses. |
+| `manage` | Everything that changes a mailbox: flags, moves, deletes, folders, drafts, appends, sender lists, imports; webhooks within the key's scope; admin endpoints within the key's scope. |
+
+A deployment-scoped key with `manage` acts as the owner.
+
+## Conventions
+
+- Bodies are JSON (`Content-Type: application/json`) unless noted. Raw messages use `Content-Type: message/rfc822`.
+- Times are milliseconds since the Unix epoch, UTC.
+- IDs are strings with a prefix (`mbx_…`, `dom_…`, `usr_…`, `msg_…`), except folders and sent-message records (`outbound_id`), which are integers within their mailbox. A message keeps its `id` when it moves to another folder; its IMAP `uid` changes. A copy gets a new `id`.
+- Lists return `Page<T>`: `{ "items": [...], "next_cursor": "…" | null }`. Pass `?cursor=` to continue. `limit` defaults to 50, at most 500.
+- Errors return `{ "error": { "code": "…", "message": "…" } }` with a matching HTTP status. Codes: `bad_request` 400, `unauthorized` 401, `forbidden` 403, `not_found` 404, `conflict` 409, `payload_too_large` 413, `sender_not_allowed` 403, `recipient_suppressed` 422, `mailbox_full` 507, `rate_limited` and `send_limit_reached` and `cloudflare_limit_reached` 429, `sending_failed` and `connection_failed` 502, `not_configured` 503, `internal` 500.
+- A folder in a path or `?folder=` is either its numeric ID or its role: `inbox`, `drafts`, `sent`, `archive`, `junk`, `trash`.
+- Each message has a `category`, chosen from its header when it is stored, as in Gmail's inbox tabs: `social`, `promotions`, `updates`, `forums`, `purchases`, or `null` for mail in none, such as personal mail. The inbox folder carries `categories`: message and unread counts for each category that has mail. The batch action `categorize` moves messages to another category, as dragging onto an inbox tab does.
+- Messages are limited to 25 MiB and 50 recipients.
+
+## Account
+
+| Method and path | Purpose |
+| --- | --- |
+| `GET /v1/me` | `Me`: the credential's kind, user, the mailboxes it can open, and whether it can administer anything. |
+| `POST /v1/sessions` | API hostname only, no credential. `SessionRequest` → `SessionResponse`. Exchanges an address and app password for a proxy token. |
+| `GET /v1/setup` | Owner. `SetupStatus`: which configuration is in place. |
+
+`POST /v1/sessions` counts failures in 15-minute windows and answers `429` after 10 failures for one address from one client IP, 30 from one client IP, 100 for one address, or 1000 from one connecting IP. The proxy passes the mail app's IP as `client_ip`. The address must be one of the app password's mailbox's own addresses (not a catch-all match); case and dashes in the password do not matter.
+
+## Mail
+
+All paths start with `/v1/mailboxes/{mailbox}`.
+
+### Folders
+
+| Method and path | Needs | Purpose |
+| --- | --- | --- |
+| `GET …/folders` | read | `Page<Folder>` with counters. |
+| `POST …/folders` | manage | `{ "name": "Projects/2026" }` → `Folder`. Missing parents are created. |
+| `GET …/folders/{folder}` | read | `Folder`. |
+| `PATCH …/folders/{folder}` | manage | `{ "name"?, "subscribed"? }`. Renaming moves the folders inside it too. |
+| `DELETE …/folders/{folder}` | manage | Deletes the folder and its messages. Refused for role folders and for folders with folders inside. |
+| `GET …/folders/{folder}/uids` | read | `FolderUids`: UIDVALIDITY, UIDNEXT, HIGHESTMODSEQ, counts and every UID as an IMAP set such as `1:40,42`. |
+
+### Reading messages
+
+`GET …/messages` has several modes, chosen by its query:
+
+| Query | Returns |
+| --- | --- |
+| `?folder=F[&is=unread\|read\|starred\|unstarred][&category=C,…]` | `Page<MessageSummary>`, newest first. Default folder: `inbox`. `folder=all` lists every folder but Junk and Trash, as Gmail's All Mail does; with `is=starred` it is Gmail's Starred. Summaries with attachments carry `attachment_preview`, the first five attachments' names and types. Mail with a `List-Unsubscribe` header carries `list_unsubscribe`: `{method}`, what `POST …/unsubscribe` would do (`one_click`, `email` or `website`), plus `url` for `website`. `category` lists categories to include: `social`, `promotions`, `updates`, `forums`, `purchases`, and `primary` for mail in none. |
+| `?q=TEXT[&folder=F]` | `Page<MessageSummary>` from full-text search over sender, recipients, subject and body. Supports `from:`, `to:`, `cc:`, `subject:`, `body:`, `"exact phrases"`; words match as prefixes; accents are ignored. Carries `attachment_preview` and `list_unsubscribe` like `?folder=`. |
+| `?thread=ID` | `Page<MessageSummary>`: every message in a conversation, across folders. `ID` is a message's `thread_id`. |
+| `?folder=F&uids=SET[&fields=header,structure,envelope][&changed_since=MODSEQ]` | `Page<MessageIndexEntry>` in ascending UID order, up to 5000 a page. Reads only the index, never the message bodies. |
+| `?since_modseq=N` | `MessageChanges`: messages added or changed and messages removed in the whole mailbox since a counter value. `resync: true` means the value is too old (tombstones are kept 30 days); reload everything. |
+
+| Method and path | Needs | Purpose |
+| --- | --- | --- |
+| `GET …/messages/{id}` | read | `MessageDetail`: decoded headers, text, HTML (unsanitized), attachments, Cloudflare's SPF/DKIM/DMARC results, and `unsubscribe`: how to leave the list it came from, from `List-Unsubscribe` or else a link in the body, or `null`. |
+| `GET …/messages/{id}/raw` | read | The original message. Supports `Range: bytes=a-b` (206). Combined with the byte offsets in a `MimePart`, a client can fetch one part. |
+| `GET …/messages/{id}/attachments/{n}` | read | Attachment `n` as `application/octet-stream`. `?inline=1` serves PNG, JPEG, GIF, WebP and AVIF with their own type. The real type is in `X-Flaremail-Content-Type`. |
+
+### Changing messages
+
+| Method and path | Needs | Purpose |
+| --- | --- | --- |
+| `POST …/messages/batch` | manage | `BatchRequest` → `BatchResult`. Actions: `flags`, `move`, `copy`, `delete` (permanent), `expunge`, `categorize` (`category`: a category, or `primary` for none; each item returns its `previous_category`, for Undo; IMAP sees no change). Select by `ids`, or by `folder_id` plus `uids`. `unchanged_since` gives CONDSTORE behavior: changed messages are skipped and listed in `modified`. Copies and moves return the new IDs and UIDs (`new_id`, `new_uid`, `dest_uid_validity`) for UIDPLUS. |
+| `POST …/messages/{id}/unsubscribe` | send | Asks the sender to stop, as Gmail's Unsubscribe does → `UnsubscribeResult`. With RFC 8058 one-click, flaremail posts the request itself (`one_click`); with a `mailto:` link it sends the email from the address the message came to (`email`); otherwise the sender only has a page (`website`, with its `url`) for the reader to finish on. After `one_click` or `email` the message gets the `$Unsubscribed` keyword. `409` when the message gives no way. |
+| `PATCH …/messages/{id}` | manage | `UpdateMessageRequest`: `{ "flags"?: FlagChange, "folder_id"? }`. |
+| `DELETE …/messages/{id}` | manage | Deletes permanently. |
+| `POST …/messages?folder=F[&flags=\Seen,\Flagged][&received_at=MS]` | manage | Body: the raw message (`message/rfc822`). Stores it in a folder (IMAP APPEND, imports) → `AppendResult` with the UID. |
+
+Flags are IMAP flags (`\Seen`, `\Answered`, `\Flagged`, `\Deleted`, `\Draft`) and keywords such as `$Junk` or `$Forwarded`.
+
+### Drafts and sending
+
+| Method and path | Needs | Purpose |
+| --- | --- | --- |
+| `POST …/drafts` | manage | `SaveDraftRequest` → `AppendResult`. Stores a composed draft in Drafts; `replace_id` deletes the previous version. |
+| `POST …/send` (JSON) | send | `SendRequest` → `SendResult`. Composes and sends a message. Saves a copy to Sent unless `save_copy: false`. `draft_id` deletes that draft; `reply_to_message_id` marks the original `\Answered`, or `$Forwarded` with `forwarded: true`. |
+| `POST …/send?rcpt=a@x&rcpt=b@y[&save_copy=true]` (`message/rfc822`) | send | Sends a message exactly as written to the listed envelope recipients. `Bcc` is removed. No Sent copy by default for proxy tokens, since mail apps keep their own. |
+| `GET …/outbound` | read | `Page<OutboundMessage>`: each sent message and each recipient's delivery status. |
+
+`From` must be one of the mailbox's addresses (`403 sender_not_allowed` otherwise). Each mailbox has a daily limit counted per recipient (`429 send_limit_reached`). Send an `Idempotency-Key` header to make retries safe: a repeated key returns the first result, or `409` while the first attempt is still running.
+
+### Live updates
+
+`GET …/events` upgrades to a WebSocket. The server sends `LiveEvent` messages:
+
+```json
+{ "type": "hello", "modseq": 18 }
+{ "type": "changed", "modseq": 19, "folder_ids": [1], "folders_changed": false }
+```
+
+Send the text `ping` to get `pong` back; do so about every 30 seconds. After a `changed` event, fetch `?since_modseq=` with the last value you processed.
+
+### Sender lists
+
+| Method and path | Needs | Purpose |
+| --- | --- | --- |
+| `GET …/senders` | read | `Page<SenderRule>`. |
+| `POST …/senders` | manage | `{ "pattern": "someone@example.com" \| "@example.com", "action": "block" \| "allow" }`. Blocked senders go to Junk; allowed senders skip Junk. |
+| `DELETE …/senders/{pattern}` | manage | Removes a rule. URL-encode the pattern. |
+
+### Importing mail
+
+Mail from another provider comes in one of two ways: flaremail signs in to the old account over IMAP and copies its mail (an import job), or a client uploads messages from an export file one at a time. Either way, imported mail keeps its date, its read, answered, starred and draft state, and goes to the folder it was in. It is stored quietly: no webhooks, no Junk check, no sender rules. A message already in the mailbox is recognized and not stored twice, so running the same import again is safe and copies only what is new.
+
+| Method and path | Needs | Purpose |
+| --- | --- | --- |
+| `GET …/imports` | manage | `Page<ImportJob>`, newest first, at most 50. |
+| `POST …/imports` | manage | `CreateImportRequest` → `ImportJob` (201). Signs in first, so a wrong password fails here: `400` when the server refuses the sign-in, `429` when it is limiting the account, `502 connection_failed` when it cannot be reached. `409` when the same account is already being imported into this mailbox, or three imports are running. |
+| `GET …/imports/{id}` | manage | `ImportJob`. |
+| `DELETE …/imports/{id}` | manage | Stops the import if it is running and removes it from the list. Mail it already copied stays. |
+| `POST …/imports/messages?folder=F \| folder_name=NAME[&received_at=MS]` | manage | Body: one raw message (`message/rfc822`) from an export file → `ImportMessageResult`: `201` with `status: "stored"`, or `200` with `status: "duplicate"`. `folder` is a folder ID or role (default `inbox`); `folder_name` is a folder by name, created when missing (a name such as `Sent` or `Junk Mail` means that role folder). `received_at` defaults to the message's `Date` header. `507` when the mailbox is full. |
+
+`CreateImportRequest`: `{ "provider", "username", "password", "host"?, "port"?, "security"?, "include_trash_and_junk"? }`. `provider` is `gmail`, `yahoo`, `aol`, `icloud`, `fastmail`, `zoho` (each with its IMAP server filled in) or `other`, which needs `host`; `port` defaults to 993 and `security` to `tls` (or `starttls`). The password is usually an app password; spaces in it are removed for providers that show them in groups. Spam and Trash are skipped unless `include_trash_and_junk` is true. Outlook.com and Microsoft 365 are not supported: Microsoft refuses password sign-in from other services.
+
+An import job runs in the background, in steps of about a minute, until it has copied everything. `ImportJob.status` is `running`, `waiting` (a temporary failure or a provider's download limit; `retry_at` says when it tries again, and `error` why), `done` or `failed` (the password stopped working, the mailbox is full, or the server kept failing for about two hours; `error.code` is `auth_failed`, `mailbox_full`, `connection_failed`, `protocol` or `internal`). `folders` lists each source folder, where its mail goes, and how much of it is done. Counts: `imported`, `duplicates` (already here) and `skipped` (over 25 MiB, or not readable as a message). The password is kept in the deployment's own Durable Object storage only while the import runs, and deleted when it ends.
+
+Gmail is read from All Mail, so each message is copied once. A flaremail message is in exactly one folder, so it goes to the first of these that its Gmail labels name: Spam, Trash, Drafts, Sent, Inbox, the person's own first label (as a folder of that name), otherwise Archive. Other providers' folders keep their names; folders marked or named as Sent, Drafts, Junk, Trash or Archive go to those folders.
+
+Export files: send each message from an mbox file (Google Takeout, Apple Mail, Thunderbird) or each `.eml` file. Messages carrying Google Takeout's `X-Gmail-Labels` header are placed by their labels, as above, wherever `folder` points. Read and starred state come from `X-Gmail-Labels`, `X-Mozilla-Status` or `Status`/`X-Status`; without them, messages are marked read. Line ends are converted to CRLF.
+
+## Administration
+
+Owners can do everything. Domain administrators manage mailboxes and addresses on their domains. API keys with `manage` act within their scope.
+
+| Method and path | Who | Purpose |
+| --- | --- | --- |
+| `GET /v1/domains` | admins | `Page<Domain>`, with setup steps and warnings. |
+| `POST /v1/domains` | owner | `CreateDomainRequest`. `mode: "api"` turns on Email Routing and Email Sending with the Worker's `CF_API_TOKEN`; `manual` only records the domain. |
+| `GET /v1/domains/{domain}` | admins | `Domain`. `{domain}` is the ID or the name. |
+| `PATCH /v1/domains/{domain}` | admins | `{ "catch_all_mailbox_id": … \| null }`. |
+| `POST /v1/domains/{domain}/setup` | owner | Runs setup again. |
+| `DELETE /v1/domains/{domain}` | owner | Removes the domain and its addresses. Mailboxes stay. |
+| `GET /v1/cloudflare/zones` | owner | `Page<CloudflareZone>` visible to `CF_API_TOKEN`. |
+| `GET /v1/mailboxes[?scope=admin]` | anyone | Mailboxes the credential can open, or with `scope=admin` those it administers. |
+| `POST /v1/mailboxes` | admins | `CreateMailboxRequest` → `Mailbox`. |
+| `GET /v1/mailboxes/{mailbox}` | openers, admins | `MailboxDetail`, with usage and user IDs. |
+| `PATCH /v1/mailboxes/{mailbox}` | admins | `UpdateMailboxRequest`. |
+| `DELETE /v1/mailboxes/{mailbox}` | admins | Deletes the mailbox, its mail and the addresses that pointed only at it. |
+| `GET /v1/addresses[?domain=][&mailbox=]` | admins | `Page<Address>`. |
+| `POST /v1/addresses` | admins | `CreateAddressRequest`. An address can deliver to several mailboxes. `+` is not allowed in local parts: `name+tag@` always delivers to `name@`. |
+| `PATCH /v1/addresses/{address}` | admins | `{ "mailbox_ids": [...] }`. |
+| `DELETE /v1/addresses/{address}` | admins | Removes the address. |
+| `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{user}`, `DELETE /v1/users/{user}` | owner | People who can sign in to the web inbox, their role, mailboxes and domains. A deployment always keeps one owner. |
+
+## Credentials
+
+| Method and path | Who | Purpose |
+| --- | --- | --- |
+| `GET /v1/app-passwords` | web users | The signed-in person's app passwords. |
+| `POST /v1/app-passwords` | web users | `{ "mailbox_id", "label" }` → `CreateAppPasswordResponse`. The password is shown once. |
+| `DELETE /v1/app-passwords/{id}` | web users | Revokes it. Proxy tokens issued with it stop working when they expire, within 10 minutes. |
+| `GET /v1/api-keys`, `POST /v1/api-keys`, `DELETE /v1/api-keys/{id}` | web users | API keys. A person can create keys only for mailboxes they can open, domains they administer, or the deployment if they are the owner. The key is shown once. |
+| `GET /v1/webhooks`, `POST /v1/webhooks`, `DELETE /v1/webhooks/{id}` | web users, keys with manage | Webhooks. URLs must use `https`. The signing secret is shown once. |
+
+## Webhooks
+
+flaremail sends `POST` requests with a `WebhookEvent` body for these events: `message.received`, `message.delivered`, `message.bounced`, `message.failed`, `message.complained`. Headers:
+
+- `Flaremail-Event`: the event type
+- `Flaremail-Delivery`: a unique ID; the same ID is sent again on retries
+- `Flaremail-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is HMAC-SHA256 with the signing secret over `<t>.<raw body>`
+
+Answer with any `2xx` within 10 seconds. Anything else is retried with backoff (30 seconds, doubling, at most an hour apart), up to 8 retries.
+
+```js
+// Node.js: verify a webhook call.
+import { createHmac, timingSafeEqual } from "node:crypto";
+
+function verify(secret, header, rawBody) {
+  const t = /t=(\d+)/.exec(header)?.[1];
+  const v1 = /v1=([0-9a-f]+)/.exec(header)?.[1];
+  if (!t || !v1 || Math.abs(Date.now() / 1000 - Number(t)) > 300) return false;
+  const expected = createHmac("sha256", secret).update(`${t}.${rawBody}`).digest("hex");
+  return timingSafeEqual(Buffer.from(expected), Buffer.from(v1));
+}
+```
+
+## Examples
+
+```sh
+API=https://mailapi.example.com
+KEY=fmk_...
+
+# Who am I, and which mailboxes can this key open?
+curl -s -H "Authorization: Bearer $KEY" $API/v1/me
+
+# The 20 newest messages in the inbox.
+curl -s -H "Authorization: Bearer $KEY" "$API/v1/mailboxes/$MB/messages?folder=inbox&limit=20"
+
+# Send a message.
+curl -s -X POST -H "Authorization: Bearer $KEY" -H "Content-Type: application/json" \
+  -H "Idempotency-Key: $(uuidgen)" \
+  -d '{"from":"alice@example.com","to":["bob@example.org"],"subject":"Hello","text":"Hi Bob"}' \
+  $API/v1/mailboxes/$MB/send
+```

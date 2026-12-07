@@ -1,0 +1,48 @@
+import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
+import { useSuspenseQuery } from "@tanstack/react-query";
+import { Globe, Inbox, LayoutDashboard, Users } from "../components/icons";
+import { meQuery } from "../lib/queries";
+import { NavLink, SectionNav, Shell } from "../components/Shell";
+
+export const Route = createFileRoute("/admin")({
+  beforeLoad: async ({ context }) => {
+    const me = await context.queryClient.ensureQueryData(meQuery);
+    if (!me.can_admin) throw redirect({ to: "/" });
+  },
+  component: AdminLayout,
+});
+
+function AdminLayout() {
+  const { data: me } = useSuspenseQuery(meQuery);
+  return (
+    <Shell
+      title="Admin"
+      sidebar={
+        <SectionNav label="Admin">
+          {me.is_owner && (
+            <NavLink to="/admin/overview" icon={LayoutDashboard}>
+              Overview
+            </NavLink>
+          )}
+          <NavLink to="/admin/domains" icon={Globe}>
+            Domains
+          </NavLink>
+          <NavLink to="/admin/mailboxes" icon={Inbox}>
+            Mailboxes
+          </NavLink>
+          {me.is_owner && (
+            <NavLink to="/admin/users" icon={Users}>
+              People
+            </NavLink>
+          )}
+        </SectionNav>
+      }
+    >
+      <div className="scroll-pane flex-1 bg-surface">
+        <div className="mx-auto max-w-5xl px-4 py-6 sm:px-8 sm:py-8">
+          <Outlet />
+        </div>
+      </div>
+    </Shell>
+  );
+}

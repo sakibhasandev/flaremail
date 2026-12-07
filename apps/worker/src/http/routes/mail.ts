@@ -1,0 +1,439 @@
+// A mailbox's mail: folders, messages, drafts, sending, live updates, sender lists.
+
+import { Hono } from "hono";
+import type {
+  BatchRequest,
+  CreateFolderRequest,
+  CreateSenderRuleRequest,
+  EmailAddress,
+  FolderRole,
+  MessageDetail,
+  SaveDraftRequest,
+  SendRequest,
+  UpdateFolderRequest,
+  UpdateMessageRequest,
+} from "@flaremail/api";
+import { CATEGORIES, MAX_MESSAGE_BYTES, UNSUBSCRIBED_KEYWORD, type Category, type UnsubscribeResult } from "@flaremail/api";
+import { mailboxStub } from "../../env";
+import { requireMailbox, type MailboxNeed } from "../../auth/context";
+import { mailboxAddresses } from "../../directory/directory";
+import { normalizeAddress, splitAddress } from "../../lib/address";
+import { base64Decode } from "../../lib/crypto";
+import { ApiError, badRequest, notFound } from "../../lib/errors";
+import { readCloudflareAuthResults } from "../../mail/auth-results";
+import { composeMessage, newMessageId } from "../../mail/compose";
+import { parseContent } from "../../mail/content";
+import { indexMessage, putRaw } from "../../mail/ingest";
+import { parseHeaderFields } from "../../mail/mime";
+import { sendFields, sendRaw } from "../../mail/send";
+import { findUnsubscribe, parseMailto, postOneClick } from "../../mail/unsubscribe";
+import type { FolderRef } from "../../mailbox/types";
+import type { MessageFilter } from "../../mailbox/mailbox";
+import { intParam, optionalInt, readJson, requireString, type Ctx, type HonoEnv } from "../util";
+
+export const mailRoutes = new Hono<HonoEnv>();
+
+const ROLES: FolderRole[] = ["inbox", "sent", "drafts", "trash", "junk", "archive"];
+
+export function folderRef(value: string | undefined, name = "folder"): FolderRef {
+  if (value === undefined || value === "") throw badRequest(`${name} is required.`);
+  if (/^\d+$/.test(value)) return Number(value);
+  const lower = value.toLowerCase() as FolderRole;
+  if (ROLES.includes(lower)) return lower;
+  throw badRequest(`${name} must be a folder ID or one of ${ROLES.join(", ")}.`);
+}
+
+async function open(c: Ctx, need: MailboxNeed) {
+  const mailboxId = c.req.param("mailbox")!;
+  const mailbox = await requireMailbox(c.env, c.get("auth"), mailboxId, need);
+  return { mailbox, stub: mailboxStub(c.env, mailboxId) };
+}
+
+export async function readRaw(c: Ctx): Promise<Uint8Array> {
+  const length = Number(c.req.header("Content-Length") ?? 0);
+  if (length > MAX_MESSAGE_BYTES) throw new ApiError(413, "payload_too_large", "Messages are limited to 25 MiB.");
+  const raw = new Uint8Array(await c.req.arrayBuffer());
+  if (raw.length === 0) throw badRequest("The request body must be a raw RFC 5322 message.");
+  if (raw.length > MAX_MESSAGE_BYTES) throw new ApiError(413, "payload_too_large", "Messages are limited to 25 MiB.");
+  return raw;
+}
+
+// ---------------------------------------------------------------- folders
+
+mailRoutes.get("/mailboxes/:mailbox/folders", async (c) => {
+  const { stub } = await open(c, "read");
+  return c.json({ items: await stub.listFolders(), next_cursor: null });
+});
+
+mailRoutes.post("/mailboxes/:mailbox/folders", async (c) => {
+  const { stub } = await open(c, "write");
+  const body = await readJson<CreateFolderRequest>(c);
+  return c.json(await stub.createFolder(requireString(body.name, "name", 255)), 201);
+});
+
+mailRoutes.get("/mailboxes/:mailbox/folders/:folder", async (c) => {
+  const { stub } = await open(c, "read");
+  return c.json(await stub.getFolder(folderRef(c.req.param("folder"))));
+});
+
+mailRoutes.patch("/mailboxes/:mailbox/folders/:folder", async (c) => {
+  const { stub } = await open(c, "write");
+  const body = await readJson<UpdateFolderRequest>(c);
+  return c.json(await stub.updateFolder(folderRef(c.req.param("folder")), body));
+});
+
+mailRoutes.delete("/mailboxes/:mailbox/folders/:folder", async (c) => {
+  const { stub } = await open(c, "write");
+  await stub.deleteFolder(folderRef(c.req.param("folder")));
+  return c.body(null, 204);
+});
+
+mailRoutes.get("/mailboxes/:mailbox/folders/:folder/uids", async (c) => {
+  const { stub } = await open(c, "read");
+  return c.json(await stub.folderUids(folderRef(c.req.param("folder"))));
+});
+
+// ---------------------------------------------------------------- messages
+
+mailRoutes.get("/mailboxes/:mailbox/messages", async (c) => {
+  const { stub } = await open(c, "read");
+  const q = c.req.query();
+  const limit = optionalInt(q.limit, "limit");
+  if (q.since_modseq !== undefined) {
+    return c.json(await stub.changesSince(intParam(q.since_modseq, "since_modseq"), limit));
+  }
+  if (q.uids !== undefined) {
+    return c.json(
+      await stub.fetchByUids({
+        folder: folderRef(q.folder),
+        uids: q.uids,
+        fields: (q.fields ?? "").split(",").filter(Boolean),
+        changed_since: optionalInt(q.changed_since, "changed_since"),
+        limit,
+        cursor: q.cursor,
+      }),
+    );
+  }
+  if (q.q !== undefined) {
+    return c.json(
+      await stub.search({ q: q.q, folder: q.folder ? folderRef(q.folder) : undefined, limit, cursor: q.cursor }),
+    );
+  }
+  if (q.thread !== undefined) return c.json(await stub.listMessages({ thread: requireString(q.thread, "thread", 64) }));
+  return c.json(
+    await stub.listMessages({
+      folder: q.folder === "all" ? "all" : q.folder ? folderRef(q.folder) : "inbox",
+      is: messageFilter(q.is),
+      categories: categoryList(q.category),
+      limit,
+      cursor: q.cursor,
+    }),
+  );
+});
+
+const MESSAGE_FILTERS: readonly MessageFilter[] = ["unread", "read", "starred", "unstarred"];
+
+function messageFilter(value: string | undefined): MessageFilter | undefined {
+  if (value === undefined || value === "") return undefined;
+  if (MESSAGE_FILTERS.includes(value as MessageFilter)) return value as MessageFilter;
+  throw badRequest(`is must be one of ${MESSAGE_FILTERS.join(", ")}.`);
+}
+
+function categoryList(value: string | undefined): (Category | "primary")[] | undefined {
+  if (value === undefined || value === "") return undefined;
+  const allowed: readonly string[] = ["primary", ...CATEGORIES];
+  const list = value.split(",").map((v) => v.trim().toLowerCase());
+  const bad = list.find((v) => !allowed.includes(v));
+  if (bad !== undefined) throw badRequest(`category must be a comma-separated list of ${allowed.join(", ")}.`);
+  return list as (Category | "primary")[];
+}
+
+/** Stores a raw message in a folder: imports, IMAP APPEND. */
+mailRoutes.post("/mailboxes/:mailbox/messages", async (c) => {
+  const { mailbox, stub } = await open(c, "write");
+  const folder = folderRef(c.req.query("folder"));
+  const flags = (c.req.query("flags") ?? "").split(",").map((f) => f.trim()).filter(Boolean);
+  const receivedAt = optionalInt(c.req.query("received_at"), "received_at") ?? Date.now();
+  const raw = await readRaw(c);
+  const { index, search } = await indexMessage(raw);
+  const key = await putRaw(c.env, mailbox.id, raw);
+  try {
+    const result = await stub.append({
+      r2_key: key,
+      size: raw.length,
+      received_at: receivedAt,
+      index,
+      search,
+      folder,
+      flags,
+      quota_bytes: mailbox.quota_bytes,
+    });
+    return c.json(result, 201);
+  } catch (err) {
+    await c.env.MESSAGES.delete(key);
+    throw err;
+  }
+});
+
+mailRoutes.post("/mailboxes/:mailbox/messages/batch", async (c) => {
+  const body = await readJson<BatchRequest>(c);
+  const { stub } = await open(c, "write");
+  return c.json(await stub.batch(body));
+});
+
+async function messageOr404(c: Ctx) {
+  const { stub } = await open(c, "read");
+  const entry = await stub.getMessage(c.req.param("id")!);
+  if (!entry) throw notFound("Message");
+  return entry;
+}
+
+mailRoutes.get("/mailboxes/:mailbox/messages/:id", async (c) => {
+  const entry = await messageOr404(c);
+  const obj = await c.env.MESSAGES.get(entry.r2_key);
+  if (!obj) throw notFound("Message content");
+  const content = await parseContent(await obj.arrayBuffer());
+  const { header: _h, structure: _s, envelope: _e, r2_key: _k, references, ...summary } = entry;
+  const fields = parseHeaderFields(entry.header ?? "");
+  const auth = readCloudflareAuthResults(fields);
+  const detail: MessageDetail = {
+    ...summary,
+    headers: content.headers,
+    reply_to: content.replyTo,
+    bcc: content.bcc,
+    references,
+    text: content.text,
+    html: content.html,
+    attachments: content.attachments,
+    authentication: auth,
+    unsubscribe: findUnsubscribe(fields, content.html, content.text),
+  };
+  return c.json(detail);
+});
+
+/**
+ * Asks the sender to stop, the way the message offers: an RFC 8058 one-click request, or
+ * an email from the address the message came to. A sender with only a web page is left
+ * to the reader, with its address in the result. Done, the message gets `$Unsubscribed`.
+ */
+mailRoutes.post("/mailboxes/:mailbox/messages/:id/unsubscribe", async (c) => {
+  const { mailbox, stub } = await open(c, "send");
+  const entry = await stub.getMessage(c.req.param("id")!);
+  if (!entry) throw notFound("Message");
+  const obj = await c.env.MESSAGES.get(entry.r2_key);
+  if (!obj) throw notFound("Message content");
+  const content = await parseContent(await obj.arrayBuffer());
+  const info = findUnsubscribe(parseHeaderFields(entry.header ?? ""), content.html, content.text);
+  if (!info) throw new ApiError(409, "conflict", "This message gives no way to unsubscribe.");
+
+  let result: UnsubscribeResult | null = null;
+  if (info.one_click && info.url && (await postOneClick(info.url))) result = { method: "one_click" };
+  const mailto = !result && info.mailto ? parseMailto(info.mailto) : null;
+  if (mailto) {
+    // From the address the list sends to, so the list knows whom to drop.
+    const own = (await mailboxAddresses(c.env.DB, [mailbox.id])).get(mailbox.id) ?? [];
+    const received = [...entry.to, ...entry.cc].map((a) => normalizeAddress(a.address)).find((a) => a && own.includes(a));
+    const from = received ?? own[0];
+    if (!from) throw new ApiError(409, "conflict", "This mailbox has no address to send from.");
+    await sendFields(
+      c.env,
+      mailbox,
+      { from, to: [mailto.to], subject: mailto.subject || "Unsubscribe", text: mailto.body || "Unsubscribe", save_copy: false },
+      // Twice for one message sends once.
+      { idempotencyKey: `unsubscribe:${entry.id}`, defaultSaveCopy: false },
+    );
+    result = { method: "email" };
+  }
+  if (!result) {
+    // Only a mailto: link that could not be read.
+    if (!info.url) throw new ApiError(409, "conflict", "This message's unsubscribe link cannot be used.");
+    return c.json({ method: "website", url: info.url } satisfies UnsubscribeResult);
+  }
+  await stub.batch({ action: "flags", ids: [entry.id], flags: { add: [UNSUBSCRIBED_KEYWORD] } });
+  return c.json(result);
+});
+
+/** The original bytes. Supports `Range`, so one MIME part can be read using the offsets in its structure. */
+mailRoutes.get("/mailboxes/:mailbox/messages/:id/raw", async (c) => {
+  const entry = await messageOr404(c);
+  const rangeHeader = c.req.header("Range");
+  const obj = await c.env.MESSAGES.get(entry.r2_key, rangeHeader ? { range: c.req.raw.headers } : undefined);
+  if (!obj) throw notFound("Message content");
+  const headers = new Headers({
+    "Content-Type": "message/rfc822",
+    "Accept-Ranges": "bytes",
+    "Content-Security-Policy": "sandbox; default-src 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Cache-Control": "private, no-store",
+  });
+  if (c.get("web")) headers.set("Content-Disposition", `attachment; filename="message-${entry.id}.eml"`);
+  const range = obj.range as { offset?: number; length?: number; suffix?: number } | undefined;
+  if (rangeHeader && range) {
+    const start = range.suffix !== undefined ? Math.max(obj.size - range.suffix, 0) : (range.offset ?? 0);
+    const length = range.suffix !== undefined ? obj.size - start : (range.length ?? obj.size - start);
+    headers.set("Content-Range", `bytes ${start}-${start + length - 1}/${obj.size}`);
+    headers.set("Content-Length", String(length));
+    return new Response(obj.body, { status: 206, headers });
+  }
+  headers.set("Content-Length", String(obj.size));
+  return new Response(obj.body, { headers });
+});
+
+const INLINE_SAFE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
+
+mailRoutes.get("/mailboxes/:mailbox/messages/:id/attachments/:n", async (c) => {
+  const entry = await messageOr404(c);
+  const n = intParam(c.req.param("n"), "n");
+  const obj = await c.env.MESSAGES.get(entry.r2_key);
+  if (!obj) throw notFound("Message content");
+  const content = await parseContent(await obj.arrayBuffer());
+  const att = content.email.attachments[n];
+  const info = content.attachments[n];
+  if (!att || !info) throw notFound("Attachment");
+  const body = typeof att.content === "string" ? new TextEncoder().encode(att.content) : att.content;
+  const inline = c.req.query("inline") === "1" && INLINE_SAFE.has(info.content_type.toLowerCase());
+  const filename = info.filename ?? `attachment-${n}`;
+  return new Response(body, {
+    headers: {
+      // Attachments are served from the web inbox's origin, so never let them run as a page.
+      "Content-Type": inline ? info.content_type : "application/octet-stream",
+      "Content-Disposition": `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(filename)}`,
+      "Content-Security-Policy": "sandbox; default-src 'none'",
+      "X-Content-Type-Options": "nosniff",
+      "Cache-Control": "private, max-age=300",
+      "X-Flaremail-Content-Type": info.content_type,
+    },
+  });
+});
+
+mailRoutes.patch("/mailboxes/:mailbox/messages/:id", async (c) => {
+  const body = await readJson<UpdateMessageRequest>(c);
+  const { stub } = await open(c, "write");
+  return c.json(await stub.updateMessage(c.req.param("id")!, body));
+});
+
+mailRoutes.delete("/mailboxes/:mailbox/messages/:id", async (c) => {
+  const { stub } = await open(c, "write");
+  await stub.deleteMessage(c.req.param("id")!);
+  return c.body(null, 204);
+});
+
+// ---------------------------------------------------------------- drafts and sending
+
+function addressList(list: (string | EmailAddress)[] | undefined): EmailAddress[] {
+  return (list ?? []).map((a) => (typeof a === "string" ? { name: null, address: a } : { name: a.name ?? null, address: a.address }));
+}
+
+mailRoutes.post("/mailboxes/:mailbox/drafts", async (c) => {
+  const body = await readJson<SaveDraftRequest>(c);
+  const { mailbox, stub } = await open(c, "write");
+  const addresses = (await mailboxAddresses(c.env.DB, [mailbox.id])).get(mailbox.id) ?? [];
+  const fromInput = body.from ? addressList([body.from])[0]! : { name: mailbox.display_name, address: addresses[0] ?? "" };
+  const fromAddress = normalizeAddress(fromInput.address);
+  if (!fromAddress || !addresses.includes(fromAddress)) throw badRequest("from must be an address of this mailbox.");
+  const raw = composeMessage({
+    from: { name: fromInput.name, address: fromAddress },
+    to: addressList(body.to),
+    cc: addressList(body.cc),
+    bcc: addressList(body.bcc),
+    replyTo: body.reply_to ? addressList([body.reply_to])[0] : null,
+    subject: body.subject ?? "",
+    text: body.text,
+    html: body.html,
+    inReplyTo: body.in_reply_to ?? null,
+    references: body.references,
+    attachments: (body.attachments ?? []).map((a) => ({
+      filename: a.filename,
+      contentType: a.content_type,
+      content: base64Decode(a.content),
+      disposition: a.disposition,
+      contentId: a.content_id,
+    })),
+    messageId: newMessageId(splitAddress(fromAddress)!.domain),
+  });
+  const { index, search } = await indexMessage(raw);
+  const key = await putRaw(c.env, mailbox.id, raw);
+  const result = await stub.append({
+    r2_key: key,
+    size: raw.length,
+    received_at: Date.now(),
+    index,
+    search,
+    folder: "drafts",
+    flags: ["\\Draft", "\\Seen"],
+  });
+  if (body.replace_id !== undefined) await stub.batch({ action: "delete", ids: [body.replace_id] }).catch(() => undefined);
+  return c.json(result, 201);
+});
+
+mailRoutes.post("/mailboxes/:mailbox/send", async (c) => {
+  const { mailbox } = await open(c, "send");
+  const auth = c.get("auth");
+  const idempotencyKey = c.req.header("Idempotency-Key")?.slice(0, 200) || null;
+  // Mail apps save their own copy to Sent over IMAP; a second copy would be a duplicate.
+  const defaultSaveCopy = auth.kind !== "proxy";
+  const contentType = (c.req.header("Content-Type") ?? "").toLowerCase();
+  if (contentType.startsWith("message/rfc822")) {
+    const raw = await readRaw(c);
+    const recipients = c.req.queries("rcpt") ?? [];
+    const saveCopy = c.req.query("save_copy");
+    return c.json(
+      await sendRaw(c.env, mailbox, raw, {
+        recipients,
+        idempotencyKey,
+        saveCopy: saveCopy === undefined ? defaultSaveCopy : saveCopy === "true" || saveCopy === "1",
+      }),
+    );
+  }
+  const body = await readJson<SendRequest>(c);
+  return c.json(await sendFields(c.env, mailbox, body, { idempotencyKey, defaultSaveCopy }));
+});
+
+mailRoutes.get("/mailboxes/:mailbox/outbound", async (c) => {
+  const { stub } = await open(c, "read");
+  return c.json(await stub.listOutbound({ limit: optionalInt(c.req.query("limit"), "limit"), cursor: c.req.query("cursor") }));
+});
+
+// ---------------------------------------------------------------- live updates
+
+mailRoutes.get("/mailboxes/:mailbox/events", async (c) => {
+  const { stub } = await open(c, "read");
+  if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
+    throw new ApiError(426, "bad_request", "This endpoint is a WebSocket.");
+  }
+  return stub.fetch(c.req.raw);
+});
+
+// ---------------------------------------------------------------- sender lists
+
+function senderPattern(value: string): string {
+  const v = value.trim().toLowerCase();
+  if (v.startsWith("@")) {
+    const domain = splitAddress(`x${v}`);
+    if (!domain) throw badRequest("Invalid domain pattern.");
+    return `@${domain.domain}`;
+  }
+  const address = normalizeAddress(v);
+  if (!address) throw badRequest("pattern must be an address or @domain.");
+  return address;
+}
+
+mailRoutes.get("/mailboxes/:mailbox/senders", async (c) => {
+  const { stub } = await open(c, "read");
+  return c.json({ items: await stub.listSenderRules(), next_cursor: null });
+});
+
+mailRoutes.post("/mailboxes/:mailbox/senders", async (c) => {
+  const body = await readJson<CreateSenderRuleRequest>(c);
+  const { stub } = await open(c, "write");
+  if (body.action !== "block" && body.action !== "allow") throw badRequest("action must be block or allow.");
+  return c.json(await stub.putSenderRule(senderPattern(requireString(body.pattern, "pattern", 320)), body.action), 201);
+});
+
+mailRoutes.delete("/mailboxes/:mailbox/senders/:pattern", async (c) => {
+  const { stub } = await open(c, "write");
+  if (!(await stub.deleteSenderRule(senderPattern(decodeURIComponent(c.req.param("pattern")))))) {
+    throw notFound("Sender rule");
+  }
+  return c.body(null, 204);
+});

@@ -1,0 +1,16 @@
+{
+  "name": "@flaremail/api",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Request and response types for the flaremail HTTP API",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "typescript": "7.0.2"
+  }
+}

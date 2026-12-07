@@ -1,0 +1,112 @@
+// Inputs and outputs of the Mailbox object's RPC methods that are not part
+// of the public API.
+
+import type {
+  EmailAddress,
+  Envelope,
+  FolderRole,
+  MimePart,
+  SendResult,
+} from "@flaremail/api";
+
+/** What the index keeps about a message, extracted once when it is stored. */
+export interface IndexFields {
+  header: string;
+  structure: MimePart;
+  envelope: Envelope;
+  date: number | null;
+  message_id: string | null;
+  in_reply_to: string | null;
+  references: string[];
+  from: EmailAddress | null;
+  to: EmailAddress[];
+  cc: EmailAddress[];
+  subject: string;
+  snippet: string;
+  has_attachments: boolean;
+}
+
+export interface SearchFields {
+  sender: string;
+  recipients: string;
+  subject: string;
+  body: string;
+}
+
+export interface StoredObject {
+  r2_key: string;
+  size: number;
+  received_at: number;
+  index: IndexFields;
+  search: SearchFields;
+}
+
+export interface DeliverInput extends StoredObject {
+  /** Repeated deliveries of the same message to this mailbox are stored once. */
+  dedupe_key: string;
+  /** The From address, lowercased, checked against the mailbox's sender lists. */
+  sender: string | null;
+  junk: { junk: boolean; reason: string | null };
+  quota_bytes: number | null;
+}
+
+export type DeliverResult =
+  | { status: "stored"; id: string; folder_id: number; uid: number; junk: boolean }
+  | { status: "duplicate" }
+  | { status: "full" };
+
+export type FolderRef = number | FolderRole;
+
+export interface AppendInput extends StoredObject {
+  folder: FolderRef;
+  flags: string[];
+  /** When set, the append fails if it would take the mailbox over this many bytes. */
+  quota_bytes?: number | null;
+}
+
+/** Where an imported message goes: a role folder, or a folder by name, created when missing. */
+export type ImportFolder = { role: FolderRole } | { name: string };
+
+export interface ImportCandidate {
+  /** Where the message came from, such as a Gmail message ID. Null when there is nothing stable. */
+  key: string | null;
+  folder: ImportFolder;
+  /** The Message-ID with its angle brackets, as the index stores it. */
+  message_id: string | null;
+}
+
+export interface ImportItem extends StoredObject {
+  key: string | null;
+  folder: ImportFolder;
+  flags: string[];
+}
+
+export type ImportItemResult =
+  | { status: "stored"; id: string; folder_id: number }
+  | { status: "duplicate" }
+  | { status: "full" };
+
+export type BeginSendResult =
+  | { status: "started"; outbound_id: number }
+  | { status: "replay"; result: SendResult }
+  | { status: "in_progress" }
+  | { status: "limit"; sends_today: number; limit: number };
+
+export interface DeliveryEventInput {
+  cloudflare_message_id: string;
+  recipient: string;
+  status: "delivered" | "deferred" | "bounced" | "failed" | "rejected" | "complained";
+  detail: string | null;
+}
+
+export type DeliveryEventResult =
+  | { matched: false }
+  | {
+      matched: true;
+      outbound_id: number;
+      subject: string;
+      sent_message_id: string | null;
+      /** True the first time this recipient reaches a final failure. */
+      notify_failure: boolean;
+      original_message_id: string | null;
+    };

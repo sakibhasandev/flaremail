@@ -1,0 +1,33 @@
+// The flaremail Worker.
+
+import type { AppEnv } from "./env";
+import { app } from "./http/app";
+import { handleEmail } from "./mail/receive";
+import { handleEventsBatch, type EventsMessage } from "./queues/events";
+import { handleSendingEventsBatch } from "./queues/sending-events";
+import { sweep } from "./queues/sweep";
+
+export { Mailbox } from "./mailbox/mailbox";
+export { MailImport } from "./import/job";
+
+export default {
+  fetch(request, env, ctx) {
+    return app.fetch(request, env, ctx);
+  },
+
+  async email(message, env) {
+    await handleEmail(message, env);
+  },
+
+  async queue(batch, env) {
+    if (batch.queue === "flaremail-email-events") {
+      await handleSendingEventsBatch(batch, env);
+    } else {
+      await handleEventsBatch(batch as MessageBatch<EventsMessage>, env);
+    }
+  },
+
+  async scheduled(_controller, env, ctx) {
+    ctx.waitUntil(sweep(env).then((r) => console.log("sweep", JSON.stringify(r))));
+  },
+} satisfies ExportedHandler<AppEnv, unknown>;
