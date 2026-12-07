@@ -90,12 +90,16 @@ export interface Account {
 }
 
 /**
- * The account ID: from CF_ACCOUNT_ID, or found once through the API token and remembered.
- * A token that reaches several accounts needs CF_ACCOUNT_ID.
+ * The account ID: from CF_ACCOUNT_ID, or found once through the API token, and remembered
+ * either way. A token that reaches several accounts needs CF_ACCOUNT_ID.
  */
 export async function accountId(env: AppEnv): Promise<string | null> {
   const config = await getConfig(env);
-  if (config.accountId) return config.accountId;
+  if (config.accountId) {
+    // A deploy resets CF_ACCOUNT_ID to wrangler.jsonc's "", so D1 keeps the last one set.
+    if (config.accountIdUnsaved) await saveSettings(env, { [SETTING.accountId]: config.accountId });
+    return config.accountId;
+  }
   if (!config.apiToken) return null;
   const accounts = await cf<Account[]>(env, "GET", "/accounts?per_page=50");
   let id: string | null = accounts.length === 1 ? accounts[0]!.id : null;

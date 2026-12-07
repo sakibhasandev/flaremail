@@ -21,6 +21,17 @@ export interface AppEnv extends Omit<Env, "MAILBOX" | "IMPORTS" | "EVENTS"> {
   DEV_AUTH_EMAIL?: string;
   /** The Worker's name, for routing rules. Defaults to "flaremail". */
   WORKER_NAME?: string;
+  // Optional variables, set in the dashboard. They take precedence over what setup stored in
+  // D1. wrangler.jsonc leaves them out, so that the Deploy button does not ask for them.
+  // CF_ACCOUNT_ID, which it asks for, is in wrangler.jsonc and so in Env.
+  /** The web inbox's hostname, such as webmail.example.com. */
+  WEB_HOSTNAME?: string;
+  /** Zero Trust team domain, such as myteam.cloudflareaccess.com. */
+  ACCESS_TEAM_DOMAIN?: string;
+  /** Audience tag of the Access application on the web hostname. */
+  ACCESS_AUD?: string;
+  /** The address that may create the owner account at first sign-in, for a deployment set up by hand. */
+  OWNER_EMAIL?: string;
 }
 
 export function mailboxStub(env: AppEnv, mailboxId: string): DurableObjectStub<Mailbox> {

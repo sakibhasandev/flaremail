@@ -1023,7 +1023,7 @@ export interface OnboardingSetup {
   worker_name: string;
   /** The hostname this page was opened on. It keeps serving the API after setup, for mail apps and other applications. */
   api_hostname: string;
-  /** OWNER_EMAIL, when the Deploy button asked for it. */
+  /** OWNER_EMAIL, when it is set on the Worker. */
   owner_email_hint: string | null;
   owner: User | null;
   /** The account's Zero Trust organization, which signs people in to the web inbox. Null until it has one. */

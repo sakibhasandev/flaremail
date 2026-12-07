@@ -72,23 +72,25 @@
   // Daily maintenance: removes R2 objects that no index row points at.
   "triggers": { "crons": ["17 3 * * *"] },
 
+  // A variable listed under "vars" becomes a required field on the Deploy to
+  // Cloudflare page, which cannot be left empty.
+  "vars": {
+    // The Cloudflare account the Worker runs in. The API token may reach
+    // several. The Worker keeps it in D1 too, as a deploy resets it to "".
+    "CF_ACCOUNT_ID": ""
+  },
   // Setup, on the workers.dev address after the first deploy, chooses the web
   // inbox's address, creates its Access application and makes the owner, and
-  // keeps them in D1, which redeploys do not reset. A variable set here or in
-  // the dashboard takes precedence over what setup stored.
-  "vars": {
-    // Optional. The address that may create the owner account at first
-    // sign-in, for a deployment set up by hand.
-    "OWNER_EMAIL": "",
-    // The web inbox's hostname, such as webmail.example.com.
-    "WEB_HOSTNAME": "",
-    // Zero Trust team domain, such as myteam.cloudflareaccess.com.
-    "ACCESS_TEAM_DOMAIN": "",
-    // Audience tag of the Access application on the web hostname.
-    "ACCESS_AUD": "",
-    // Optional. Found from the API token when empty.
-    "CF_ACCOUNT_ID": ""
-  }
+  // keeps them in D1. These variables, all optional, take precedence over what
+  // setup stored; set them in the dashboard, never here, so the Deploy button
+  // does not ask for them:
+  //   WEB_HOSTNAME        The web inbox's hostname, such as webmail.example.com.
+  //   ACCESS_TEAM_DOMAIN  Zero Trust team domain, such as myteam.cloudflareaccess.com.
+  //   ACCESS_AUD          Audience tag of the Access application on the web hostname.
+  //   OWNER_EMAIL         The address that may create the owner account at first
+  //                       sign-in, for a deployment set up by hand.
+  // keep_vars stops a deploy from deleting the ones set in the dashboard.
+  "keep_vars": true,
   // Secrets, set with `wrangler secret put` or in the dashboard:
   //   FLAREMAIL_CF_API_TOKEN  Cloudflare API token that flaremail sets itself
   //                           up with (README, Deploy). Setup asks for it once

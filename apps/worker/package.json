@@ -6,7 +6,7 @@
   "description": "The flaremail Cloudflare Worker: email handler, HTTP API, mailbox objects and queue consumers",
   "scripts": {
     "dev": "wrangler dev -c ../../wrangler.jsonc --port 8787 --var WEB_HOSTNAME:localhost --var OWNER_EMAIL:owner@example.com --var DEV_AUTH_EMAIL:owner@example.com",
-    "types": "wrangler types -c ../../wrangler.jsonc --strict-vars=false worker-configuration.d.ts",
+    "types": "wrangler types worker-configuration.d.ts -c ../../wrangler.jsonc --strict-vars=false --env-file=../../.dev.vars.example",
     "check-types": "tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
     "test": "vitest run",
     "db:migrate:local": "wrangler d1 migrations apply DB --local -c ../../wrangler.jsonc"

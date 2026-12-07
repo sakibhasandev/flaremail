@@ -32,7 +32,7 @@ How it fits together, and why, is in [docs/system-design.md](docs/system-design.
    | Queues Edit | Receive delivery events from Email Sending. |
    | Access: Apps and Policies Edit; Access: Organizations, Identity Providers, and Groups Edit | Put Cloudflare Access in front of the web inbox, keep its list of people in step with flaremail's, and turn on one-time PIN sign-in. |
 
-2. **Deploy.** Click **Deploy to Cloudflare**. It copies the repository into your GitHub or GitLab account, creates the D1 database, R2 bucket, Durable Objects and queues, builds the web inbox and deploys the Worker. When it asks for `FLAREMAIL_CF_API_TOKEN`, paste the token. Leave the other variables empty.
+2. **Deploy.** Click **Deploy to Cloudflare**. It copies the repository into your GitHub or GitLab account, creates the D1 database, R2 bucket, Durable Objects and queues, builds the web inbox and deploys the Worker. When it asks for `FLAREMAIL_CF_API_TOKEN`, paste the token. For `CF_ACCOUNT_ID`, give the ID of the account you deploy to: the 32 characters after `dash.cloudflare.com/` in the address bar when you are in that account. Setup asks for everything else.
 
    Or deploy from your machine:
 

@@ -1,12 +1,12 @@
 // The deployment's configuration: the web inbox's hostname, Cloudflare Access,
 // the owner, the Cloudflare API token and the proxy for mail apps.
 //
-// The API token is always the FLAREMAIL_CF_API_TOKEN secret, which the Deploy button asks
-// for. The rest, onboarding stores in the directory's settings table, so they
-// survive redeploys (a deploy resets the Worker's variables to wrangler.jsonc's
-// empty values). A Worker variable that is set takes precedence, so an owner
-// can always override what onboarding stored, for example to recover sign-in
-// from the dashboard.
+// The API token is always the FLAREMAIL_CF_API_TOKEN secret, and the account ID
+// the CF_ACCOUNT_ID variable, which the Deploy button both asks for. A deploy
+// resets CF_ACCOUNT_ID to wrangler.jsonc's "", so it is kept here as well. The
+// rest, onboarding stores in the directory's settings table. A Worker variable
+// that is set takes precedence, so an owner can always override what onboarding
+// stored, for example to recover sign-in from the dashboard.
 
 import { DEFAULT_DEPLOYMENT_DEFAULTS, type DeploymentDefaults } from "@flaremail/api";
 import type { AppEnv } from "./env";
@@ -43,6 +43,8 @@ export interface Config {
   /** The FLAREMAIL_CF_API_TOKEN secret. */
   apiToken: string | null;
   accountId: string | null;
+  /** CF_ACCOUNT_ID is set and D1 does not hold it yet. accountId() then stores it. */
+  accountIdUnsaved: boolean;
   workerName: string;
   setupComplete: boolean;
   defaults: DeploymentDefaults;
@@ -82,6 +84,7 @@ export async function getConfig(env: AppEnv): Promise<Config> {
   const get = (key: string) => value(stored.get(key));
 
   const varsWeb = value(env.WEB_HOSTNAME);
+  const varsAccount = value(env.CF_ACCOUNT_ID);
   const teamDomain = value(env.ACCESS_TEAM_DOMAIN) ?? get(SETTING.accessTeamDomain);
   const config: Config = {
     webHostname: (varsWeb ?? get(SETTING.webHostname))?.toLowerCase() ?? null,
@@ -92,7 +95,8 @@ export async function getConfig(env: AppEnv): Promise<Config> {
     signInFromVars: Boolean(varsWeb),
     ownerEmail: value(env.OWNER_EMAIL)?.toLowerCase() ?? null,
     apiToken: value(env.FLAREMAIL_CF_API_TOKEN),
-    accountId: value(env.CF_ACCOUNT_ID) ?? get(SETTING.accountId),
+    accountId: varsAccount ?? get(SETTING.accountId),
+    accountIdUnsaved: varsAccount !== null && varsAccount !== get(SETTING.accountId),
     workerName: value(env.WORKER_NAME) ?? get(SETTING.workerName) ?? "flaremail",
     setupComplete: Boolean(get(SETTING.setupCompletedAt)),
     defaults: parseDefaults(get(SETTING.defaults)),

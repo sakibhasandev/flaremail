@@ -19,20 +19,8 @@
       "FLAREMAIL_CF_API_TOKEN": {
         "description": "A Cloudflare API token that flaremail sets itself up with. [Create it here](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22zone_settings%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22queues%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access_acct%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=flaremail): the page ticks most permissions; also add **Email Routing Rules: Edit** and **Email Sending: Edit**. Keep a copy: you paste it once more on the setup page, to show it is you."
       },
-      "OWNER_EMAIL": {
-        "description": "Optional. The address you will sign in with, such as the one of your Cloudflare account. Use an address **outside** the domains you will add to flaremail. Setup asks for it too."
-      },
-      "WEB_HOSTNAME": {
-        "description": "Leave empty: setup chooses the web inbox's address for you. Setting it overrides setup."
-      },
-      "ACCESS_TEAM_DOMAIN": {
-        "description": "Leave empty: setup creates the Cloudflare Access application. Setting it overrides setup."
-      },
-      "ACCESS_AUD": {
-        "description": "Leave empty: setup creates the Cloudflare Access application. Setting it overrides setup."
-      },
       "CF_ACCOUNT_ID": {
-        "description": "Optional. Your Cloudflare account ID, needed only when the API token reaches several accounts."
+        "description": "The ID of the Cloudflare account you deploy to: the 32 characters after `dash.cloudflare.com/` in the address bar when you are in that account."
       }
     }
   },
