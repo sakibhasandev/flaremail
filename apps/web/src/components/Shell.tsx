@@ -12,16 +12,15 @@ import {
   type ReactElement,
   type ReactNode,
 } from "react";
-import { Link, useParams, useRouterState, type LinkProps } from "@tanstack/react-router";
+import { Link, useRouterState, type LinkProps } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Drawer } from "@base-ui/react/drawer";
-import { ArrowLeft, Check, LogOut, Menu as MenuIcon, Moon, Shield, Sun, X, type IconComponent } from "./icons";
+import { ArrowLeft, Menu as MenuIcon, Shield, X, type IconComponent } from "./icons";
 import { sidebarPreference } from "../lib/prefs";
-import { useTheme } from "../lib/theme";
-import { chooseLook, chooseTextBackground, useLook } from "../lib/display";
 import { QuickSettingsButton, QuickSettingsContext, QuickSettingsPanel } from "./QuickSettings";
 import { meQuery } from "../lib/queries";
-import { Avatar, cx, IconButton, Menu, MenuItem, MenuLinkItem, MenuTrigger, Tip } from "./ui";
+import { AccountPanel } from "./AccountPanel";
+import { cx, IconButton, Tip } from "./ui";
 
 export function Brand() {
   return (
@@ -199,7 +198,7 @@ export function Shell({
 const barButton =
   "grid size-10 shrink-0 place-items-center rounded-full text-muted transition-[color,background-color,scale] duration-150 ease-smooth hover:bg-hover hover:text-fg active:scale-90";
 
-/** Settings, Admin and the account menu, at the end of the top bar. */
+/** Settings, Admin and the account panel, at the end of the top bar. */
 function AccountBar() {
   const { data: me } = useSuspenseQuery(meQuery);
   return (
@@ -212,70 +211,8 @@ function AccountBar() {
           </Link>
         </Tip>
       )}
-      <AccountMenu />
+      <AccountPanel />
     </div>
-  );
-}
-
-function AccountMenu() {
-  const { data: me } = useSuspenseQuery(meQuery);
-  const current = useParams({ strict: false }).mailboxId;
-  const theme = useTheme();
-  const look = useLook(theme);
-  const dark = theme === "dark";
-  // Over a background, the theme is the mail panel's color: switching it keeps the background.
-  const toggleTheme = () => (look === theme ? chooseLook : chooseTextBackground)(dark ? "light" : "dark");
-  const email = me.user?.email ?? "Signed in";
-  const mailbox = me.mailboxes.find((m) => m.id === current);
-  return (
-    <Menu
-      align="end"
-      className="w-80 max-h-[min(32rem,var(--available-height))] py-2"
-      trigger={
-        <Tip label={mailbox ? `${mailbox.display_name} · ${mailbox.addresses[0] ?? ""}` : email}>
-          <MenuTrigger
-            aria-label={`Account: ${email}`}
-            className="ml-1 grid size-10 place-items-center rounded-full transition-[background-color,scale] duration-150 ease-smooth hover:bg-hover active:scale-95 data-popup-open:bg-hover"
-          >
-            <Avatar name={email} size="sm" />
-          </MenuTrigger>
-        </Tip>
-      }
-    >
-      <div className="flex flex-col items-center gap-1 px-3 pt-2 pb-3 text-center">
-        <Avatar name={email} size="lg" />
-        <p className="mt-1 max-w-full truncate text-sm font-medium">{email}</p>
-        <p className="text-xs text-muted">Signed in through Cloudflare Access</p>
-      </div>
-      {me.mailboxes.length > 0 && (
-        <>
-          <div className="my-1 h-px bg-line" />
-          <p className="px-3 pt-1.5 pb-1 text-xs font-medium text-faint">Mailboxes</p>
-          {me.mailboxes.map((m) => (
-            <MenuLinkItem
-              key={m.id}
-              className="py-2"
-              render={<Link to="/mail/$mailboxId/$folder" params={{ mailboxId: m.id, folder: "inbox" }} />}
-            >
-              <Avatar name={m.display_name} size="sm" />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate font-medium">{m.display_name}</span>
-                {m.addresses[0] && <span className="block truncate text-xs text-muted">{m.addresses[0]}</span>}
-              </span>
-              <Check className={cx("size-4 shrink-0 text-accent", m.id !== current && "invisible")} aria-label={m.id === current ? "Open" : undefined} />
-            </MenuLinkItem>
-          ))}
-        </>
-      )}
-      <div className="my-1 h-px bg-line" />
-      <MenuItem onClick={toggleTheme}>
-        {dark ? <Sun className="size-4 text-muted" /> : <Moon className="size-4 text-muted" />}
-        {dark ? "Use light theme" : "Use dark theme"}
-      </MenuItem>
-      <MenuLinkItem href="/cdn-cgi/access/logout">
-        <LogOut className="size-4 text-muted" /> Sign out
-      </MenuLinkItem>
-    </Menu>
   );
 }
 

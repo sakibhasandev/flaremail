@@ -25,7 +25,7 @@ import { CATEGORIES, UNSUBSCRIBED_KEYWORD, type AttachmentPreview, type Category
 import { fetchThread, foldersQuery, meQuery, messageQuery, messagesQuery, tabPreviewQuery, viewLists, type ListParams } from "../../../lib/queries";
 import { useMessageActions, type MessageActions } from "../../../lib/actions";
 import { listCounts, rowIds, rowIdsInFolder, rowStarred, rowUnread } from "../../../lib/conversations";
-import { displayName, findFolder, folderLabel, folderPathLabel, folderSlug, formatBytes, hasFlag, listDate, STARRED } from "../../../lib/format";
+import { displayName, findFolder, folderLabel, folderPathLabel, folderSlug, formatUsage, hasFlag, listDate, STARRED } from "../../../lib/format";
 import { useHotkeys } from "../../../lib/hotkeys";
 import { LiveStatusContext } from "../../../lib/live";
 import {
@@ -1322,7 +1322,6 @@ function ListFooter({ mailboxId, folders }: { mailboxId: string; folders: Folder
   const quota = me.mailboxes.find((m) => m.id === mailboxId)?.quota_bytes ?? null;
   const used = folders.reduce((sum, f) => sum + f.size, 0);
   const share = quota ? Math.min(1, used / quota) : null;
-  const percent = share === null ? "" : share > 0 && share < 0.01 ? "Less than 1%" : `${Math.round(share * 100)}%`;
   return (
     <footer className="mt-auto flex flex-wrap items-end justify-between gap-x-6 gap-y-3 px-4 pt-8 pb-4 text-xs text-muted">
       <div className="flex flex-col gap-1.5">
@@ -1342,7 +1341,7 @@ function ListFooter({ mailboxId, folders }: { mailboxId: string; folders: Folder
           </div>
         )}
         <span className="tabular-nums">
-          {share !== null ? `${percent} of ${formatBytes(quota!)} used` : `${formatBytes(used)} used`}
+          {formatUsage(used, quota)}
         </span>
       </div>
       <Tip label="Live updates" side="top">

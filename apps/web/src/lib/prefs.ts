@@ -22,6 +22,8 @@ function stored<T extends string>(key: string) {
 export const sidebarPreference = stored<"collapsed" | "expanded">("flaremail:sidebar");
 export const themePreference = stored<"dark" | "light">("flaremail:theme");
 export const lastMailbox = stored<string>("flaremail:last-mailbox");
+/** Whether the account panel lists the other mailboxes, or folds them away under the open one. */
+export const mailboxListPreference = stored<"collapsed" | "expanded">("flaremail:mailbox-list");
 /** Whether opening a message loads its remote images ("always", the default) or waits to be asked ("ask"). */
 export const imagePreference = stored<"always" | "ask">("flaremail:images");
 /** This browser's choice, or the deployment's default (kept in this browser by lib/display). */

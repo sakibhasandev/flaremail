@@ -42,6 +42,17 @@ export function formatBytes(n: number): string {
   return `${v < 10 ? v.toFixed(1) : Math.round(v)} ${units[i]}`;
 }
 
+/** The share of a quota used, as "32%", or "Less than 1%" for a sliver. */
+export function formatShare(used: number, quota: number): string {
+  const share = Math.min(1, used / quota);
+  return share > 0 && share < 0.01 ? "Less than 1%" : `${Math.round(share * 100)}%`;
+}
+
+/** Storage used, as "32% of 15 GB used", or "1.2 GB used" with no quota. */
+export function formatUsage(used: number, quota: number | null): string {
+  return quota ? `${formatShare(used, quota)} of ${formatBytes(quota)} used` : `${formatBytes(used)} used`;
+}
+
 export function displayName(a: EmailAddress | null | undefined): string {
   if (!a) return "(unknown sender)";
   return a.name?.trim() || a.address;
