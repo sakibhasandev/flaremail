@@ -1,11 +1,12 @@
 // Sets up a domain for flaremail with the Cloudflare API: Email Routing to
-// the Worker, Email Sending, its settings and its delivery events.
+// the Worker, with the domain's earlier routing rules removed, Email Sending,
+// its settings and its delivery events.
 
 import type { DomainCheck, DomainSetupStep } from "@flaremail/api";
 import type { AppEnv } from "../env";
 import type { DomainRow } from "../directory/directory";
 import { ApiError } from "../lib/errors";
-import { accountId, cf, CloudflareApiError, findZone, hasApiToken, withWorkerName } from "./api";
+import { accountId, cf, CloudflareApiError, findZone, hasApiToken, withWorkerName, workerName } from "./api";
 
 export const EMAIL_EVENTS_QUEUE = "flaremail-email-events";
 
@@ -49,6 +50,110 @@ function alreadyDone(err: unknown): boolean {
   return err instanceof CloudflareApiError && /already|exist/i.test(err.message);
 }
 
+interface RoutingRule {
+  id: string;
+  name?: string;
+  enabled: boolean;
+  matchers: { type: string; field?: string; value?: string }[];
+  actions: { type: string; value?: string[] }[];
+  /** "wrangler" when a Worker's wrangler config manages the rule. */
+  source?: string;
+}
+
+async function listRoutingRules(env: AppEnv, zoneId: string): Promise<RoutingRule[]> {
+  const all: RoutingRule[] = [];
+  for (let page = 1; page <= 20; page++) {
+    const batch = await cf<RoutingRule[]>(env, "GET", `/zones/${zoneId}/email/routing/rules?page=${page}&per_page=50`);
+    all.push(...(batch ?? []));
+    if (!batch || batch.length < 50) break;
+  }
+  return all;
+}
+
+/**
+ * The zone's routing rules for addresses on the domain that send their mail anywhere but this
+ * Worker: forwarding, dropping or another Worker, left from before flaremail. Cloudflare runs
+ * them ahead of the catch-all, so they would keep that mail from flaremail. Rules for the zone's
+ * other domains, and the catch-all itself, are not among them.
+ */
+async function earlierRules(env: AppEnv, zoneId: string, domainName: string): Promise<RoutingRule[]> {
+  const worker = await workerName(env);
+  const suffix = `@${domainName.toLowerCase()}`;
+  return (await listRoutingRules(env, zoneId)).filter(
+    (r) =>
+      (r.matchers ?? []).some((m) => m.type === "literal" && m.value?.toLowerCase().endsWith(suffix)) &&
+      !(r.actions ?? []).some((a) => a.type === "worker" && a.value?.includes(worker)),
+  );
+}
+
+function describeRule(rule: RoutingRule): string {
+  const to = rule.matchers.find((m) => m.type === "literal")?.value ?? rule.name ?? rule.id;
+  const action = rule.actions?.[0];
+  const where =
+    action?.type === "forward"
+      ? (action.value ?? []).join(", ")
+      : action?.type === "worker"
+        ? `the ${(action.value ?? []).join(", ")} Worker`
+        : "dropped";
+  return `${to} → ${where}${rule.enabled ? "" : " (turned off)"}`;
+}
+
+function describeRules(rules: RoutingRule[]): string {
+  const shown = rules.slice(0, 5).map(describeRule);
+  if (rules.length > 5) shown.push(`${rules.length - 5} more`);
+  return shown.join("; ");
+}
+
+async function deleteRule(env: AppEnv, zoneId: string, ruleId: string): Promise<void> {
+  try {
+    await cf(env, "DELETE", `/zones/${zoneId}/email/routing/rules/${ruleId}`);
+  } catch (err) {
+    if (!(err instanceof CloudflareApiError && err.httpStatus === 404)) throw err;
+  }
+}
+
+/** Deletes the domain's earlier routing rules, once its mail can reach the Worker without them. */
+async function removeEarlierRules(
+  env: AppEnv,
+  zoneId: string,
+  domainName: string,
+  warnings: string[],
+): Promise<DomainSetupStep> {
+  const step = "remove_old_rules";
+  let rules: RoutingRule[];
+  try {
+    rules = await earlierRules(env, zoneId, domainName);
+  } catch (err) {
+    return { step, status: "failed", detail: `Could not list the zone's routing rules: ${message(err)}` };
+  }
+  if (!rules.length) return { step, status: "done", detail: "There were none." };
+  const removed: RoutingRule[] = [];
+  const failed: string[] = [];
+  for (const rule of rules) {
+    try {
+      await deleteRule(env, zoneId, rule.id);
+      removed.push(rule);
+    } catch (err) {
+      failed.push(`${describeRule(rule)} (${message(err)})`);
+    }
+  }
+  const fromWrangler = removed.filter((r) => r.source === "wrangler");
+  if (fromWrangler.length) {
+    warnings.push(
+      `A Worker's wrangler config made the removed routing ${fromWrangler.length === 1 ? "rule" : "rules"} ${describeRules(fromWrangler)}. Deploying that Worker again brings ${fromWrangler.length === 1 ? "it" : "them"} back: take ${fromWrangler.length === 1 ? "it" : "them"} out of its config.`,
+    );
+  }
+  const done = removed.length ? `Removed ${describeRules(removed)}.` : "";
+  if (failed.length) {
+    return {
+      step,
+      status: "failed",
+      detail: `${done ? `${done} ` : ""}Could not remove ${failed.join("; ")}. Delete ${failed.length === 1 ? "it" : "them"} under Email Routing → Routing rules, or run setup again.`,
+    };
+  }
+  return { step, status: "done", detail: done };
+}
+
 /**
  * What setting a domain up would run into, without changing anything: the checks of the
  * setup's first step, and the warnings it would give.
@@ -83,6 +188,13 @@ export async function checkDomain(env: AppEnv, name: string): Promise<Omit<Domai
   }
   if (zone.name !== name) {
     out.warnings.push(`${name} is a subdomain, so flaremail adds a routing rule for each address instead of a catch-all.`);
+  }
+  // Without Email Routing on yet, or with a token that cannot read rules, there is nothing to report.
+  const rules = await earlierRules(env, zone.id, name).catch(() => []);
+  if (rules.length) {
+    out.warnings.push(
+      `Email Routing sends some of ${name}'s mail elsewhere today: ${describeRules(rules)}. Setup deletes ${rules.length === 1 ? "that rule" : "those rules"}, so the mail comes to flaremail instead.`,
+    );
   }
   return out;
 }
@@ -171,7 +283,11 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
   }
   out.status = "active";
 
-  // 4. Email Sending. Cloudflare adds bounce records, a DKIM key and, if there is none, a DMARC record.
+  // 4. Rules from before flaremail would still take their addresses' mail. They go only now that
+  // the catch-all points at the Worker, so that mail is not left with nowhere to go.
+  steps.push(await removeEarlierRules(env, zone.id, domain.name, warnings));
+
+  // 5. Email Sending. Cloudflare adds bounce records, a DKIM key and, if there is none, a DMARC record.
   let subdomainId = domain.sending_subdomain_id;
   try {
     const created = await cf<{ id?: string; tag?: string }>(env, "POST", `/zones/${zone.id}/email/sending/subdomains`, {
@@ -198,7 +314,7 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
     );
   }
 
-  // 5. Settings: deliver to the other recipients when one is suppressed, and keep no message previews.
+  // 6. Settings: deliver to the other recipients when one is suppressed, and keep no message previews.
   if (subdomainId) {
     try {
       await cf(env, "PATCH", `/zones/${zone.id}/email/sending/subdomains/${subdomainId}`, {
@@ -213,7 +329,7 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
     steps.push({ step: "sending_settings", status: "failed", detail: "Email Sending did not return the domain's identifier." });
   }
 
-  // 6. Delivery events go to a queue that the Worker consumes.
+  // 7. Delivery events go to a queue that the Worker consumes.
   steps.push(await subscribeToEvents(env, zone.id, domain.name));
   return out;
 }
@@ -337,6 +453,11 @@ export function manualSetup(domainName: string, zoneName: string | null): SetupO
           ? "Create a routing rule to the Worker for each address."
           : "Set the catch-all rule to send to the Worker.",
       },
+      {
+        step: "remove_old_rules",
+        status: "manual",
+        detail: "Delete the domain's other routing rules. Mail to their addresses goes where they say, not to flaremail.",
+      },
       { step: "enable_sending", status: "manual", detail: "Turn on Email Sending for the domain." },
       {
         step: "sending_settings",
@@ -378,9 +499,5 @@ export async function createAddressRule(env: AppEnv, domain: DomainRow, address:
 
 export async function deleteAddressRule(env: AppEnv, domain: DomainRow, ruleId: string): Promise<void> {
   if (!(await hasApiToken(env)) || !domain.zone_id) return;
-  try {
-    await cf(env, "DELETE", `/zones/${domain.zone_id}/email/routing/rules/${ruleId}`);
-  } catch (err) {
-    if (!(err instanceof CloudflareApiError && err.httpStatus === 404)) throw err;
-  }
+  await deleteRule(env, domain.zone_id, ruleId);
 }

@@ -71,6 +71,7 @@ const STEP_LABELS: Record<DomainSetupStep["step"], string> = {
   check_zone: "Domain is on Cloudflare",
   enable_routing: "Email Routing on",
   routing_rule: "Incoming mail goes to flaremail",
+  remove_old_rules: "Old routing rules removed",
   enable_sending: "Email Sending on",
   sending_settings: "Sending settings",
   event_subscription: "Delivery events",

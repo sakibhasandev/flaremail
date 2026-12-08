@@ -6,7 +6,7 @@ import { env } from "cloudflare:workers";
 import type { AppEnv } from "../src/env";
 import type { DomainRow } from "../src/directory/directory";
 import { invalidateConfig } from "../src/config";
-import { runDomainSetup } from "../src/cloudflare/setup";
+import { checkDomain, runDomainSetup } from "../src/cloudflare/setup";
 import { cfError, ok, stubCloudflare, type CloudflareCall } from "./helpers";
 
 const withToken = { ...(env as unknown as AppEnv), FLAREMAIL_CF_API_TOKEN: "cf-token", CF_ACCOUNT_ID: "acc_1" };
@@ -39,8 +39,35 @@ const subscription = (over: Partial<Subscription>): Subscription => ({
   ...over,
 });
 
+interface Rule {
+  id: string;
+  name: string;
+  enabled: boolean;
+  matchers: { type: string; field?: string; value?: string }[];
+  actions: { type: string; value?: string[] }[];
+  source?: string;
+}
+let rules: Rule[] = [];
+const rule = (id: string, to: string, action: Rule["actions"][number], over: Partial<Rule> = {}): Rule => ({
+  id,
+  name: id,
+  enabled: true,
+  matchers: [{ type: "literal", field: "to", value: to }],
+  actions: [action],
+  ...over,
+});
+
 stubCloudflare(calls, (method, path, body) => {
   if (method === "GET" && path.includes("/dns_records")) return ok([]);
+  if (method === "GET" && path.startsWith("/zones/zone_1/email/routing/rules?")) {
+    return ok(path.includes("page=1&") ? rules : []);
+  }
+  if (method === "DELETE" && path.startsWith("/zones/zone_1/email/routing/rules/")) {
+    const id = path.split("/").at(-1);
+    if (id === "rule_locked") return cfError(403, { code: 10000, message: "Authentication error" });
+    rules = rules.filter((r) => r.id !== id);
+    return ok({ id });
+  }
   if (method === "POST" && path === "/zones/zone_1/email/routing/dns") {
     // As Cloudflare answers: `name` may only name a subdomain.
     const name = (body as { name?: string } | undefined)?.name;
@@ -126,6 +153,88 @@ describe("domain setup", () => {
     expect(rule?.detail).toBe(
       `There is no Worker named "renamed" on this Cloudflare account. If this Worker has another name, set the WORKER_NAME variable to it under the Worker's Settings → Variables and Secrets, then try again.`,
     );
+  });
+});
+
+describe("routing rules from before flaremail", () => {
+  const deleted = () =>
+    calls.filter((c) => c.method === "DELETE" && c.path.startsWith("/zones/zone_1/email/routing/rules/")).map((c) => c.path.split("/").at(-1));
+  const zoneRules = () => [
+    rule("rule_fwd", "Info@Example.com", { type: "forward", value: ["me@gmail.test"] }),
+    rule("rule_drop", "spam@example.com", { type: "drop" }, { enabled: false }),
+    rule("rule_other", "billing@example.com", { type: "worker", value: ["billing"] }, { source: "wrangler" }),
+    rule("rule_ours", "team@example.com", { type: "worker", value: ["flaremail"] }),
+    rule("rule_sub", "info@mail.example.com", { type: "forward", value: ["me@gmail.test"] }),
+    rule("rule_catch_all", "", { type: "forward", value: ["me@gmail.test"] }, { matchers: [{ type: "all" }] }),
+  ];
+
+  it("deletes the domain's rules that send its mail anywhere but this Worker, and says which", async () => {
+    rules = zoneRules();
+    calls.length = 0;
+    const out = await runDomainSetup(withToken, domain("example.com"));
+    expect(deleted()).toEqual(["rule_fwd", "rule_drop", "rule_other"]);
+    expect(out.setup.find((s) => s.step === "remove_old_rules")).toEqual({
+      step: "remove_old_rules",
+      status: "done",
+      detail: "Removed Info@Example.com → me@gmail.test; spam@example.com → dropped (turned off); billing@example.com → the billing Worker.",
+    });
+    // Removed only once the catch-all sends mail to the Worker.
+    const catchAll = calls.findIndex((c) => c.method === "PUT" && c.path.endsWith("/rules/catch_all"));
+    const firstDelete = calls.findIndex((c) => c.method === "DELETE" && c.path.includes("/email/routing/rules/"));
+    expect(catchAll).toBeGreaterThanOrEqual(0);
+    expect(firstDelete).toBeGreaterThan(catchAll);
+    expect(out.warnings.some((w) => w.includes("billing@example.com") && w.includes("wrangler config"))).toBe(true);
+    expect(out.status).toBe("active");
+  });
+
+  it("deletes only a subdomain's own rules when setting the subdomain up", async () => {
+    rules = zoneRules();
+    calls.length = 0;
+    const out = await runDomainSetup(withToken, domain("mail.example.com"));
+    expect(deleted()).toEqual(["rule_sub"]);
+    expect(out.setup.find((s) => s.step === "remove_old_rules")?.status).toBe("done");
+  });
+
+  it("says when there were none", async () => {
+    rules = [rule("rule_ours", "team@example.com", { type: "worker", value: ["flaremail"] })];
+    calls.length = 0;
+    const out = await runDomainSetup(withToken, domain("example.com"));
+    expect(deleted()).toEqual([]);
+    expect(out.setup.find((s) => s.step === "remove_old_rules")).toMatchObject({ status: "done", detail: "There were none." });
+  });
+
+  it("names a rule it could not delete, and still deletes the others", async () => {
+    rules = [
+      rule("rule_locked", "locked@example.com", { type: "forward", value: ["me@gmail.test"] }),
+      rule("rule_fwd", "info@example.com", { type: "forward", value: ["me@gmail.test"] }),
+    ];
+    calls.length = 0;
+    const out = await runDomainSetup(withToken, domain("example.com"));
+    const step = out.setup.find((s) => s.step === "remove_old_rules");
+    expect(step?.status).toBe("failed");
+    expect(step?.detail).toContain("Removed info@example.com → me@gmail.test.");
+    expect(step?.detail).toContain("Could not remove locked@example.com → me@gmail.test");
+    expect(out.status).toBe("active");
+  });
+
+  it("leaves them alone when the catch-all cannot be set", async () => {
+    rules = zoneRules();
+    calls.length = 0;
+    invalidateConfig();
+    const out = await runDomainSetup({ ...withToken, WORKER_NAME: "renamed" }, domain("example.com"));
+    invalidateConfig();
+    expect(out.setup.find((s) => s.step === "routing_rule")?.status).toBe("failed");
+    expect(deleted()).toEqual([]);
+  });
+
+  it("lists them in the check before setup", async () => {
+    rules = zoneRules();
+    const check = await checkDomain(withToken, "example.com");
+    const warning = check.warnings.find((w) => w.startsWith("Email Routing sends some of example.com's mail elsewhere"));
+    expect(warning).toContain("Info@Example.com → me@gmail.test");
+    expect(warning).not.toContain("team@example.com");
+    expect(warning).not.toContain("mail.example.com");
+    expect(warning).toContain("Setup deletes those rules");
   });
 });
 

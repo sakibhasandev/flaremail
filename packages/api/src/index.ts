@@ -168,6 +168,7 @@ export interface DomainSetupStep {
     | "check_zone"
     | "enable_routing"
     | "routing_rule"
+    | "remove_old_rules"
     | "enable_sending"
     | "sending_settings"
     | "event_subscription";

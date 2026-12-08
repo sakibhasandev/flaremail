@@ -36,7 +36,7 @@ How it fits together, and why, is in [docs/system-design.md](docs/system-design.
    | Zone | Zone | Read | Find your domains. |
    | Zone | DNS | Edit | Check each domain's records, and point the mail server's name at your server. |
    | Zone | Zone Settings | Edit | Turn on Email Routing for each domain. |
-   | Zone | Email Routing Rules | Edit | Route each domain's mail to flaremail: the catch-all rule and per-address rules. |
+   | Zone | Email Routing Rules | Edit | Route each domain's mail to flaremail: the catch-all rule and per-address rules. Remove the domain's earlier rules, which would send its mail elsewhere. |
    | Zone | Workers Routes | Edit | Serve the web inbox on a hostname of yours. |
 
    Under **Account Resources**, include the account you deploy to. Under **Zone Resources**, include **All zones from an account** (that account), or only the zones whose domains you will use with flaremail.

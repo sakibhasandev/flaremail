@@ -218,16 +218,17 @@ The owner picks a domain in the admin screen. The Worker then calls the Cloudfla
 1. Check that the domain is in this account, uses Cloudflare DNS, and has no MX records that point elsewhere. Email Routing needs sole control of the domain's MX records and refuses to turn on otherwise.
 2. Turn on Email Routing. Cloudflare adds and locks the MX, SPF and DKIM records.
 3. Set the domain's catch-all rule to send to the Worker.
-4. Turn on Email Sending. Cloudflare adds bounce-handling records on `cf-bounce.<domain>`, a DKIM key, and a DMARC record (`p=reject`) if the domain has none.
-5. Apply the two sending settings from [section 5.4](#54-delivery-results-and-bounces) and create the event subscription.
-6. Add the domain to the directory.
+4. Delete the domain's routing rules from before flaremail: rules for its addresses that forward mail, drop it or send it to another Worker. Cloudflare runs them ahead of the catch-all, so they would keep that mail from flaremail. Rules that send to this Worker, and rules for the zone's other domains, stay. This runs only once step 3 has worked, and the domain check lists the rules beforehand. A subdomain has no catch-all, so there mail to a removed rule's address is refused until the address is added to flaremail.
+5. Turn on Email Sending. Cloudflare adds bounce-handling records on `cf-bounce.<domain>`, a DKIM key, and a DMARC record (`p=reject`) if the domain has none.
+6. Apply the two sending settings from [section 5.4](#54-delivery-results-and-bounces) and create the event subscription.
+7. Add the domain to the directory.
 
 Two things need the owner's attention, and the admin screen shows them:
 
 - If the domain already has an SPF record, Cloudflare does not merge its entry into it. The owner adds the `include` by hand.
 - The DMARC record that Cloudflare adds tells receiving servers to reject mail that is not authenticated for this domain. If another service also sends mail for the domain, the owner must first make sure that its mail passes DMARC.
 
-An owner who does not want to give flaremail an API token can do steps 1 to 5 in the Cloudflare dashboard and then add the domain to the directory.
+An owner who does not want to give flaremail an API token can do steps 1 to 6 in the Cloudflare dashboard and then add the domain to the directory.
 
 ### 6.2 Subdomains
 
