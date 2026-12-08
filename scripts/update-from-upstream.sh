@@ -19,7 +19,9 @@
 # of the copy. If both changed the same lines, it stops and names the files.
 #
 # In GitHub Actions it leaves .github/workflows as the copy has it, because
-# GitHub does not let a workflow's token change workflow files.
+# GitHub does not let a workflow's token change workflow files. The button
+# leaves .github out of its copy, so run from a clone of a GitHub copy that
+# has never had .github/workflows/update.yml, it adds the workflow.
 #
 # Environment:
 #   UPSTREAM_URL     flaremail's repository.
@@ -70,9 +72,44 @@ name=${UPSTREAM_REF#refs/tags/}
 name=${name#refs/heads/}
 label="$name ($(short "$theirs"))"
 
-if git merge-base --is-ancestor "$theirs" HEAD; then
+# The Deploy to Cloudflare button leaves .github out of the copy it makes, so
+# a button copy starts without the workflow that updates it. Commit flaremail's
+# workflow first, so the merge below keeps it and the update pushes it. A copy
+# that had the workflow and removed it is left as it is. A workflow's token
+# cannot add workflow files, so this runs only from a clone.
+workflow=.github/workflows/update.yml
+added=
+case $(git config --get remote.origin.url || true) in
+  *github.com[:/]*) on_github=true ;;
+  *) on_github= ;;
+esac
+if ! in_actions && [ -n "$on_github" ] &&
+  [ -z "$(git log -n1 --format=%H HEAD -- "$workflow")" ] &&
+  blob=$(git rev-parse -q --verify "$theirs:$workflow"); then
+  tmp=$(mktemp -d)
+  GIT_INDEX_FILE=$tmp/index git read-tree HEAD
+  GIT_INDEX_FILE=$tmp/index git update-index --add --cacheinfo "100644,$blob,$workflow"
+  tree=$(GIT_INDEX_FILE=$tmp/index git write-tree)
+  rm -rf "$tmp"
+  added=$(git commit-tree "$tree" -p HEAD \
+    -m "Add the Update flaremail workflow" \
+    -m "It keeps this copy up to date with flaremail's releases. The Deploy to Cloudflare button left it out.")
+  git merge --ff-only --quiet "$added"
+  say notice "Added $workflow, which keeps this copy up to date. The Deploy button leaves it out."
+fi
+
+# up_to_date: ends the run when the copy already has the release, pushing the
+# workflow if it was just added.
+up_to_date() {
+  if [ -n "$added" ]; then
+    git push --quiet origin "HEAD:refs/heads/$BRANCH"
+  fi
   say notice "Already up to date with flaremail $label."
   exit 0
+}
+
+if git merge-base --is-ancestor "$theirs" HEAD; then
+  up_to_date
 fi
 
 # The flaremail commit the copy last took.
@@ -113,8 +150,7 @@ fi
 # branch commit it took before copies followed releases. Merging would undo
 # the newer changes.
 if git merge-base --is-ancestor "$theirs" "$base"; then
-  say notice "Already up to date with flaremail $label."
-  exit 0
+  up_to_date
 fi
 
 set +e
@@ -163,8 +199,7 @@ if in_actions; then
 fi
 
 if [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ]; then
-  say notice "Already up to date with flaremail $label."
-  exit 0
+  up_to_date
 fi
 
 changes=$(git log -n 50 --format='- %s' "$base..$theirs")

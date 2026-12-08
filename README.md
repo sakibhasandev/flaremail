@@ -50,7 +50,7 @@ The [setup video](https://youtu.be/-Lu1mPS1-oQ) walks through these steps.
 
    Under **Account Resources**, include the account you deploy to. Under **Zone Resources**, include **All zones from an account** (that account), or only the zones whose domains you will use with flaremail.
 
-2. **Deploy.** Click **Deploy to Cloudflare**. It copies the repository into your GitHub or GitLab account, creates the D1 database, R2 bucket, Durable Objects and queues, builds the web inbox and deploys the Worker. When it asks for `FLAREMAIL_CF_API_TOKEN`, paste the token. For `CF_ACCOUNT_ID`, give the ID of the account you deploy to: the 32 characters after `dash.cloudflare.com/` in the address bar when you are in that account. Setup asks for everything else.
+2. **Deploy.** Click **Deploy to Cloudflare**. It copies the repository into your GitHub or GitLab account, creates the D1 database, R2 bucket, Durable Objects and queues, builds the web inbox and deploys the Worker. When it asks for `FLAREMAIL_CF_API_TOKEN`, paste the token. For `CF_ACCOUNT_ID`, give the ID of the account you deploy to: the 32 characters after `dash.cloudflare.com/` in the address bar when you are in that account. Setup asks for everything else. The copy leaves out the workflow that keeps it up to date; add it once, as [Updating](#updating) describes.
 
    Or deploy from your machine:
 
@@ -102,7 +102,9 @@ Each person then creates an app password in the web inbox under **Settings → M
 
 ## Updating
 
-**A copy made with the Deploy button** updates itself. Once a day, its **Update flaremail** workflow merges in the latest flaremail release and commits it, and Workers Builds deploys the commit. A release is a tag such as `v1.2.0`; changes on flaremail's `main` branch that are not released yet, and pre-releases such as `v1.2.0-rc.1`, are not taken. The deploy applies any new D1 migrations, and each mailbox upgrades its own data when it next runs. If the update changed the proxy, **Admin → Mail apps** then offers **Update proxy**.
+**A copy made with the Deploy button** updates itself once it has its **Update flaremail** workflow. The button leaves the `.github` folder out of the copy it makes, so add the workflow once after deploying: update by hand, below, which adds it, or open your copy on GitHub, choose **Add file → Create new file**, name it `.github/workflows/update.yml` and paste in [flaremail's](https://github.com/sakibhasandev/flaremail/blob/main/.github/workflows/update.yml).
+
+From then on, once a day, the workflow merges in the latest flaremail release and commits it, and Workers Builds deploys the commit. A release is a tag such as `v1.2.0`; changes on flaremail's `main` branch that are not released yet, and pre-releases such as `v1.2.0-rc.1`, are not taken. The deploy applies any new D1 migrations, and each mailbox upgrades its own data when it next runs. If the update changed the proxy, **Admin → Mail apps** then offers **Update proxy**.
 
 A deployment made before 2026-12-08 cannot take later versions: that version changed how the database and each mailbox store their data, and the deploy stops with an explanation and changes nothing. Stay on the version you have, or deploy flaremail again into a new D1 database and mailboxes. Mail is not carried over.
 
@@ -112,7 +114,7 @@ A deployment made before 2026-12-08 cannot take later versions: that version cha
 
 The button's copy is not a fork, so GitHub's **Sync fork** and `git pull` don't work on it.
 
-**By hand**, for a copy on GitLab, a copy made before the workflow existed (it has no `.github/workflows/update.yml`), or after the workflow stopped on a conflict:
+**By hand**, for a GitHub copy without the workflow (it has no `.github/workflows/update.yml`), a copy on GitLab, or after the workflow stopped on a conflict:
 
 ```sh
 git clone <your copy's URL> flaremail && cd flaremail
@@ -120,7 +122,7 @@ git fetch https://github.com/sakibhasandev/flaremail.git main
 git show FETCH_HEAD:scripts/update-from-upstream.sh | bash
 ```
 
-It pushes the latest release to your copy, and Workers Builds deploys it. To update to something other than the latest release, put a tag or branch in `UPSTREAM_REF`, such as `UPSTREAM_REF=main`, before `bash`. On a GitHub copy without the workflow, this also adds the workflow. If flaremail and your copy changed the same lines, it leaves the update in your working tree with conflict markers in those files, and prints the command that commits and pushes it once you have fixed them.
+It pushes the latest release to your copy, and Workers Builds deploys it. To update to something other than the latest release, put a tag or branch in `UPSTREAM_REF`, such as `UPSTREAM_REF=main`, before `bash`. On a GitHub copy that has never had the workflow, it also adds the workflow, even when the copy is already up to date; GitHub refuses that push from a login that may not change workflows, so with the GitHub CLI, run `gh auth refresh -s workflow` first. If flaremail and your copy changed the same lines, it leaves the update in your working tree with conflict markers in those files, and prints the command that commits and pushes it once you have fixed them.
 
 **Deployed from your machine** from a clone of this repository: `git pull && pnpm install && pnpm run deploy`.
 
