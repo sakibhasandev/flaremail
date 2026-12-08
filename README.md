@@ -13,6 +13,13 @@ flaremail is open-source email you deploy once and own. Mail for any number of d
 
 How it fits together, and why, is in [docs/system-design.md](docs/system-design.md).
 
+## Videos
+
+| [Set up flaremail](https://youtu.be/-Lu1mPS1-oQ) (4:33) | [Use it in mail apps](https://youtu.be/6AyA0c1XIKk) (2:14) |
+| --- | --- |
+| [![Set up flaremail, from the GitHub page to your first email](https://img.youtube.com/vi/-Lu1mPS1-oQ/maxresdefault.jpg)](https://youtu.be/-Lu1mPS1-oQ) | [![flaremail in Apple Mail, Outlook and Thunderbird](https://img.youtube.com/vi/6AyA0c1XIKk/maxresdefault.jpg)](https://youtu.be/6AyA0c1XIKk) |
+| From the GitHub page to your first email: the API token, Deploy to Cloudflare, and the setup page. | Apple Mail, Outlook and Thunderbird through the IMAP and SMTP proxy, on a small server of yours. |
+
 ## Before you start
 
 - A Cloudflare account on the **Workers Paid** plan. On the Free plan, Email Sending only delivers to verified addresses.
@@ -21,6 +28,8 @@ How it fits together, and why, is in [docs/system-design.md](docs/system-design.
 - For mail apps (optional): any small Linux server with a public IP address, such as a VPS.
 
 ## Deploy
+
+The [setup video](https://youtu.be/-Lu1mPS1-oQ) walks through these steps.
 
 1. **Create an API token.** flaremail sets itself up in your account with it. [Open Cloudflare's token page with flaremail's permissions ticked](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22zone_settings%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22email_routing_rule%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22email_sending%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22queues%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access_acct%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=flaremail) and create the token. Keep a copy of it.
 
@@ -75,7 +84,7 @@ How it fits together, and why, is in [docs/system-design.md](docs/system-design.
 
 ## Mail apps
 
-Apple Mail, Outlook, Thunderbird and phones reach flaremail through its proxy, which you run on a server of yours. It stores no mail: it turns IMAP, POP3 and SMTP into calls to the Worker's API ([apps/proxy](apps/proxy/README.md)).
+Apple Mail, Outlook, Thunderbird and phones reach flaremail through its proxy, which you run on a server of yours. It stores no mail: it turns IMAP, POP3 and SMTP into calls to the Worker's API ([apps/proxy](apps/proxy/README.md)). The [mail apps video](https://youtu.be/6AyA0c1XIKk) sets it up and adds the account in Thunderbird.
 
 Set it up on setup's **Mail apps** page, or later under **Admin → Mail apps**:
 
