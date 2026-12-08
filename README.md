@@ -1,10 +1,22 @@
+![The flaremail web inbox, with Primary, Promotions, Social and Updates tabs](docs/images/inbox.png)
+
+<p align="center">
+  <a href="https://github.com/sakibhasandev/flaremail/stargazers"><img alt="GitHub stars" src="https://img.shields.io/github/stars/sakibhasandev/flaremail?style=social"></a>
+  <a href="https://github.com/sakibhasandev/flaremail/forks"><img alt="GitHub forks" src="https://img.shields.io/github/forks/sakibhasandev/flaremail?style=social"></a>
+  <a href="https://github.com/sakibhasandev/flaremail/issues"><img alt="Open issues" src="https://img.shields.io/github/issues/sakibhasandev/flaremail"></a>
+  <a href="https://github.com/sakibhasandev/flaremail/issues?q=is%3Aissue%20is%3Aclosed"><img alt="Closed issues" src="https://img.shields.io/github/issues-closed/sakibhasandev/flaremail"></a>
+  <a href="https://github.com/sakibhasandev/flaremail/pulls"><img alt="Open pull requests" src="https://img.shields.io/github/issues-pr/sakibhasandev/flaremail"></a>
+  <a href="https://github.com/sakibhasandev/flaremail/pulls?q=is%3Apr%20is%3Aclosed"><img alt="Closed pull requests" src="https://img.shields.io/github/issues-pr-closed/sakibhasandev/flaremail"></a>
+  <br>
+  <a href="https://github.com/sakibhasandev/flaremail/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/sakibhasandev/flaremail"></a>
+  <a href="https://github.com/sakibhasandev/flaremail/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/sakibhasandev/flaremail"></a>
+</p>
+
 # flaremail
 
 Mailboxes on your own domains, running entirely in your own Cloudflare account.
 
 flaremail is open-source email you deploy once and own. Mail for any number of domains arrives through Cloudflare Email Routing, is stored in your account's Durable Objects and R2, and goes out through Cloudflare Email Sending. You read it in a web inbox, in any mail app over IMAP, POP3 and SMTP, or through an HTTP API. Nothing passes through a third-party service, and the project stores no mail or user data of its own.
-
-[![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/sakibhasandev/flaremail)
 
 - **Web inbox**: three-pane mail with threads, search, drafts, attachments, sender lists and live updates, behind Cloudflare Access.
 - **Mail apps**: an IMAP, POP3 and SMTP proxy you run as a container on any small server (`apps/proxy`).
@@ -50,7 +62,11 @@ The [setup video](https://youtu.be/-Lu1mPS1-oQ) walks through these steps.
 
    Under **Account Resources**, include the account you deploy to. Under **Zone Resources**, include **All zones from an account** (that account), or only the zones whose domains you will use with flaremail.
 
-2. **Deploy.** Click **Deploy to Cloudflare**. It copies the repository into your GitHub or GitLab account, creates the D1 database, R2 bucket, Durable Objects and queues, builds the web inbox and deploys the Worker. When it asks for `FLAREMAIL_CF_API_TOKEN`, paste the token. For `CF_ACCOUNT_ID`, give the ID of the account you deploy to: the 32 characters after `dash.cloudflare.com/` in the address bar when you are in that account. Setup asks for everything else. The copy leaves out the workflow that keeps it up to date; add it once, as [Updating](#updating) describes.
+2. **Deploy.** Click **Deploy to Cloudflare**:
+
+   [![Deploy to Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/sakibhasandev/flaremail)
+
+   It copies the repository into your GitHub or GitLab account, creates the D1 database, R2 bucket, Durable Objects and queues, builds the web inbox and deploys the Worker. When it asks for `FLAREMAIL_CF_API_TOKEN`, paste the token. For `CF_ACCOUNT_ID`, give the ID of the account you deploy to: the 32 characters after `dash.cloudflare.com/` in the address bar when you are in that account. Setup asks for everything else. The copy leaves out the workflow that keeps it up to date; add it once, as [Updating](#updating) describes.
 
    Or deploy from your machine:
 
