@@ -50,7 +50,7 @@ export async function cf<T>(env: AppEnv, method: string, path: string, body?: un
   }
   if (!res.ok || !parsed?.success) {
     const errors = parsed?.errors ?? [];
-    const message = errors.map((e) => `${e.message} (${e.code})`).join("; ") || `HTTP ${res.status}`;
+    const message = errors.map((e) => (e.code === undefined ? e.message : `${e.message} (${e.code})`)).join("; ") || `HTTP ${res.status}`;
     throw new CloudflareApiError(`Cloudflare API ${method} ${path.split("?")[0]}: ${message}`, res.status, errors);
   }
   return parsed.result;

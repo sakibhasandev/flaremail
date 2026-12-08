@@ -214,7 +214,52 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
   }
 
   // 6. Delivery events go to a queue that the Worker consumes.
-  const manualCommand = `wrangler queues subscription create ${EMAIL_EVENTS_QUEUE} --source email.sending --events ${SENDING_EVENTS.join(",")} --zone-id ${zone.id} --domain ${domain.name}`;
+  steps.push(await subscribeToEvents(env, zone.id, domain.name));
+  return out;
+}
+
+interface EventSubscription {
+  id: string;
+  name: string;
+  enabled: boolean;
+  source: { type: string; zone_id?: string; domain?: string };
+  destination: { type: string; queue_id?: string };
+  events: string[];
+}
+
+async function listEventSubscriptions(env: AppEnv, account: string): Promise<EventSubscription[]> {
+  const all: EventSubscription[] = [];
+  for (let page = 1; page <= 25; page++) {
+    const batch = await cf<EventSubscription[]>(
+      env,
+      "GET",
+      `/accounts/${account}/event_subscriptions/subscriptions?page=${page}&per_page=20`,
+    );
+    all.push(...(batch ?? []));
+    if (!batch || batch.length < 20) break;
+  }
+  return all;
+}
+
+/** Whether the account still has a queue with this ID, or null when the API cannot tell. */
+async function queueExists(env: AppEnv, account: string, queueId: string): Promise<boolean | null> {
+  try {
+    await cf(env, "GET", `/accounts/${account}/queues/${queueId}`);
+    return true;
+  } catch (err) {
+    return err instanceof CloudflareApiError && err.httpStatus === 404 ? false : null;
+  }
+}
+
+/**
+ * Subscribes the events queue to the domain's Email Sending events. Cloudflare allows one
+ * subscription per domain, so one that is already there is reused: kept if it reaches the
+ * queue, or replaced if it is flaremail's own and reaches a queue that is gone or renamed.
+ * One that belongs to something else is left alone, and the owner is told.
+ */
+async function subscribeToEvents(env: AppEnv, zoneId: string, domainName: string): Promise<DomainSetupStep> {
+  const step = "event_subscription";
+  const createCommand = `wrangler queues subscription create ${EMAIL_EVENTS_QUEUE} --source email.sending --events ${SENDING_EVENTS.join(",")} --zone-id ${zoneId} --domain ${domainName}`;
   try {
     const account = await accountId(env);
     if (!account) throw new Error("The account ID is unknown. Set CF_ACCOUNT_ID.");
@@ -225,25 +270,52 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
     );
     const queue = queues.find((q) => q.queue_name === EMAIL_EVENTS_QUEUE);
     if (!queue) throw new Error(`The queue ${EMAIL_EVENTS_QUEUE} does not exist.`);
-    await cf(env, "POST", `/accounts/${account}/event_subscriptions/subscriptions`, {
-      name: `flaremail ${domain.name}`,
+    const base = `/accounts/${account}/event_subscriptions/subscriptions`;
+
+    const existing = (await listEventSubscriptions(env, account)).find(
+      (s) =>
+        s.source?.type === "email.sending" &&
+        s.source.domain?.toLowerCase() === domainName.toLowerCase() &&
+        (!s.source.zone_id || s.source.zone_id === zoneId),
+    );
+    if (existing && existing.destination?.queue_id === queue.queue_id) {
+      const events = [...new Set([...(existing.events ?? []), ...SENDING_EVENTS])];
+      if (!existing.enabled || events.length !== (existing.events ?? []).length) {
+        await cf(env, "PATCH", `${base}/${existing.id}`, { enabled: true, events });
+        return { step, status: "done", detail: "Already subscribed. Turned on its missing events." };
+      }
+      return { step, status: "done", detail: "Already subscribed." };
+    }
+    let replaced: string | null = null;
+    if (existing) {
+      const ours = /^flaremail/i.test(existing.name ?? "");
+      const target = existing.destination?.queue_id;
+      const gone = target ? (await queueExists(env, account, target)) === false : false;
+      if (!ours && !gone) {
+        return {
+          step,
+          status: "manual",
+          detail: `${domainName}'s delivery events already go to another queue, through the subscription "${existing.name}" (${existing.id}). Cloudflare allows one per domain. If flaremail should have them, delete that subscription in the dashboard under Queues → Subscriptions, then run setup again, or run: ${createCommand}`,
+        };
+      }
+      await cf(env, "DELETE", `${base}/${existing.id}`);
+      replaced = `Replaced the subscription "${existing.name}", which sent events to ${gone ? "a queue that no longer exists" : "another queue"}.`;
+    }
+    await cf(env, "POST", base, {
+      name: `flaremail ${domainName}`,
       enabled: true,
-      source: { type: "email.sending", zone_id: zone.id, domain: domain.name },
+      source: { type: "email.sending", zone_id: zoneId, domain: domainName },
       destination: { type: "queues.queue", queue_id: queue.queue_id },
       events: SENDING_EVENTS,
     });
-    steps.push({ step: "event_subscription", status: "done" });
+    return replaced ? { step, status: "done", detail: replaced } : { step, status: "done" };
   } catch (err) {
-    if (alreadyDone(err)) steps.push({ step: "event_subscription", status: "done", detail: "Already subscribed." });
-    else {
-      steps.push({
-        step: "event_subscription",
-        status: "manual",
-        detail: `Could not subscribe to delivery events (${message(err)}). Run: ${manualCommand}`,
-      });
-    }
+    return {
+      step,
+      status: "manual",
+      detail: `Could not subscribe to delivery events (${message(err)}). Run: ${createCommand}`,
+    };
   }
-  return out;
 }
 
 /** Steps for an owner who sets the domain up in the dashboard instead. */

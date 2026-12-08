@@ -10,6 +10,33 @@ import { runDomainSetup } from "../src/cloudflare/setup";
 
 const withToken = { ...(env as unknown as AppEnv), FLAREMAIL_CF_API_TOKEN: "cf-token", CF_ACCOUNT_ID: "acc_1" };
 const calls: { method: string; path: string; body: unknown }[] = [];
+
+interface Subscription {
+  id: string;
+  name: string;
+  enabled: boolean;
+  source: { type: string; zone_id: string; domain: string };
+  destination: { type: string; queue_id: string };
+  events: string[];
+}
+let subscriptions: Subscription[] = [];
+const ALL_EVENTS = [
+  "message.delivered",
+  "message.deferred",
+  "message.bounced",
+  "message.failed",
+  "message.rejected",
+  "message.complained",
+];
+const subscription = (over: Partial<Subscription>): Subscription => ({
+  id: "sub_old",
+  name: "flaremail example.com",
+  enabled: true,
+  source: { type: "email.sending", zone_id: "zone_1", domain: "example.com" },
+  destination: { type: "queues.queue", queue_id: "q_events" },
+  events: ALL_EVENTS,
+  ...over,
+});
 const ok = (result: unknown) => Response.json({ success: true, errors: [], result });
 
 function cloudflare(method: string, path: string, body: unknown): Response {
@@ -41,7 +68,33 @@ function cloudflare(method: string, path: string, body: unknown): Response {
   }
   if (method === "POST" && path === "/zones/zone_1/email/sending/subdomains") return ok({ id: "sub_1" });
   if (method === "PATCH" && path === "/zones/zone_1/email/sending/subdomains/sub_1") return ok({});
-  if (method === "GET" && path.startsWith("/accounts/acc_1/queues")) return ok([]);
+  if (method === "GET" && path.startsWith("/accounts/acc_1/queues?name=")) {
+    return ok([{ queue_id: "q_events", queue_name: "flaremail-email-events" }]);
+  }
+  if (method === "GET" && path === "/accounts/acc_1/queues/q_other") return ok({ queue_id: "q_other" });
+  if (method === "GET" && path.startsWith("/accounts/acc_1/queues/")) {
+    return Response.json({ success: false, errors: [{ code: 11000, message: "Queue does not exist" }], result: null }, { status: 404 });
+  }
+  if (path.startsWith("/accounts/acc_1/event_subscriptions/subscriptions")) {
+    if (method === "GET") return ok(path.includes("page=1&") ? subscriptions : []);
+    if (method === "POST") {
+      // As Cloudflare answers: one subscription per domain.
+      const domain = (body as { source: { domain: string } }).source.domain;
+      if (subscriptions.some((s) => s.source.domain === domain)) {
+        return Response.json(
+          { success: false, errors: [{ message: "We currently do not support multiple subscriptions on the same resource." }], result: null },
+          { status: 400 },
+        );
+      }
+      return ok({ id: "sub_new" });
+    }
+    const id = path.split("/").at(-1);
+    if (method === "DELETE") {
+      subscriptions = subscriptions.filter((s) => s.id !== id);
+      return ok(null);
+    }
+    if (method === "PATCH") return ok({});
+  }
   return Response.json({ success: false, errors: [{ code: 7003, message: `stub: no route ${method} ${path}` }], result: null }, { status: 404 });
 }
 
@@ -103,5 +156,59 @@ describe("domain setup", () => {
     expect(rule?.detail).toBe(
       `There is no Worker named "renamed" on this Cloudflare account. If this Worker has another name, set the WORKER_NAME variable to it under the Worker's Settings → Variables and Secrets, then try again.`,
     );
+  });
+});
+
+describe("delivery events subscription", () => {
+  const eventCalls = (method: string) =>
+    calls.filter((c) => c.method === method && c.path.startsWith("/accounts/acc_1/event_subscriptions/subscriptions"));
+  const run = async () => {
+    calls.length = 0;
+    const out = await runDomainSetup(withToken, domain("example.com"));
+    return out.setup.find((s) => s.step === "event_subscription");
+  };
+
+  it("subscribes the events queue when the domain has no subscription", async () => {
+    subscriptions = [];
+    expect(await run()).toEqual({ step: "event_subscription", status: "done" });
+    expect(eventCalls("POST")[0]?.body).toMatchObject({
+      source: { type: "email.sending", zone_id: "zone_1", domain: "example.com" },
+      destination: { type: "queues.queue", queue_id: "q_events" },
+      events: ALL_EVENTS,
+    });
+  });
+
+  it("keeps a subscription that already reaches the events queue", async () => {
+    subscriptions = [subscription({})];
+    expect(await run()).toMatchObject({ status: "done", detail: "Already subscribed." });
+    expect(eventCalls("POST")).toHaveLength(0);
+    expect(eventCalls("DELETE")).toHaveLength(0);
+  });
+
+  it("turns a disabled subscription back on, with every event", async () => {
+    subscriptions = [subscription({ enabled: false, events: ["message.delivered"] })];
+    expect(await run()).toMatchObject({ status: "done" });
+    expect(eventCalls("PATCH")[0]).toMatchObject({
+      path: "/accounts/acc_1/event_subscriptions/subscriptions/sub_old",
+      body: { enabled: true, events: ALL_EVENTS },
+    });
+  });
+
+  it("replaces its own subscription to a queue that no longer exists", async () => {
+    subscriptions = [subscription({ destination: { type: "queues.queue", queue_id: "q_deleted" } })];
+    const step = await run();
+    expect(step).toMatchObject({ status: "done" });
+    expect(step?.detail).toContain("a queue that no longer exists");
+    expect(eventCalls("DELETE")[0]?.path).toBe("/accounts/acc_1/event_subscriptions/subscriptions/sub_old");
+    expect(eventCalls("POST")[0]?.body).toMatchObject({ destination: { queue_id: "q_events" } });
+  });
+
+  it("leaves another app's subscription alone and says how to hand the events over", async () => {
+    subscriptions = [subscription({ name: "billing", destination: { type: "queues.queue", queue_id: "q_other" } })];
+    const step = await run();
+    expect(step?.status).toBe("manual");
+    expect(step?.detail).toContain(`the subscription "billing" (sub_old)`);
+    expect(eventCalls("DELETE")).toHaveLength(0);
+    expect(eventCalls("POST")).toHaveLength(0);
   });
 });
