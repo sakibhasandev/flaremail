@@ -57,7 +57,8 @@ export function highlighter(q: string | undefined): Highlighter | null {
 
 /** Where `re` matches in `text`, as [start, end) offsets in `text`, comparing as `fold` does. */
 export function findMatches(text: string, re: RegExp): [number, number][] {
-  // The folded text, with where each of its characters came from in `text`.
+  // The folded text, with where each of its UTF-16 units came from in `text`. The units,
+  // not the characters, as match indexes count them: an emoji is two.
   let folded = "";
   const starts: number[] = [];
   const ends: number[] = [];
@@ -65,8 +66,8 @@ export function findMatches(text: string, re: RegExp): [number, number][] {
   for (const ch of text) {
     const f = fold(ch);
     if (f) {
-      for (const c of f) {
-        folded += c;
+      folded += f;
+      for (let unit = 0; unit < f.length; unit++) {
         starts.push(i);
         ends.push(i + ch.length);
       }

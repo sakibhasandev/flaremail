@@ -12,6 +12,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/coder/websocket"
@@ -129,9 +130,11 @@ func (s *Session) do(ctx context.Context, r *request) (*http.Response, error) {
 			return nil, err
 		}
 		var body io.Reader
+		var stream *fencedReader
 		switch {
 		case r.stream != nil:
-			body = r.stream
+			stream = &fencedReader{r: r.stream}
+			body = stream
 		case r.body != nil:
 			body = bytes.NewReader(r.body)
 		}
@@ -151,6 +154,11 @@ func (s *Session) do(ctx context.Context, r *request) (*http.Response, error) {
 		req.Header.Set("Authorization", "Bearer "+token)
 		req.Header.Set("User-Agent", UserAgent)
 		res, err := s.c.http.Do(req)
+		if stream != nil {
+			// The caller reads the rest of the stream itself, as imapserver
+			// does with an APPEND literal the Worker did not read.
+			stream.fence()
+		}
 		if err != nil {
 			return nil, err
 		}
@@ -333,28 +341,108 @@ func (s *Session) Raw(ctx context.Context, id string, start, end int64) (io.Read
 		}
 		r.header = http.Header{"Range": {spec}}
 	}
+	ctx, cancel := context.WithCancel(ctx)
 	res, err := s.do(ctx, r)
 	if err != nil {
+		cancel()
 		return nil, err
 	}
+	body := newStallReader(res.Body, cancel, rawStallTimeout)
 	if !ranged || res.StatusCode == http.StatusPartialContent {
-		return res.Body, nil
+		return body, nil
 	}
 	// The Worker ignored the range: skip to it.
-	if _, err := io.CopyN(io.Discard, res.Body, start); err != nil {
-		res.Body.Close()
+	if _, err := io.CopyN(io.Discard, body, start); err != nil {
+		body.Close()
 		return nil, fmt.Errorf("reading raw message: %w", err)
 	}
 	if end < 0 {
-		return res.Body, nil
+		return body, nil
 	}
 	return struct {
 		io.Reader
 		io.Closer
-	}{io.LimitReader(res.Body, end-start), res.Body}, nil
+	}{io.LimitReader(body, end-start), body}, nil
 }
 
-// Append stores a raw message of `size` bytes in a folder.
+// rawStallTimeout is how long one read of a raw message may wait for data
+// before the request is given up.
+var rawStallTimeout = time.Minute
+
+// errStalled means the Worker stopped sending a response body.
+var errStalled = errors.New("the API stopped sending data")
+
+// stallReader gives up a response when a read waits longer than timeout for
+// data, so a Worker that stalls mid-body cannot hang the mail app connection
+// waiting for it. Only time spent inside Read counts: a slow mail app that
+// takes long to accept each chunk is not a stall.
+type stallReader struct {
+	body    io.ReadCloser
+	cancel  context.CancelFunc
+	timeout time.Duration
+	timer   *time.Timer
+	stalled atomic.Bool
+}
+
+func newStallReader(body io.ReadCloser, cancel context.CancelFunc, timeout time.Duration) *stallReader {
+	return &stallReader{body: body, cancel: cancel, timeout: timeout}
+}
+
+func (r *stallReader) Read(p []byte) (int, error) {
+	if r.timer == nil {
+		r.timer = time.AfterFunc(r.timeout, func() {
+			r.stalled.Store(true)
+			r.cancel()
+		})
+	} else {
+		r.timer.Reset(r.timeout)
+	}
+	n, err := r.body.Read(p)
+	r.timer.Stop()
+	if err != nil && r.stalled.Load() {
+		err = fmt.Errorf("%w for %v: %w", errStalled, r.timeout, err)
+	}
+	return n, err
+}
+
+func (r *stallReader) Close() error {
+	if r.timer != nil {
+		r.timer.Stop()
+	}
+	r.cancel()
+	return r.body.Close()
+}
+
+// fencedReader hands a streamed request body to the HTTP transport until
+// fence is called. The transport may still be reading the body after Do
+// returns (when the Worker answers before reading all of it); fence waits for
+// such a read to end and makes later ones fail, so that afterwards only the
+// caller reads the stream.
+type fencedReader struct {
+	mu     sync.Mutex
+	r      io.Reader
+	fenced bool
+}
+
+var errFenced = errors.New("the request is over")
+
+func (f *fencedReader) Read(p []byte) (int, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.fenced {
+		return 0, errFenced
+	}
+	return f.r.Read(p)
+}
+
+func (f *fencedReader) fence() {
+	f.mu.Lock()
+	f.fenced = true
+	f.mu.Unlock()
+}
+
+// Append stores a raw message of `size` bytes in a folder. ctx bounds the
+// whole upload, which on a slow link can take long.
 func (s *Session) Append(ctx context.Context, folder string, flags []string, receivedAt time.Time, body io.Reader, size int64) (*AppendResult, error) {
 	query := url.Values{"folder": {folder}}
 	if len(flags) > 0 {
@@ -363,8 +451,6 @@ func (s *Session) Append(ctx context.Context, folder string, flags []string, rec
 	if !receivedAt.IsZero() {
 		query.Set("received_at", strconv.FormatInt(receivedAt.UnixMilli(), 10))
 	}
-	ctx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	defer cancel()
 	res, err := s.do(ctx, &request{
 		method:      http.MethodPost,
 		path:        s.mailboxPath("/messages"),

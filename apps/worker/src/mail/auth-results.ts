@@ -57,15 +57,17 @@ export function readCloudflareAuthResults(fields: HeaderField[]): AuthResults | 
 export interface JunkVerdict {
   junk: boolean;
   reason: string | null;
+  /** The From domain's own policy says the message is not from it. A sender list that allows that domain does not apply. */
+  dmarc_failed: boolean;
 }
 
 /** Decides from Cloudflare's results alone whether a message belongs in Junk. */
 export function junkFromAuthResults(results: Pick<AuthResults, "spf" | "dkim" | "dmarc"> | null): JunkVerdict {
-  if (!results) return { junk: false, reason: null };
-  if (results.dmarc === "fail") return { junk: true, reason: "DMARC failed" };
+  if (!results) return { junk: false, reason: null, dmarc_failed: false };
+  if (results.dmarc === "fail") return { junk: true, reason: "DMARC failed", dmarc_failed: true };
   const spfFailed = results.spf === "fail" || results.spf === "softfail";
   if (spfFailed && results.dkim !== "pass") {
-    return { junk: true, reason: "SPF failed and no valid DKIM signature" };
+    return { junk: true, reason: "SPF failed and no valid DKIM signature", dmarc_failed: false };
   }
-  return { junk: false, reason: null };
+  return { junk: false, reason: null, dmarc_failed: false };
 }

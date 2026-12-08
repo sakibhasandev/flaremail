@@ -21,7 +21,7 @@ The script also installs an updater, `/usr/local/sbin/flaremail-proxy-update`, r
 By hand:
 
 1. Add a DNS record such as `mail.example.com` that points at the server. It must be **DNS only** (grey cloud), because Cloudflare's HTTP proxy does not carry mail ports.
-2. Open ports 993, 995, 465, 587 and 80 on the server's firewall. Port 80 is only used to get and renew the Let's Encrypt certificate.
+2. Open ports 993, 995, 465, 587 and 80 on the server's firewall. Port 80 is used to get and renew the Let's Encrypt certificate, and to tell flaremail which version runs.
 3. Run the container:
 
 ```sh
@@ -70,14 +70,14 @@ Everything is set with environment variables.
 | `POP3S_ADDR`         | `:995`    | POP3 listen address (implicit TLS). `off` turns it off.                                                     |
 | `SMTPS_ADDR`         | `:465`    | SMTP submission listen address (implicit TLS). `off` turns it off.                                          |
 | `SUBMISSION_ADDR`    | `:587`    | SMTP submission listen address (STARTTLS). `off` turns it off.                                              |
-| `HTTP_ADDR`          | `:80`     | Listen address for Let's Encrypt HTTP-01 challenges and the version. Not used with `TLS_CERT_FILE`. `off` turns it off. |
+| `HTTP_ADDR`          | `:80`     | Listen address for Let's Encrypt HTTP-01 challenges and the version. With `TLS_CERT_FILE` it serves only the version, and the proxy starts without it if the port is taken. `off` turns it off. |
 | `LOG_LEVEL`          | `info`    | `debug`, `info`, `warn` or `error`.                                                                         |
 
 ### Certificates
 
-By default the proxy gets a certificate from Let's Encrypt with the HTTP-01 challenge, so port 80 must be reachable from the internet at `PROXY_HOSTNAME`. It asks for the certificate at start-up, renews it about 30 days before it expires, and keeps it in `DATA_DIR` so a restart does not ask again. Keep `/data` on a volume: without it, every new container requests a new certificate and can hit Let's Encrypt's rate limits.
+By default the proxy gets a certificate from Let's Encrypt with the HTTP-01 challenge, so port 80 must be reachable from the internet at `PROXY_HOSTNAME`. It asks for the certificate at start-up (until it arrives, usually within a minute, TLS connections are refused at once and mail apps try again later), renews it about 30 days before it expires, and keeps it in `DATA_DIR` so a restart does not ask again. Keep `/data` on a volume: without it, every new container requests a new certificate and can hit Let's Encrypt's rate limits.
 
-If you already have a certificate (for example from a reverse proxy or a DNS-01 client), mount it and set `TLS_CERT_FILE` and `TLS_KEY_FILE`. Port 80 is then not needed.
+If you already have a certificate (for example from a reverse proxy or a DNS-01 client), mount it and set `TLS_CERT_FILE` and `TLS_KEY_FILE`. Port 80 then only tells flaremail which version runs, so that Admin → Mail apps can offer updates. The proxy works without it: if something else on the server has the port, the proxy logs a warning and carries on.
 
 ### Permissions
 
@@ -94,7 +94,7 @@ Docker lets unprivileged processes bind ports below 1024 inside a container's ow
 
 **Logins** are accepted only over TLS (on 587 only after `STARTTLS`). The username is the full email address and the password is an app password. The proxy sends them to `POST /v1/sessions` with the client's IP address and gets a short-lived token for that one mailbox; it renews the token before it expires and keeps the password only in the memory of that connection. Too many failed logins are refused by the Worker for a while (`[UNAVAILABLE]` in IMAP, `[SYS/TEMP]` in POP3, `454` in SMTP).
 
-**IMAP** is IMAP4rev1 with IDLE, UIDPLUS, MOVE, SPECIAL-USE, NAMESPACE, CHILDREN, LIST-EXTENDED, LIST-STATUS, STATUS=SIZE, UNSELECT, LITERAL+ and AUTHENTICATE PLAIN. Flags, sizes, envelopes, structures and headers come from the mailbox index; message bodies and parts are streamed from R2 with byte ranges and never buffered whole. `SEARCH` on headers, flags, dates and sizes runs on the index; `BODY` and `TEXT` use the Worker's full-text search. While a client idles, the proxy holds a WebSocket to the mailbox and reports new mail, flag changes and expunges within about a second. Changes made by other clients also show up on the next command.
+**IMAP** is IMAP4rev1 with IDLE, UIDPLUS, MOVE, SPECIAL-USE, NAMESPACE, CHILDREN, LIST-EXTENDED, LIST-STATUS, STATUS=SIZE, UNSELECT, APPENDLIMIT, LITERAL- and AUTHENTICATE PLAIN. Literals over 4 KiB are synchronizing, so a message over the 25 MiB limit is refused before the mail app sends it. Flags, sizes, envelopes, structures and headers come from the mailbox index; message bodies and parts are streamed from R2 with byte ranges and never buffered whole. `SEARCH` on headers, flags, dates and sizes runs on the index; `BODY` and `TEXT` use the Worker's full-text search. While a client idles, the proxy holds a WebSocket to the mailbox and reports new mail, flag changes and expunges within about a second. Changes made by other clients also show up on the next command.
 
 **POP3** sees only the inbox. The message list is fixed at login. `RETR` marks a message as read and `DELE` moves it to Trash, both when the client sends `QUIT`; a dropped connection changes nothing. Supported: `USER`, `PASS`, `AUTH PLAIN`, `CAPA`, `STAT`, `LIST`, `UIDL`, `RETR`, `TOP`, `DELE`, `RSET`, `NOOP`, `QUIT`.
 
@@ -134,10 +134,11 @@ Layout:
 ```text
 cmd/flaremail-proxy   main: configuration, listeners, shutdown
 internal/config       environment variables
-internal/tlsconf      Let's Encrypt (autocert) or certificate files
+internal/tlsconf      Let's Encrypt (autocert) or certificate files; implicit-TLS listeners
 internal/api          Worker API client: sessions, token renewal, live events
 internal/imapbackend  IMAP on go-imap v2 (folders, sync, fetch, store, search)
 internal/pop3         POP3 server
 internal/smtpbackend  SMTP submission on go-smtp
 internal/uidset       UID set parsing and formatting
+internal/testcert     self-signed certificate for tests
 ```

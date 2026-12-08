@@ -54,12 +54,17 @@ function MailLayout() {
   const location = useRouterState({ select: (s) => s.location });
   const previous = useRef<string | null>(null);
   const [compose, setCompose] = useState<{ mailboxId: string; search: ComposeSearch } | null>(null);
+  // A compose window belongs to its mailbox. Switching mailboxes closes it, and closing
+  // saves its draft there; kept, it would come back later as it first opened, without
+  // what was typed, and typing would start a second draft.
+  useEffect(() => setCompose((c) => (c && c.mailboxId !== mailboxId ? null : c)), [mailboxId]);
   const composePath = `/mail/${encodeURIComponent(mailboxId)}/compose`;
   useEffect(() => {
     if (location.pathname !== composePath) previous.current = location.href;
   }, [location, composePath]);
   const launch = useCallback((search: ComposeSearch) => {
-    setCompose({ mailboxId, search });
+    // Opening the same again keeps the window as it is.
+    setCompose((c) => (c?.mailboxId === mailboxId && JSON.stringify(c.search) === JSON.stringify(search) ? c : { mailboxId, search }));
     const prefix = `/mail/${encodeURIComponent(mailboxId)}/`;
     router.history.replace(previous.current?.startsWith(prefix) ? previous.current : prefix + "inbox");
   }, [mailboxId, router]);
@@ -78,7 +83,15 @@ function MailLayout() {
       <LiveStatusContext.Provider value={live}>
         <ComposeLauncher.Provider value={launch}><Outlet /></ComposeLauncher.Provider>
       </LiveStatusContext.Provider>
-      {compose?.mailboxId === mailboxId && <ComposeWindow key={JSON.stringify(compose)} mailboxId={mailboxId} search={compose.search} leave={() => setCompose(null)} />}
+      {compose?.mailboxId === mailboxId && (
+        <ComposeWindow
+          key={JSON.stringify(compose)}
+          mailboxId={mailboxId}
+          search={compose.search}
+          // Closes only this window: a send that finishes after another has opened leaves that one be.
+          leave={() => setCompose((c) => (c === compose ? null : c))}
+        />
+      )}
     </Shell>
   );
 }
@@ -285,15 +298,17 @@ function MailSidebar({ mailboxId }: { mailboxId: string }) {
     dropTarget(
       `folder:${f.id}`,
       (drag) => f.role !== "drafts" && f.role !== "sent" && drag.from?.id !== f.id,
-      (drag) => void actions.move(drag.ids, f, { undoFrom: drag.from }),
+      (drag) => void drag.ids().then((ids) => ids && actions.move(ids, f)),
     );
   const starDrop = dropTarget(
     "starred",
     () => true,
-    (drag) => {
-      actions.setFlagged(drag.ids, true);
-      toast.info(drag.ids.length === 1 ? "Message starred." : `${drag.ids.length} messages starred.`);
-    },
+    (drag) =>
+      void drag.ids().then((ids) => {
+        if (!ids) return;
+        actions.setFlagged(ids, true);
+        toast.info(ids.length === 1 ? "Message starred." : `${ids.length} messages starred.`);
+      }),
   );
   const byRole = (roles: FolderRole[]) => roles.map((r) => folders.find((f) => f.role === r)).filter((f): f is Folder => Boolean(f));
 

@@ -5,6 +5,7 @@
 // Access lets in the people listed in one reusable policy, which flaremail
 // keeps in step with its own list of people (design section 8.2).
 
+import type { HostnameCheck } from "@flaremail/api";
 import type { AppEnv } from "../env";
 import { getConfig, saveSettings, SETTING } from "../config";
 import { listUserRows } from "../directory/directory";
@@ -140,15 +141,6 @@ export async function hostnameZone(
     `/accounts/${account}/workers/domains?hostname=${encodeURIComponent(hostname)}`,
   );
   return { zone, served: domains.find((d) => d.hostname === hostname) };
-}
-
-export interface HostnameCheck {
-  hostname: string;
-  zone_name: string | null;
-  zone_id: string | null;
-  problems: string[];
-  /** Already a Custom Domain of this Worker. */
-  attached: boolean;
 }
 
 /** Whether the web inbox can be served at a hostname, before anything changes. */

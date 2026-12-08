@@ -29,7 +29,7 @@ import type {
 import { CATEGORIES, type Category } from "@flaremail/api";
 import { api } from "./api";
 import { STARRED } from "./format";
-import { setDeploymentDefaults } from "./display";
+import { setDeploymentDefaults, type InboxType } from "./display";
 
 export const keys = {
   me: ["me"] as const,
@@ -108,6 +108,58 @@ export function listParams(folder: Folder, opts: { q?: string; category?: Catego
   return { folder: String(folder.id), group: "thread", category };
 }
 
+/**
+ * The lists a folder page shows, in order: `listParams`'s one, or for an Unread first or
+ * Starred first inbox, its two sections. The reader's Next and Previous follow the same.
+ * `tabs` are the inbox tabs chosen, which show only with the default inbox type.
+ */
+export function viewLists(folder: Folder, opts: { q?: string; category?: Category; type: InboxType; tabs: Category[] }): ListParams[] {
+  const list = listParams(folder, { q: opts.q, category: opts.category, tabs: opts.type === "default" ? opts.tabs : [] });
+  if (folder.role !== "inbox" || opts.q || opts.category || opts.type === "default") return [list];
+  const [first, rest] = opts.type === "starred" ? (["starred", "unstarred"] as const) : (["unread", "read"] as const);
+  return [
+    { ...list, is: first },
+    { ...list, is: rest },
+  ];
+}
+
+/** Where the open message was in the reader's lists when it was opened: which list, and before which message. */
+export interface PagerPin {
+  item: MessageSummary;
+  list: 0 | 1;
+  index: number;
+  /** The message after it then, if any. */
+  before?: string;
+}
+
+/** Where a message is in `lists`, for keeping it there with `keepInPlace`. */
+export function pinAt(lists: [MessageSummary[], MessageSummary[]], id: string): PagerPin | undefined {
+  for (const list of [0, 1] as const) {
+    const index = lists[list].findIndex((m) => m.id === id);
+    if (index >= 0) return { item: lists[list][index]!, list, index, before: lists[list][index + 1]?.id };
+  }
+  return undefined;
+}
+
+/**
+ * The reader's lists with the open message kept where it was when it was opened. Opening
+ * an unread message in an Unread first inbox marks it read, which moves it to the other
+ * section; Next and Previous still go on from where it was, to the rest of the unread mail.
+ */
+export function keepInPlace(lists: [MessageSummary[], MessageSummary[]], pin: PagerPin | undefined): [MessageSummary[], MessageSummary[]] {
+  if (!pin) return lists;
+  const id = pin.item.id;
+  const own = lists[pin.list];
+  if (own.some((m) => m.id === id)) return lists;
+  const other = lists[1 - pin.list]!;
+  const item = other.find((m) => m.id === id) ?? pin.item;
+  const after = pin.before === undefined ? -1 : own.findIndex((m) => m.id === pin.before);
+  const at = after >= 0 ? after : Math.min(pin.index, own.length);
+  const placed = [...own.slice(0, at), item, ...own.slice(at)];
+  const rest = other.filter((m) => m.id !== id);
+  return pin.list === 0 ? [placed, rest] : [rest, placed];
+}
+
 /** The newest few unread messages of an inbox tab, for the line under its name. Kept as a bare list. */
 export const tabPreviewQuery = (mb: string, folder: string, category: string) =>
   queryOptions({
@@ -123,10 +175,14 @@ export const messageQuery = (mb: string, id: string) =>
     staleTime: 30_000,
   });
 
+/** A conversation's messages, wherever they are. */
+export const fetchThread = async (mb: string, threadId: string) =>
+  (await api<Page<MessageSummary>>(`${mbPath(mb)}/messages`, { query: { thread: threadId } })).items;
+
 export const threadQuery = (mb: string, threadId: string) =>
   queryOptions({
     queryKey: [...keys.messages(mb), "thread", threadId] as const,
-    queryFn: async () => (await api<Page<MessageSummary>>(`${mbPath(mb)}/messages`, { query: { thread: threadId } })).items,
+    queryFn: () => fetchThread(mb, threadId),
   });
 
 export const mailboxDetailQuery = (mb: string) =>

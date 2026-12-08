@@ -13,6 +13,9 @@ export default defineConfig({
           WEB_HOSTNAME: "localhost",
           OWNER_EMAIL: "owner@example.com",
           DEV_AUTH_EMAIL: "owner@example.com",
+          // Never the developer's real token from .dev.vars: a test must not reach
+          // a real Cloudflare account. Tests that need a token pass their own.
+          FLAREMAIL_CF_API_TOKEN: "",
         },
       },
     })),

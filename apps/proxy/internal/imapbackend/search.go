@@ -2,6 +2,7 @@ package imapbackend
 
 import (
 	"mime"
+	"net/mail"
 	"strings"
 	"time"
 
@@ -16,6 +17,7 @@ import (
 // search (word-prefix matching rather than IMAP's substring matching), and
 // the results are intersected.
 func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria, options *imap.SearchOptions) (*imap.SearchData, error) {
+	s.waitIdle()
 	sel := s.sel
 	data := &imap.SearchData{}
 	if kind == imapserver.NumKindUID {
@@ -54,7 +56,11 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria,
 
 	var fields []string
 	if needsHeader(criteria) {
-		fields = []string{"header"}
+		fields = append(fields, "header")
+	}
+	if needsSentDate(criteria) {
+		// The envelope has the Date header as written.
+		fields = append(fields, "envelope")
 	}
 	var uids []imap.UID
 	var seqs []uint32
@@ -175,18 +181,36 @@ func ftsQuery(k ftsKey) string {
 var summaryHeaders = map[string]bool{"from": true, "to": true, "cc": true, "subject": true}
 
 func needsHeader(c *imap.SearchCriteria) bool {
-	for _, h := range c.Header {
-		if !summaryHeaders[strings.ToLower(h.Key)] {
-			return true
+	return anyCriteria(c, func(c *imap.SearchCriteria) bool {
+		for _, h := range c.Header {
+			if !summaryHeaders[strings.ToLower(h.Key)] {
+				return true
+			}
 		}
+		return false
+	})
+}
+
+// needsSentDate reports whether SENTBEFORE, SENTON or SENTSINCE is used.
+func needsSentDate(c *imap.SearchCriteria) bool {
+	return anyCriteria(c, func(c *imap.SearchCriteria) bool {
+		return !c.SentSince.IsZero() || !c.SentBefore.IsZero()
+	})
+}
+
+// anyCriteria reports whether pred holds for c or for criteria inside its
+// NOT and OR keys.
+func anyCriteria(c *imap.SearchCriteria, pred func(*imap.SearchCriteria) bool) bool {
+	if pred(c) {
+		return true
 	}
 	for i := range c.Not {
-		if needsHeader(&c.Not[i]) {
+		if anyCriteria(&c.Not[i], pred) {
 			return true
 		}
 	}
 	for i := range c.Or {
-		if needsHeader(&c.Or[i][0]) || needsHeader(&c.Or[i][1]) {
+		if anyCriteria(&c.Or[i][0], pred) || anyCriteria(&c.Or[i][1], pred) {
 			return true
 		}
 	}
@@ -225,15 +249,14 @@ func (m *matcher) match(c *imap.SearchCriteria, cand *candidate) bool {
 	if !c.Before.IsZero() && day(received) >= day(c.Before) {
 		return false
 	}
-	sent := received
-	if msg.Date != nil {
-		sent = time.UnixMilli(*msg.Date)
-	}
-	if !c.SentSince.IsZero() && day(sent) < day(c.SentSince) {
-		return false
-	}
-	if !c.SentBefore.IsZero() && day(sent) >= day(c.SentBefore) {
-		return false
+	if !c.SentSince.IsZero() || !c.SentBefore.IsZero() {
+		sent := sentDay(msg)
+		if !c.SentSince.IsZero() && sent < day(c.SentSince) {
+			return false
+		}
+		if !c.SentBefore.IsZero() && sent >= day(c.SentBefore) {
+			return false
+		}
 	}
 	if c.Larger > 0 && msg.Size <= c.Larger {
 		return false
@@ -289,9 +312,29 @@ func (m *matcher) matchFTS(k ftsKey, uid uint32) bool {
 }
 
 // day returns a comparable calendar day in UTC.
-func day(t time.Time) int {
-	y, mo, d := t.UTC().Date()
+func day(t time.Time) int { return ownDay(t.UTC()) }
+
+// ownDay returns a comparable calendar day in t's own time zone.
+func ownDay(t time.Time) int {
+	y, mo, d := t.Date()
 	return y*10000 + int(mo)*100 + d
+}
+
+// sentDay is the calendar day of the message's Date header as written, which
+// SENTBEFORE, SENTON and SENTSINCE compare ("disregarding time and timezone",
+// RFC 3501). It needs the envelope; without it, or when the header cannot be
+// parsed, it is the UTC day of the date the Worker read from the header, or
+// else of the internal date.
+func sentDay(msg *api.Message) int {
+	if msg.Envelope != nil && msg.Envelope.Date != "" {
+		if t, err := mail.ParseDate(msg.Envelope.Date); err == nil {
+			return ownDay(t)
+		}
+	}
+	if msg.Date != nil {
+		return day(time.UnixMilli(*msg.Date))
+	}
+	return day(time.UnixMilli(msg.ReceivedAt))
 }
 
 // inNumSet checks membership in a sequence or UID set, where "*" (0) is max.

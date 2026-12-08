@@ -1,0 +1,22 @@
+{
+  "$schema": "./node_modules/oxlint/configuration_schema.json",
+  "plugins": ["typescript", "unicorn", "oxc", "react"],
+  "categories": {
+    "correctness": "error"
+  },
+  "rules": {
+    "react/react-in-jsx-scope": "off",
+    "react/rules-of-hooks": "error",
+    // Mail headers, IMAP strings and label names are checked for control
+    // characters on purpose.
+    "no-control-regex": "off",
+    // These four check code for the React Compiler, which the web inbox does
+    // not use. They flag ordinary patterns, such as a ref that holds the
+    // latest callback, or state reset in an effect when a prop changes.
+    "react/refs": "off",
+    "react/set-state-in-effect": "off",
+    "react/immutability": "off",
+    "react/preserve-manual-memoization": "off"
+  },
+  "ignorePatterns": ["**/dist/**", "**/routeTree.gen.ts", "**/worker-configuration.d.ts", "apps/proxy/**"]
+}

@@ -141,6 +141,7 @@ export function Shell({
             <Drawer.Backdrop className="fixed inset-0 z-40 bg-black/30 opacity-[calc(1-var(--drawer-swipe-progress))] transition-opacity duration-300 data-starting-style:opacity-0 data-ending-style:opacity-0 data-swiping:duration-0 supports-[-webkit-touch-callout:none]:absolute" />
             <Drawer.Popup
               aria-label="Navigation"
+              aria-modal
               finalFocus={menuButton}
               className="fixed inset-y-0 left-0 z-40 flex w-64 max-w-[85vw] flex-col bg-bg shadow-xl outline-none [transform:translateX(var(--drawer-swipe-movement-x))] transition-transform duration-300 ease-[cubic-bezier(0.32,0.72,0,1)] data-starting-style:[transform:translateX(-100%)] data-ending-style:[transform:translateX(-100%)] data-swiping:duration-0"
             >

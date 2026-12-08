@@ -341,9 +341,9 @@ function fakeProxy(opts: { loginReply?: string; down?: number[]; badCert?: numbe
       },
       async write(bytes) {
         const line = dec.decode(bytes).trim();
-        if (/^t1 LOGIN/.test(line)) say(`t1 ${opts.loginReply ?? "NO [AUTHENTICATIONFAILED] Authentication failed"}\r\n`);
-        else if (/^t2 LOGOUT/.test(line)) say("* BYE\r\nt2 OK\r\n");
-        else if (/^EHLO/.test(line)) {
+        if (line.startsWith("t1 LOGIN")) say(`t1 ${opts.loginReply ?? "NO [AUTHENTICATIONFAILED] Authentication failed"}\r\n`);
+        else if (line.startsWith("t2 LOGOUT")) say("* BYE\r\nt2 OK\r\n");
+        else if (line.startsWith("EHLO")) {
           say(tls || opts.noStartTls ? "250-mail.example.com\r\n250 AUTH PLAIN LOGIN\r\n" : "250-mail.example.com\r\n250-STARTTLS\r\n250 8BITMIME\r\n");
         } else if (line === "STARTTLS") say("220 Go ahead\r\n");
         else if (line === "QUIT") say(server.port === 995 ? "+OK\r\n" : "221 Bye\r\n");

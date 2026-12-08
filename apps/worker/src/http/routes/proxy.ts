@@ -9,7 +9,7 @@ import type { ProxyHostnameCheck, ProxyServerRequest, ProxySettings, ProxyTestRe
 import type { AppEnv } from "../../env";
 import { requireOwner } from "../../auth/context";
 import { getConfig, saveSettings, SETTING } from "../../config";
-import { checkProxyHostname, setProxyServer, workersDevUrl } from "../../cloudflare/proxy";
+import { apiOrigin, checkProxyHostname, setProxyServer } from "../../cloudflare/proxy";
 import { installCommand } from "../../proxy/install";
 import { testProxy } from "../../proxy/test";
 import { latestProxyVersion, proxyUpdateStatus, requestProxyUpdate } from "../../proxy/update";
@@ -40,7 +40,7 @@ async function apiUrl(env: AppEnv, requestUrl: string, web: boolean): Promise<st
     if (config.apiUrl !== origin) await saveSettings(env, { [SETTING.apiUrl]: origin });
     return origin;
   }
-  return config.apiUrl ?? (config.apiToken ? await workersDevUrl(env) : null);
+  return apiOrigin(env, requestUrl, true);
 }
 
 async function settings(env: AppEnv, requestUrl: string, web: boolean): Promise<ProxySettings> {

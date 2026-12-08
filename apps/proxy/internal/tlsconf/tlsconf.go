@@ -11,8 +11,10 @@ import (
 	"log/slog"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"golang.org/x/crypto/acme"
@@ -38,7 +40,17 @@ type Options struct {
 type Provider struct {
 	getCert func(*tls.ClientHelloInfo) (*tls.Certificate, error)
 	manager *autocert.Manager
+
+	// For ACME: fetch asks autocert. Until it has given a certificate once
+	// (ready), obtaining is held by the one call allowed to wait for it.
+	fetch     func(*tls.ClientHelloInfo) (*tls.Certificate, error)
+	obtaining sync.Mutex
+	ready     atomic.Bool
 }
+
+// errCertPending fails a handshake while the first certificate is being
+// obtained.
+var errCertPending = errors.New("the TLS certificate is still being obtained, try again shortly")
 
 // New sets up the certificate source.
 func New(opts Options, log *slog.Logger) (*Provider, error) {
@@ -68,9 +80,9 @@ func New(opts Options, log *slog.Logger) (*Provider, error) {
 		m.Client = &acme.Client{DirectoryURL: opts.DirectoryURL}
 	}
 	host := strings.ToLower(opts.Hostname)
-	return &Provider{
+	p := &Provider{
 		manager: m,
-		getCert: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		fetch: func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
 			// Some mail apps send no SNI; the proxy has one name anyway.
 			if hello.ServerName == "" {
 				copied := *hello
@@ -79,7 +91,33 @@ func New(opts Options, log *slog.Logger) (*Provider, error) {
 			}
 			return m.GetCertificate(hello)
 		},
-	}, nil
+	}
+	p.getCert = func(hello *tls.ClientHelloInfo) (*tls.Certificate, error) {
+		return p.acmeCert(hello, false)
+	}
+	return p, nil
+}
+
+// acmeCert gets the certificate from autocert. Until it has been obtained
+// once, only one call at a time goes to autocert; the others fail at once
+// unless wait is set. autocert would make them wait for the issuance in
+// progress, which ignores the handshake's deadline and can take up to five
+// minutes: their goroutines would outlive the connections they serve.
+// TLS-ALPN-01 challenge lookups never wait, so they go straight through.
+func (p *Provider) acmeCert(hello *tls.ClientHelloInfo, wait bool) (*tls.Certificate, error) {
+	if !p.ready.Load() && !slices.Equal(hello.SupportedProtos, []string{acme.ALPNProto}) {
+		if wait {
+			p.obtaining.Lock()
+		} else if !p.obtaining.TryLock() {
+			return nil, errCertPending
+		}
+		defer p.obtaining.Unlock()
+	}
+	cert, err := p.fetch(hello)
+	if err == nil {
+		p.ready.Store(true)
+	}
+	return cert, err
 }
 
 // Config returns a TLS server configuration.
@@ -108,12 +146,12 @@ func (p *Provider) Warm(ctx context.Context, hostname string, log *slog.Logger) 
 		return
 	}
 	for attempt := 0; ; attempt++ {
-		_, err := p.getCert(&tls.ClientHelloInfo{ServerName: hostname, CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256}})
+		_, err := p.acmeCert(&tls.ClientHelloInfo{ServerName: hostname, CipherSuites: []uint16{tls.TLS_ECDHE_ECDSA_WITH_AES_128_GCM_SHA256}}, true)
 		if err == nil {
 			log.Info("TLS certificate ready", "hostname", hostname)
 			return
 		}
-		wait := min(time.Minute<<attempt, time.Hour)
+		wait := warmRetry(attempt)
 		log.Error("getting TLS certificate failed", "hostname", hostname, "err", err, "retry_in", wait)
 		select {
 		case <-ctx.Done():
@@ -121,6 +159,14 @@ func (p *Provider) Warm(ctx context.Context, hostname string, log *slog.Logger) 
 		case <-time.After(wait):
 		}
 	}
+}
+
+// warmRetry is the wait after the attempt-th failure to get the certificate:
+// a minute, doubling up to an hour.
+func warmRetry(attempt int) time.Duration {
+	// Shifting by more would overflow from attempt 28 on, to a negative and
+	// then a zero wait: retries with no gap.
+	return min(time.Minute<<min(attempt, 6), time.Hour)
 }
 
 // fileCert serves a certificate from files and reloads it when they change.

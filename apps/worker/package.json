@@ -10,7 +10,8 @@
     "check-types": "tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate --config drizzle.directory.config.ts && drizzle-kit generate --config drizzle.mailbox.config.ts",
-    "db:migrate:local": "wrangler d1 migrations apply DB --local -c ../../wrangler.jsonc"
+    "db:migrate:local": "node ../../scripts/check-d1-baseline.mjs --local -c ../../wrangler.jsonc && wrangler d1 migrations apply DB --local -c ../../wrangler.jsonc",
+    "lint": "oxlint src test"
   },
   "dependencies": {
     "@flaremail/api": "workspace:*",

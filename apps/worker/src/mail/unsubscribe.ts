@@ -3,6 +3,7 @@
 // failing that an unsubscribe link in the body. Then doing it.
 
 import type { UnsubscribeInfo, UnsubscribeOption } from "@flaremail/api";
+import { anchors, decodeEntities, stripTags } from "./html";
 import { getHeader, parseHeaderFields, type HeaderField } from "./mime";
 
 const UNSUBSCRIBE_WORDS = /unsubscri|opt[\s-]?out/i;
@@ -27,7 +28,7 @@ function fromHeader(fields: HeaderField[]): UnsubscribeInfo | null {
   if (!header) return null;
   let url: string | null = null;
   let mailto: string | null = null;
-  for (const [, inner] of header.matchAll(/<([^>]+)>/g)) {
+  for (const [, inner] of header.matchAll(/<([^<>]+)>/g)) {
     const value = inner!.replace(/\s+/g, "");
     url ??= webUrl(value);
     mailto ??= mailtoUrl(value);
@@ -38,26 +39,14 @@ function fromHeader(fields: HeaderField[]): UnsubscribeInfo | null {
   return { source: "header", url, mailto, one_click: oneClick };
 }
 
-function decodeEntities(value: string): string {
-  return value
-    .replace(/&#x([0-9a-f]+);/gi, (_, hex: string) => String.fromCodePoint(parseInt(hex, 16)))
-    .replace(/&#(\d+);/g, (_, dec: string) => String.fromCodePoint(Number(dec)))
-    .replace(/&quot;/g, '"')
-    .replace(/&#39;|&apos;/g, "'")
-    .replace(/&lt;/g, "<")
-    .replace(/&gt;/g, ">")
-    .replace(/&amp;/g, "&");
-}
-
 /** The last link that says unsubscribe, or else the last whose address does: senders put it at the end. */
 function fromHtml(html: string): UnsubscribeInfo | null {
   let byText: string | null = null;
   let byHref: string | null = null;
-  const anchor = /<a\b[^>]*?\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))[^>]*>([\s\S]*?)<\/a\s*>/gi;
-  for (const m of html.slice(0, HTML_LIMIT).matchAll(anchor)) {
-    const href = decodeEntities((m[1] ?? m[2] ?? m[3] ?? "").trim());
+  for (const a of anchors(html.slice(0, HTML_LIMIT))) {
+    const href = decodeEntities(a.href.trim());
     if (!webUrl(href) && !mailtoUrl(href)) continue;
-    const text = decodeEntities(m[4]!.replace(/<[^>]*>/g, " "));
+    const text = decodeEntities(stripTags(a.text));
     if (UNSUBSCRIBE_WORDS.test(text)) byText = href;
     else if (UNSUBSCRIBE_WORDS.test(href)) byHref = href;
   }

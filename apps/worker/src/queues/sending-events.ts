@@ -3,12 +3,11 @@
 
 import type { WebhookEvent, WebhookEventType } from "@flaremail/api";
 import { mailboxStub, type AppEnv } from "../env";
-import { domainIdsOfMailbox, resolveRecipient } from "../directory/directory";
+import { resolveRecipient } from "../directory/directory";
 import { db } from "../directory/db";
 import { deliveryAddress } from "../lib/address";
 import { randomId } from "../lib/crypto";
-import { composeFailureNotice } from "../mail/compose";
-import { indexMessage, putRaw } from "../mail/ingest";
+import { storeFailureNotice } from "../mail/notice";
 import type { DeliveryEventInput } from "../mailbox/types";
 import { retryDelay, type EventsMessage } from "./events";
 
@@ -59,8 +58,9 @@ export async function processSendingEvent(env: AppEnv, event: SendingEvent): Pro
   const sender = deliveryAddress(p.sender);
   if (!sender) return;
   const recipient = await resolveRecipient(db(env), sender.local, sender.domain);
+  if (!recipient) return;
   // A shared address feeds several mailboxes; the one that recorded the message ID sent it.
-  for (const mailbox of recipient?.mailboxes ?? []) {
+  for (const mailbox of recipient.mailboxes) {
     const stub = mailboxStub(env, mailbox.id);
     const detail = detailOf(p);
     const result = await stub.applyDeliveryEvent({
@@ -72,19 +72,16 @@ export async function processSendingEvent(env: AppEnv, event: SendingEvent): Pro
     if (!result.matched) continue;
 
     if (result.notify_failure) {
-      // A person using a mail app sees that the message did not arrive.
-      const raw = composeFailureNotice({
-        to: `${sender.local}@${sender.domain}`,
-        domain: sender.domain,
+      // Stored with a key of its own, so that a retry after a failure here still stores it, and only once.
+      await storeFailureNotice(env, mailbox.id, {
+        outboundId: result.outbound_id,
+        sender: `${sender.local}@${sender.domain}`,
         recipient: p.recipient,
         subject: result.subject,
         status,
         detail,
         originalMessageId: result.original_message_id,
       });
-      const { index, search } = await indexMessage(raw);
-      const key = await putRaw(env, mailbox.id, raw);
-      await stub.append({ r2_key: key, size: raw.length, received_at: Date.now(), index, search, folder: "inbox", flags: [] });
     }
 
     const type = WEBHOOK_TYPES[status];
@@ -105,7 +102,9 @@ export async function processSendingEvent(env: AppEnv, event: SendingEvent): Pro
       const msg: EventsMessage = {
         kind: "event",
         event: webhookEvent,
-        domain_ids: await domainIdsOfMailbox(db(env), mailbox.id),
+        // The domain the message was sent from, not every domain of the mailbox: another domain's
+        // admin hears nothing of mail sent from this one.
+        domain_ids: [recipient.domain.id],
       };
       await env.EVENTS.send(msg);
     }

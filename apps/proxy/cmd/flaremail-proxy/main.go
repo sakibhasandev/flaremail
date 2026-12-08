@@ -6,7 +6,6 @@ package main
 
 import (
 	"context"
-	"crypto/tls"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -84,25 +83,24 @@ func run() error {
 		}()
 	}
 	listenTLS := func(addr string) (net.Listener, error) {
-		return tls.Listen("tcp", addr, tlsConfig)
+		return tlsconf.Listen(addr, tlsConfig, log)
 	}
 
-	// Port 80 answers ACME HTTP-01 challenges, and tells flaremail which version runs.
-	if acme := certs.HTTPHandler(); acme != nil && cfg.HTTP != "" {
-		ln, err := net.Listen("tcp", cfg.HTTP)
-		if err != nil {
-			return fmt.Errorf("listening for ACME on %s: %w", cfg.HTTP, err)
-		}
-		srv := &http.Server{Handler: httpHandler(acme, version), ReadHeaderTimeout: 10 * time.Second}
+	// Port 80 tells flaremail which version runs, so that it can offer
+	// updates, and with Let's Encrypt answers its HTTP-01 challenges.
+	httpLn, err := listenHTTP(cfg, log)
+	if err != nil {
+		return err
+	}
+	if httpLn != nil {
+		srv := newHTTPServer(httpHandler(certs.HTTPHandler(), version))
 		closers = append(closers, srv.Close)
-		serve("http (ACME)", cfg.HTTP, ln, func(l net.Listener) error {
+		serve("http", cfg.HTTP, httpLn, func(l net.Listener) error {
 			if err := srv.Serve(l); !errors.Is(err, http.ErrServerClosed) {
 				return err
 			}
 			return nil
 		})
-	} else if cfg.UsesACME() {
-		log.Warn("HTTP_ADDR is off: Let's Encrypt cannot reach the proxy to issue or renew its certificate")
 	}
 	if cfg.UsesACME() {
 		go certs.Warm(ctx, cfg.Hostname, log)
@@ -165,12 +163,54 @@ func run() error {
 	return result
 }
 
+// listenHTTP opens HTTP_ADDR, or returns a nil listener when it is off. Let's
+// Encrypt needs the port; with certificate files it only serves the version,
+// and the host may use it for something else, so failing to get it is only
+// logged.
+func listenHTTP(cfg *config.Config, log *slog.Logger) (net.Listener, error) {
+	if cfg.HTTP == "" {
+		if cfg.UsesACME() {
+			log.Warn("HTTP_ADDR is off: Let's Encrypt cannot reach the proxy to issue or renew its certificate")
+		}
+		return nil, nil
+	}
+	ln, err := net.Listen("tcp", cfg.HTTP)
+	if err != nil {
+		if cfg.UsesACME() {
+			return nil, fmt.Errorf("listening for ACME on %s: %w", cfg.HTTP, err)
+		}
+		log.Warn("cannot listen on HTTP_ADDR: flaremail will not see which version runs, nor offer updates", "addr", cfg.HTTP, "err", err)
+		return nil, nil
+	}
+	return ln, nil
+}
+
+// newHTTPServer returns the port 80 server. Its requests and answers are
+// tiny, so every stage gets a short limit, and idle keep-alive connections are
+// closed rather than held open.
+func newHTTPServer(h http.Handler) *http.Server {
+	return &http.Server{
+		Handler:           h,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      30 * time.Second,
+		IdleTimeout:       time.Minute,
+		MaxHeaderBytes:    16 << 10,
+	}
+}
+
 // VersionPath is where port 80 says which version of the proxy runs. flaremail
 // reads it to offer an update under Admin, Mail apps.
 const VersionPath = "/flaremail-proxy/version"
 
-// httpHandler serves port 80: the proxy's version, and ACME challenges.
+// httpHandler serves port 80: the proxy's version, and ACME challenges when
+// acme is not nil (certificates from Let's Encrypt).
 func httpHandler(acme http.Handler, version string) http.Handler {
+	if acme == nil {
+		acme = http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			http.Error(w, "flaremail proxy: this port only says which version runs", http.StatusNotFound)
+		})
+	}
 	body, _ := json.Marshal(struct {
 		Version string `json:"version"`
 	}{version})

@@ -34,6 +34,8 @@ import {
 import { db } from "../../directory/db";
 import { appPasswords, domains, mailboxes, users } from "../../directory/schema";
 import { accountId } from "../../cloudflare/api";
+import { clientBlock, isProxyServer } from "../../cloudflare/proxy";
+import { apiOrigin } from "../../cloudflare/proxy";
 import { normalizeAddress } from "../../lib/address";
 import { normalizeAppPassword, sha256Hex } from "../../lib/crypto";
 import { ApiError, badRequest, unauthorized } from "../../lib/errors";
@@ -59,6 +61,7 @@ accountRoutes.get("/me", async (c) => {
     permissions: credentialPermissions(auth),
     defaults: config.defaults,
     mail_server: config.proxyHostname,
+    api_url: await apiOrigin(c.env, c.req.url, c.get("web")),
   };
   return c.json(me);
 });
@@ -67,36 +70,52 @@ accountRoutes.post("/sessions", async (c) => {
   const body = await readJson<SessionRequest>(c);
   const address = normalizeAddress(requireString(body.address, "address", 320));
   const password = normalizeAppPassword(requireString(body.password, "password", 200));
-  // Failures are counted per address and client IP together, so a device
+  if (body.client_ip != null && typeof body.client_ip !== "string") throw badRequest("client_ip must be a string.");
+  // Failures are counted per address and client together, so a device
   // retrying a stale password does not lock out the user's other devices.
   // App passwords are random (about 79 bits), so the per-address cap only
-  // has to stop sustained guessing spread over many IPs.
+  // has to stop sustained guessing spread over many clients.
+  const config = await getConfig(c.env);
   const connectingIp = c.req.header("CF-Connecting-IP") ?? "unknown";
-  const clientIp = (body.client_ip ?? connectingIp).slice(0, 64);
+  const claimed = body.client_ip ? clientBlock(body.client_ip) : null;
   const addrKey = address ?? body.address.toLowerCase().slice(0, 320);
-  const keys: [string, number][] = [
-    [`login:addr-ip:${addrKey}:${clientIp}`, 10],
-    [`login:ip:${clientIp}`, 30],
-    [`login:addr:${addrKey}`, 100],
-    [`login:conn:${connectingIp}`, 1000],
+  const perClient = (client: string): [string, number][] => [
+    [`login:addr-ip:${addrKey}:${client}`, 10],
+    [`login:ip:${client}`, 30],
   ];
-  if (await isThrottled(db(c.env), keys, LOGIN_WINDOW)) {
+  const keys: [string, number][] = [[`login:addr:${addrKey}`, 100]];
+  if (!claimed) {
+    keys.push(...perClient(clientBlock(connectingIp)));
+  } else if (isProxyServer(config, connectingIp)) {
+    // The proxy passes on its mail app's address. Each app counts on its own, with nothing
+    // against the proxy as a whole, which would let one app's failures lock out every other.
+    keys.push(...perClient(claimed));
+  } else {
+    // A sender that passes on a client's address but is not known as the proxy: most likely the
+    // proxy reaching the API from an address not entered for it, such as its IPv6 address. The
+    // address it names counts only within its own share, so it can never land a failure on
+    // anyone else's count; and the sender as a whole gets the room a proxy for many apps needs.
+    const sender = clientBlock(connectingIp);
+    keys.push(...perClient(`${sender}>${claimed}`), [`login:conn:${sender}`, 1000]);
+  }
+  const d = db(c.env);
+  if (await isThrottled(d, keys, LOGIN_WINDOW)) {
     throw new ApiError(429, "rate_limited", "Too many failed logins. Try again later.");
   }
-
   const fail = async () => {
     await recordFailure(
-      db(c.env),
+      d,
       keys.map(([k]) => k),
       LOGIN_WINDOW,
     );
     return unauthorized("Invalid address or app password.");
   };
   if (!address) throw await fail();
-  const row = await findAppPasswordByHash(db(c.env), await sha256Hex(password));
+  // Only an app password whose user can still open its mailbox.
+  const row = await findAppPasswordByHash(d, await sha256Hex(password));
   if (!row) throw await fail();
   const [local, domain] = [address.slice(0, address.lastIndexOf("@")), address.slice(address.lastIndexOf("@") + 1)];
-  const recipient = await resolveRecipient(db(c.env), local, domain);
+  const recipient = await resolveRecipient(d, local, domain);
   // The login address must be an address of the app password's mailbox (not a catch-all).
   const mailbox = recipient?.address ? recipient.mailboxes.find((m) => m.id === row.mailbox_id) : undefined;
   if (!mailbox || mailbox.status !== "active") throw await fail();

@@ -33,44 +33,51 @@ export function ComposeWindow({ mailboxId, search, leave }: { mailboxId: string;
   const { data: me } = useSuspenseQuery(meQuery);
   const mailbox = me.mailboxes.find((m) => m.id === mailboxId)!;
   const sourceId = search.reply ?? search.forward ?? search.draft;
-  const source = useQuery({ ...messageQuery(mailboxId, sourceId ?? ""), enabled: sourceId !== undefined });
-  const [initial, setInitial] = useState<ComposeState | null>(null);
-  const [loadError, setLoadError] = useState<unknown>(null);
+  const formKey = `${sourceId ?? "new"}:${search.reply ? "r" : search.forward ? "f" : search.draft ? "d" : "n"}`;
+  // The form starts once per source and mode. Saving a reopened draft replaces it and
+  // deletes the old one, so later reads of the source fail or are stale and must not
+  // reset the form; the source is not read again once the form has started.
+  const [built, setBuilt] = useState<{ key: string; state: ComposeState } | null>(null);
+  const [failed, setFailed] = useState<{ key: string; error: unknown } | null>(null);
+  const initial = built?.key === formKey ? built.state : null;
+  const loadFailed = failed?.key === formKey;
+  const source = useQuery({ ...messageQuery(mailboxId, sourceId ?? ""), enabled: sourceId !== undefined && initial === null && !loadFailed });
 
   useEffect(() => {
+    if (initial || loadFailed) return;
+    if (sourceId !== undefined && !source.data) {
+      if (source.error) setFailed({ key: formKey, error: source.error });
+      return;
+    }
     let cancelled = false;
-    setInitial(null);
     const build = async (): Promise<ComposeState> => {
       if (sourceId === undefined) {
         const s = emptyState(mailbox);
         if (search.to) s.to = search.to;
         return s;
       }
-      if (!source.data) throw new Error("pending");
-      const m = source.data;
+      const m = source.data!;
       const base = `${mbPath(mailboxId)}/messages/${m.id}`;
       if (search.reply !== undefined) return replyState(m, mailbox, Boolean(search.all));
       if (search.forward !== undefined) return forwardState(m, mailbox, await fetchAttachments(base, m.attachments));
       return draftState(m, mailbox, await fetchAttachments(base, m.attachments));
     };
-    if (sourceId !== undefined && !source.data) {
-      if (source.error) setLoadError(source.error);
-      return;
-    }
     build().then(
-      (s) => !cancelled && setInitial(s),
-      (err) => !cancelled && setLoadError(err),
+      (state) => !cancelled && setBuilt({ key: formKey, state }),
+      (error: unknown) => !cancelled && setFailed({ key: formKey, error }),
     );
     return () => {
       cancelled = true;
     };
-    // The source message and the mode decide the starting state; later refetches must not reset the form.
-  }, [sourceId, source.data === undefined, source.error, search.reply, search.forward, search.draft]);
+    // formKey stands for the source and mode; the form must not restart when the
+    // mailbox or other search params change after it was built.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps
+  }, [formKey, initial, loadFailed, source.data, source.error]);
 
-  if (loadError) {
+  if (loadFailed) {
     return (
       <div className="compose-window theme-light gap-3 p-6">
-        <ErrorBox error={loadError} title="The original message could not be loaded." />
+        <ErrorBox error={failed.error} title="The original message could not be loaded." />
         <Button className="self-start" onClick={leave}>
           Close
         </Button>
@@ -80,7 +87,7 @@ export function ComposeWindow({ mailboxId, search, leave }: { mailboxId: string;
   if (!initial) return <div className="compose-window"><Loading /></div>;
   return (
     <ComposeForm
-      key={`${sourceId ?? "new"}:${search.reply ? "r" : search.forward ? "f" : search.draft ? "d" : "n"}`}
+      key={formKey}
       mailbox={mailbox}
       initial={initial}
       leave={leave}
@@ -88,6 +95,34 @@ export function ComposeWindow({ mailboxId, search, leave }: { mailboxId: string;
       title={search.reply !== undefined ? "Reply" : search.forward !== undefined ? "Forward" : search.draft !== undefined ? "Draft" : "New message"}
     />
   );
+}
+
+/** The parts of a draft or send request that come from the form. */
+function requestBody(s: ComposeState, displayName: string) {
+  // HTML like other webmail, with a plain-text version for mail apps that want one.
+  const { html, text } = composeBodies(s.html, s.quote);
+  return {
+    from: { name: displayName, address: s.from },
+    to: parseAddressInput(s.to).addresses,
+    cc: parseAddressInput(s.cc).addresses,
+    bcc: parseAddressInput(s.bcc).addresses,
+    subject: s.subject,
+    text,
+    html,
+    in_reply_to: s.inReplyTo,
+    references: s.references,
+    attachments: s.attachments.map((a) => {
+      // An inline image whose quote was removed goes as an ordinary attachment.
+      const inline = a.disposition === "inline" && Boolean(a.content_id) && html.toLowerCase().includes(`cid:${a.content_id!.toLowerCase()}`);
+      return {
+        filename: a.filename,
+        content_type: a.content_type,
+        content: a.content,
+        disposition: inline ? ("inline" as const) : ("attachment" as const),
+        content_id: inline ? a.content_id : undefined,
+      };
+    }),
+  };
 }
 
 function ComposeForm({
@@ -175,33 +210,6 @@ function ComposeForm({
     saveTimer.current = setTimeout(() => void saveDraft(), 2500);
   };
 
-  const body = (s: ComposeState) => {
-    // HTML like other webmail, with a plain-text version for mail apps that want one.
-    const { html, text } = composeBodies(s.html, s.quote);
-    return {
-      from: { name: mailbox.display_name, address: s.from },
-      to: parseAddressInput(s.to).addresses,
-      cc: parseAddressInput(s.cc).addresses,
-      bcc: parseAddressInput(s.bcc).addresses,
-      subject: s.subject,
-      text,
-      html,
-      in_reply_to: s.inReplyTo,
-      references: s.references,
-      attachments: s.attachments.map((a) => {
-        // An inline image whose quote was removed goes as an ordinary attachment.
-        const inline = a.disposition === "inline" && Boolean(a.content_id) && html.toLowerCase().includes(`cid:${a.content_id!.toLowerCase()}`);
-        return {
-          filename: a.filename,
-          content_type: a.content_type,
-          content: a.content,
-          disposition: inline ? ("inline" as const) : ("attachment" as const),
-          content_id: inline ? a.content_id : undefined,
-        };
-      }),
-    };
-  };
-
   const saveDraft = useCallback(async (): Promise<void> => {
     if (saving.current) {
       await saving.current;
@@ -210,7 +218,7 @@ function ComposeForm({
     if (!dirty.current) return;
     dirty.current = false;
     setDraftStatus("saving");
-    const req: SaveDraftRequest = { ...body(stateRef.current), replace_id: draftId.current };
+    const req: SaveDraftRequest = { ...requestBody(stateRef.current, mailbox.display_name), replace_id: draftId.current };
     saving.current = api<AppendResult>(`${base}/drafts`, { method: "POST", body: req })
       .then((res) => {
         draftId.current = res.id;
@@ -225,7 +233,7 @@ function ComposeForm({
         saving.current = null;
       });
     await saving.current;
-  }, [base, mailbox.id, qc]);
+  }, [base, mailbox.id, mailbox.display_name, qc]);
 
   // Save on leaving the page with unsaved changes.
   useEffect(() => {
@@ -255,7 +263,7 @@ function ComposeForm({
     clearTimeout(saveTimer.current);
     if (saving.current) await saving.current;
     const req: SendRequest = {
-      ...body(state),
+      ...requestBody(state, mailbox.display_name),
       draft_id: draftId.current,
       reply_to_message_id: state.replyToMessageId,
       forwarded: state.forwarded,
@@ -344,6 +352,8 @@ function ComposeForm({
       initialFocus={false}
       finalFocus={false}
       data-mode={mode}
+      // Docked, the window leaves shortcuts to the page while focus is outside it (lib/hotkeys.ts).
+      aria-modal={mode === "expanded"}
       className={cx("compose-window", dragging && "ring-2 ring-accent ring-inset")}
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes("Files")) {

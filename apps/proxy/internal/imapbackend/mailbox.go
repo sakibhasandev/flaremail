@@ -1,6 +1,7 @@
 package imapbackend
 
 import (
+	"context"
 	"errors"
 	"time"
 
@@ -36,6 +37,7 @@ type selected struct {
 const fallbackPoll = time.Second
 
 func (s *session) Select(mailbox string, options *imap.SelectOptions) (*imap.SelectData, error) {
+	s.waitIdle()
 	f, err := s.findFolder(mailbox, false)
 	if err != nil {
 		return nil, err
@@ -84,6 +86,7 @@ func (s *session) Select(mailbox string, options *imap.SelectOptions) (*imap.Sel
 }
 
 func (s *session) Unselect() error {
+	s.waitIdle()
 	s.sel = nil
 	return nil
 }
@@ -96,10 +99,11 @@ type updateWriter interface {
 }
 
 func (s *session) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
+	s.waitIdle()
 	if s.sel == nil || !s.needSync(allowExpunge) {
 		return nil
 	}
-	return s.sync(w, allowExpunge)
+	return s.sync(context.Background(), w, allowExpunge)
 }
 
 func (s *session) needSync(allowExpunge bool) bool {
@@ -109,6 +113,9 @@ func (s *session) needSync(allowExpunge bool) bool {
 	}
 	if s.watch == nil {
 		return time.Since(sel.lastSync) > fallbackPoll
+	}
+	if s.watch.Err() != nil {
+		return true // sync ends the session.
 	}
 	live, stamp := s.watch.Stamp(sel.folder.ID)
 	if !live {
@@ -124,16 +131,26 @@ var (
 
 // sync brings the client's view up to date: EXPUNGE for messages that are
 // gone, EXISTS for new ones, and FETCH FLAGS for flag changes. API failures
-// are logged and skipped (the next poll tries again); only write failures
-// are returned, because they end the connection.
-func (s *session) sync(w updateWriter, allowExpunge bool) error {
+// are logged and skipped (the next poll tries again), as is a cancelled
+// parent context; only write failures are returned, because they end the
+// connection.
+func (s *session) sync(parent context.Context, w updateWriter, allowExpunge bool) error {
 	sel := s.sel
 	var stamp uint64
 	if s.watch != nil {
+		if api.IsUnauthorized(s.watch.Err()) {
+			return s.loginRevoked()
+		}
 		_, stamp = s.watch.Stamp(sel.folder.ID)
 	}
-	ctx, cancel := s.ctx()
+	ctx, cancel := context.WithTimeout(parent, callTimeout)
 	defer cancel()
+	skip := func(err error) error {
+		if parent.Err() == nil {
+			s.log.Warn("sync failed", "err", err)
+		}
+		return nil
+	}
 	ref := api.FolderRef(sel.folder.ID)
 	fu, err := s.api.FolderUIDs(ctx, ref)
 	if api.Code(err) == "not_found" {
@@ -143,12 +160,10 @@ func (s *session) sync(w updateWriter, allowExpunge bool) error {
 	if api.IsUnauthorized(err) {
 		// Renewing the token failed: the app password was revoked or the
 		// mailbox suspended. Idling clients would otherwise never notice.
-		_ = s.conn.Bye("Your login is no longer valid")
-		return errLoginRevoked
+		return s.loginRevoked()
 	}
 	if err != nil {
-		s.log.Warn("sync failed", "err", err)
-		return nil
+		return skip(err)
 	}
 	if fu.UIDValidity != sel.folder.UIDValidity {
 		_ = s.conn.Bye("The folder was recreated, please reconnect")
@@ -156,8 +171,7 @@ func (s *session) sync(w updateWriter, allowExpunge bool) error {
 	}
 	current, err := uidset.Expand(fu.UIDs)
 	if err != nil {
-		s.log.Warn("sync failed", "err", err)
-		return nil
+		return skip(err)
 	}
 	removed, added := sel.view.diff(current)
 
@@ -185,8 +199,7 @@ func (s *session) sync(w updateWriter, allowExpunge bool) error {
 			return nil
 		})
 		if err != nil {
-			s.log.Warn("sync failed", "err", err)
-			return nil
+			return skip(err)
 		}
 	}
 
@@ -229,19 +242,48 @@ func (s *session) sync(w updateWriter, allowExpunge bool) error {
 	return nil
 }
 
+// loginRevoked ends a session whose login the Worker no longer accepts.
+func (s *session) loginRevoked() error {
+	s.log.Info("login no longer valid")
+	_ = s.conn.Bye("Your login is no longer valid")
+	return errLoginRevoked
+}
+
 // Idle waits for changes and reports them until the client sends DONE.
 func (s *session) Idle(w *imapserver.UpdateWriter, stop <-chan struct{}) error {
-	s.startWatch()
+	s.idle.Lock()
+	defer s.idle.Unlock()
+	select {
+	case <-stop:
+		// imapserver already moved on (see waitIdle).
+		return nil
+	default:
+	}
+	// Nothing to report without a selected folder (Select starts the watcher).
 	if s.sel == nil || s.watch == nil {
 		<-stop
 		return nil
 	}
+	// A sync in progress is abandoned when the IDLE ends, so that the next
+	// command does not wait for it.
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		select {
+		case <-stop:
+			cancel()
+		case <-ctx.Done():
+		}
+	}()
 	timer := time.NewTimer(0)
 	defer timer.Stop()
 	for {
 		if s.needSync(true) {
-			if err := s.sync(w, true); err != nil {
+			if err := s.sync(ctx, w, true); err != nil {
 				return err
+			}
+			if ctx.Err() != nil {
+				return nil // Stopped during the sync.
 			}
 		}
 		// Check now and then even with a live socket, in case an event was

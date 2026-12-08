@@ -53,6 +53,7 @@ import {
   updateDomain,
   type AddressRow,
   type DomainRow,
+  type MailboxRow,
 } from "../../directory/directory";
 import { db } from "../../directory/db";
 import { imports, mailboxes, users } from "../../directory/schema";
@@ -69,7 +70,7 @@ import {
 import { isValidDomain, normalizeDomain, splitAddress } from "../../lib/address";
 import { randomId } from "../../lib/crypto";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
-import { optionalNumber, readJson, requireString, stringArray, type Ctx, type HonoEnv } from "../util";
+import { readJson, requireString, stringArray, type Ctx, type HonoEnv } from "../util";
 
 export const adminRoutes = new Hono<HonoEnv>();
 
@@ -98,11 +99,11 @@ async function managedAddress(c: Ctx): Promise<AddressRow> {
   return row;
 }
 
-/** The ID of the mailbox in the path, when the signed-in person manages it. Others get a 404. */
-async function managedMailbox(c: Ctx): Promise<string> {
-  const id = c.req.param("mailbox")!;
-  if (!(await getMailbox(db(c.env), id)) || !(await canManageMailbox(c.env, c.get("auth"), id))) throw notFound("Mailbox");
-  return id;
+/** The mailbox in the path, when the signed-in person manages it. Others get a 404. */
+async function managedMailbox(c: Ctx): Promise<MailboxRow> {
+  const mailbox = await getMailbox(db(c.env), c.req.param("mailbox")!);
+  if (!mailbox || !(await canManageMailbox(c.env, c.get("auth"), mailbox.id))) throw notFound("Mailbox");
+  return mailbox;
 }
 
 /** A requested new address, on a domain the signed-in person administers, that no one has yet. */
@@ -136,6 +137,39 @@ async function checkTargets(env: AppEnv, auth: AuthContext, mailboxIds: string[]
   }
 }
 
+/**
+ * The most storage someone other than the owner may give a mailbox: the larger of its quota now
+ * and the deployment's default, or null for no limit when either has none.
+ */
+function quotaCeiling(current: number | null, byDefault: number | null): number | null {
+  return current === null || byDefault === null ? null : Math.max(current, byDefault);
+}
+
+/**
+ * A mailbox's storage quota from a request: a positive whole number of bytes, or null for none.
+ * Only the owner may go past `ceiling` (see quotaCeiling). Undefined when left out.
+ */
+function quotaParam(auth: AuthContext, value: unknown, ceiling: number | null): number | null | undefined {
+  if (value === undefined) return undefined;
+  if (value !== null && (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)) {
+    throw badRequest("quota_bytes must be a positive whole number of bytes, or null.");
+  }
+  if (ceiling !== null && !isOwner(auth)) {
+    if (value === null) throw forbidden("Only the owner can give a mailbox unlimited storage.");
+    if (value > ceiling) throw forbidden(`Only the owner can give a mailbox more than ${ceiling} bytes of storage.`);
+  }
+  return value;
+}
+
+/** A mailbox's daily sending limit from a request: 0, for a mailbox that only receives, to 100000. Undefined when left out. */
+function sendLimitParam(value: unknown): number | undefined {
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0 || value > 100_000) {
+    throw badRequest("daily_send_limit must be a whole number from 0 (receive only) to 100000.");
+  }
+  return value;
+}
+
 function validLocalPart(local: string): void {
   if (local.includes("+")) throw badRequest("Addresses cannot contain +: it separates a tag that is ignored on delivery.");
 }
@@ -159,7 +193,9 @@ async function domainResponse(env: AppEnv, id: string) {
 // ---------------------------------------------------------------- domains
 
 adminRoutes.get("/domains", async (c) => {
-  const ids = await adminDomainIds(c.env, c.get("auth"));
+  const auth = c.get("auth");
+  // The owner's list is every domain, with no list of IDs to send.
+  const ids = isOwner(auth) ? undefined : await adminDomainIds(c.env, auth);
   return c.json({ items: await listDomains(db(c.env), ids), next_cursor: null });
 });
 
@@ -189,7 +225,14 @@ adminRoutes.post("/domains", async (c) => {
     created_at: Date.now(),
   };
   await insertDomain(db(c.env), row);
-  await applySetup(c.env, row, mode);
+  try {
+    await applySetup(c.env, row, mode);
+  } catch (err) {
+    // Setup records what fails as a step. Anything else leaves no half-added domain behind,
+    // so that adding it again works.
+    await deleteDomain(db(c.env), row.id);
+    throw err;
+  }
   return c.json(await domainResponse(c.env, row.id), 201);
 });
 
@@ -262,9 +305,9 @@ adminRoutes.post("/mailboxes", async (c) => {
   const { local, domain } = await newAddress(c.env, auth, body.address);
   // What the request leaves out comes from the deployment's defaults.
   const defaults = (await getConfig(c.env)).defaults;
-  const givenQuota = optionalNumber(body.quota_bytes, "quota_bytes");
+  const givenQuota = quotaParam(auth, body.quota_bytes, defaults.mailbox_quota_bytes);
   const quota = givenQuota === undefined ? defaults.mailbox_quota_bytes : givenQuota;
-  const limit = optionalNumber(body.daily_send_limit, "daily_send_limit") ?? defaults.mailbox_daily_send_limit;
+  const limit = sendLimitParam(body.daily_send_limit) ?? defaults.mailbox_daily_send_limit;
   const userIds = stringArray(body.user_ids, "user_ids");
   for (const u of userIds) if (!(await getUser(db(c.env), u))) throw badRequest(`User ${u} does not exist.`);
 
@@ -298,7 +341,9 @@ adminRoutes.get("/mailboxes/:mailbox", async (c) => {
 });
 
 adminRoutes.patch("/mailboxes/:mailbox", async (c) => {
-  const id = await managedMailbox(c);
+  const auth = c.get("auth");
+  const current = await managedMailbox(c);
+  const id = current.id;
   const body = await readJson<UpdateMailboxRequest>(c);
   const set: Partial<typeof mailboxes.$inferInsert> = {};
   if (body.display_name !== undefined) set.display_name = requireString(body.display_name, "display_name", 200);
@@ -306,10 +351,11 @@ adminRoutes.patch("/mailboxes/:mailbox", async (c) => {
     if (body.status !== "active" && body.status !== "disabled") throw badRequest("status must be active or disabled.");
     set.status = body.status;
   }
-  const quota = optionalNumber(body.quota_bytes, "quota_bytes");
+  const { defaults } = await getConfig(c.env);
+  const quota = quotaParam(auth, body.quota_bytes, quotaCeiling(current.quota_bytes, defaults.mailbox_quota_bytes));
   if (quota !== undefined) set.quota_bytes = quota;
-  const limit = optionalNumber(body.daily_send_limit, "daily_send_limit");
-  if (limit !== undefined && limit !== null) set.daily_send_limit = limit;
+  const limit = sendLimitParam(body.daily_send_limit);
+  if (limit !== undefined) set.daily_send_limit = limit;
   if (Object.keys(set).length) await db(c.env).update(mailboxes).set(set).where(eq(mailboxes.id, id));
   if (body.user_ids !== undefined) {
     const userIds = stringArray(body.user_ids, "user_ids");
@@ -320,7 +366,7 @@ adminRoutes.patch("/mailboxes/:mailbox", async (c) => {
 });
 
 adminRoutes.delete("/mailboxes/:mailbox", async (c) => {
-  const id = await managedMailbox(c);
+  const { id } = await managedMailbox(c);
   // Addresses that pointed only at this mailbox go with it.
   const addresses = await listAddresses(db(c.env), { mailboxId: id });
   for (const a of addresses) {
@@ -345,11 +391,12 @@ adminRoutes.delete("/mailboxes/:mailbox", async (c) => {
 
 adminRoutes.get("/addresses", async (c) => {
   const auth = c.get("auth");
-  let domainIds = await adminDomainIds(c.env, auth);
+  // The owner's list is every address, with no list of domain IDs to send.
+  let domainIds = isOwner(auth) ? undefined : await adminDomainIds(c.env, auth);
   const domainFilter = c.req.query("domain");
   if (domainFilter) {
     const d = await getDomain(db(c.env), domainFilter);
-    domainIds = d && domainIds.includes(d.id) ? [d.id] : [];
+    domainIds = d && (!domainIds || domainIds.includes(d.id)) ? [d.id] : [];
   }
   const items = await listAddresses(db(c.env), { domainIds, mailboxId: c.req.query("mailbox") || undefined });
   return c.json({ items, next_cursor: null });

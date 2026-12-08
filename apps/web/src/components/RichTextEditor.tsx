@@ -92,6 +92,7 @@ export function RichTextEditor({
       if (src) { img.dataset.cid = cid; img.src = src; }
     }
     // Filled once; afterwards the editor owns its content.
+    // oxlint-disable-next-line react-hooks/exhaustive-deps -- Later changes to the props must not reset what was typed.
   }, []);
 
   useImperativeHandle(ref, () => ({

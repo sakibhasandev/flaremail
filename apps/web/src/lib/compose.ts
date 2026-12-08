@@ -97,6 +97,9 @@ export function forwardState(m: MessageDetail, mailbox: Mailbox, attachments: Co
     html: EMPTY_LINE,
     quote: forwardQuote(m),
     attachments,
+    // Forwards name the original in References, as Gmail's do. A forward saved as a draft keeps it there,
+    // which is how the server finds the original to mark when the draft is reopened and sent.
+    references: m.message_id ? [...m.references, m.message_id].slice(-20) : undefined,
     replyToMessageId: m.id,
     forwarded: true,
   };

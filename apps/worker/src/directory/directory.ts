@@ -1,6 +1,7 @@
 // The directory in D1: domains, addresses, mailboxes, users and credentials.
 
-import { and, asc, eq, inArray, lt, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, eq, inArray, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
+import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import type { Address, ApiKey, AppPassword, Domain, Mailbox, User, Webhook, WebhookEventType } from "@flaremail/api";
 import type { Db } from "./db";
 import {
@@ -43,6 +44,11 @@ function chunks<T>(items: T[]): T[][] {
   const out: T[][] = [];
   for (let i = 0; i < items.length; i += CHUNK) out.push(items.slice(i, i + CHUNK));
   return out;
+}
+
+/** Orders text as SQLite's ORDER BY does, for rows that chunked queries gathered. */
+function byText(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 // ---------------------------------------------------------------- settings
@@ -99,14 +105,22 @@ export function toDomain(row: DomainRow, addressCount = 0): Domain {
   };
 }
 
+/** Lists domains by name, all of them or the given IDs. */
 export async function listDomains(db: Db, ids?: string[]): Promise<Domain[]> {
-  if (ids && ids.length === 0) return [];
   const addressCount = db.$count(addresses, eq(addresses.domain_id, domains.id));
-  const rows = await db
-    .select({ row: domains, address_count: addressCount })
-    .from(domains)
-    .where(ids ? inArray(domains.id, ids) : undefined)
-    .orderBy(asc(domains.name));
+  const query = (where?: SQL) =>
+    db
+      .select({ row: domains, address_count: addressCount })
+      .from(domains)
+      .where(where)
+      .orderBy(asc(domains.name));
+  const rows: Awaited<ReturnType<typeof query>> = [];
+  if (ids) {
+    for (const chunk of chunks(ids)) rows.push(...(await query(inArray(domains.id, chunk))));
+    rows.sort((a, b) => byText(a.row.name, b.row.name));
+  } else {
+    rows.push(...(await query()));
+  }
   return rows.map((r) => toDomain(r.row, r.address_count));
 }
 
@@ -193,15 +207,39 @@ export async function allMailboxIds(db: Db): Promise<string[]> {
   return (await db.select({ id: mailboxes.id }).from(mailboxes)).map((r) => r.id);
 }
 
-/** Mailboxes that have at least one address on one of the given domains. */
+/**
+ * Whether a mailbox with addresses on `mailboxDomains` lies wholly within `domains`. A mailbox
+ * with no addresses lies within none, so only the owner manages it.
+ */
+export function withinDomains(mailboxDomains: string[], domains: string[]): boolean {
+  return mailboxDomains.length > 0 && mailboxDomains.every((d) => domains.includes(d));
+}
+
+/**
+ * Mailboxes whose addresses are all on the given domains. A mailbox that also has an address
+ * elsewhere is left out: an administrator of some of its domains does not manage it.
+ */
 export async function mailboxIdsOnDomains(db: Db, domainIds: string[]): Promise<string[]> {
   if (domainIds.length === 0) return [];
-  const rows = await db
-    .selectDistinct({ mailbox_id: addressTargetsTable.mailbox_id })
-    .from(addressTargetsTable)
-    .innerJoin(addresses, eq(addresses.id, addressTargetsTable.address_id))
-    .where(inArray(addresses.domain_id, domainIds));
-  return rows.map((r) => r.mailbox_id);
+  const candidates = new Set<string>();
+  for (const chunk of chunks(domainIds)) {
+    const rows = await db
+      .selectDistinct({ mailbox_id: addressTargetsTable.mailbox_id })
+      .from(addressTargetsTable)
+      .innerJoin(addresses, eq(addresses.id, addressTargetsTable.address_id))
+      .where(inArray(addresses.domain_id, chunk));
+    for (const r of rows) candidates.add(r.mailbox_id);
+  }
+  const domainsOf = new Map<string, string[]>();
+  for (const chunk of chunks([...candidates])) {
+    const rows = await db
+      .selectDistinct({ mailbox_id: addressTargetsTable.mailbox_id, domain_id: addresses.domain_id })
+      .from(addressTargetsTable)
+      .innerJoin(addresses, eq(addresses.id, addressTargetsTable.address_id))
+      .where(inArray(addressTargetsTable.mailbox_id, chunk));
+    for (const r of rows) domainsOf.set(r.mailbox_id, [...(domainsOf.get(r.mailbox_id) ?? []), r.domain_id]);
+  }
+  return [...candidates].filter((id) => withinDomains(domainsOf.get(id) ?? [], domainIds));
 }
 
 /** Domain IDs of the addresses that point at a mailbox. */
@@ -229,6 +267,18 @@ export async function setMailboxUsers(db: Db, mailboxId: string, userIds: string
     ...[...new Set(userIds)].map((u) =>
       db.insert(mailboxAccess).values({ user_id: u, mailbox_id: mailboxId }).onConflictDoNothing(),
     ),
+    // People who can no longer open the mailbox lose their app passwords for it.
+    db
+      .delete(appPasswords)
+      .where(
+        and(
+          eq(appPasswords.mailbox_id, mailboxId),
+          notInArray(
+            appPasswords.user_id,
+            db.select({ id: mailboxAccess.user_id }).from(mailboxAccess).where(eq(mailboxAccess.mailbox_id, mailboxId)),
+          ),
+        ),
+      ),
   ]);
 }
 
@@ -274,26 +324,28 @@ export function toAddress(row: AddressRow, mailboxIds: string[]): Address {
   };
 }
 
+/** Lists addresses by domain and local part: all of them, or those on the given domains, or of a mailbox. */
 export async function listAddresses(db: Db, filter: { domainIds?: string[]; mailboxId?: string }): Promise<Address[]> {
-  const where: SQL[] = [];
-  if (filter.domainIds) {
-    if (filter.domainIds.length === 0) return [];
-    where.push(inArray(addresses.domain_id, filter.domainIds));
-  }
-  if (filter.mailboxId) {
-    where.push(
-      inArray(
+  const ofMailbox = filter.mailboxId
+    ? inArray(
         addresses.id,
         db
           .select({ id: addressTargetsTable.address_id })
           .from(addressTargetsTable)
           .where(eq(addressTargetsTable.mailbox_id, filter.mailboxId)),
-      ),
-    );
+      )
+    : undefined;
+  const query = (onDomains?: SQL) =>
+    selectAddresses(db)
+      .where(and(onDomains, ofMailbox))
+      .orderBy(asc(domains.name), asc(addresses.local_part));
+  const rows: AddressRow[] = [];
+  if (filter.domainIds) {
+    for (const chunk of chunks(filter.domainIds)) rows.push(...(await query(inArray(addresses.domain_id, chunk))));
+    rows.sort((a, b) => byText(a.domain, b.domain) || byText(a.local_part, b.local_part));
+  } else {
+    rows.push(...(await query()));
   }
-  const rows = await selectAddresses(db)
-    .where(and(...where))
-    .orderBy(asc(domains.name), asc(addresses.local_part));
   const targets = await addressTargets(
     db,
     rows.map((r) => r.id),
@@ -359,15 +411,22 @@ export async function resolveRecipient(db: Db, local: string, domainName: string
 
 export async function toUsers(db: Db, rows: UserRow[], ownDomains: string[]): Promise<User[]> {
   if (rows.length === 0) return [];
-  const ids = rows.map((r) => r.id);
-  const access = await db
-    .select({ user_id: mailboxAccess.user_id, mailbox_id: mailboxAccess.mailbox_id })
-    .from(mailboxAccess)
-    .where(inArray(mailboxAccess.user_id, ids));
-  const admins = await db
-    .select({ user_id: domainAdmins.user_id, domain_id: domainAdmins.domain_id })
-    .from(domainAdmins)
-    .where(inArray(domainAdmins.user_id, ids));
+  const access: { user_id: string; mailbox_id: string }[] = [];
+  const admins: { user_id: string; domain_id: string }[] = [];
+  for (const ids of chunks(rows.map((r) => r.id))) {
+    access.push(
+      ...(await db
+        .select({ user_id: mailboxAccess.user_id, mailbox_id: mailboxAccess.mailbox_id })
+        .from(mailboxAccess)
+        .where(inArray(mailboxAccess.user_id, ids))),
+    );
+    admins.push(
+      ...(await db
+        .select({ user_id: domainAdmins.user_id, domain_id: domainAdmins.domain_id })
+        .from(domainAdmins)
+        .where(inArray(domainAdmins.user_id, ids))),
+    );
+  }
   return rows.map((r) => {
     const domain = r.email.slice(r.email.lastIndexOf("@") + 1);
     return {
@@ -438,6 +497,20 @@ export async function setUserAccess(
   if (mailboxIds) {
     stmts.push(db.delete(mailboxAccess).where(eq(mailboxAccess.user_id, userId)));
     for (const m of new Set(mailboxIds)) stmts.push(db.insert(mailboxAccess).values({ user_id: userId, mailbox_id: m }));
+    // App passwords for mailboxes the person can no longer open go with that access.
+    stmts.push(
+      db
+        .delete(appPasswords)
+        .where(
+          and(
+            eq(appPasswords.user_id, userId),
+            notInArray(
+              appPasswords.mailbox_id,
+              db.select({ id: mailboxAccess.mailbox_id }).from(mailboxAccess).where(eq(mailboxAccess.user_id, userId)),
+            ),
+          ),
+        ),
+    );
   }
   if (domainIds) {
     stmts.push(db.delete(domainAdmins).where(eq(domainAdmins.user_id, userId)));
@@ -460,8 +533,69 @@ export function toAppPassword(row: AppPasswordRow): AppPassword {
   };
 }
 
+/** An app password that its user, who must still exist, can still use: they can still open its mailbox. */
+const appPasswordInForce = and(
+  eq(mailboxAccess.user_id, appPasswords.user_id),
+  eq(mailboxAccess.mailbox_id, appPasswords.mailbox_id),
+);
+
+/** The app password with this hash, unless its user can no longer open its mailbox. */
 export async function findAppPasswordByHash(db: Db, hash: string): Promise<AppPasswordRow | null> {
-  return (await db.select().from(appPasswords).where(eq(appPasswords.secret_hash, hash)).get()) ?? null;
+  const row = await db
+    .select({ appPassword: appPasswords })
+    .from(appPasswords)
+    .innerJoin(users, eq(users.id, appPasswords.user_id))
+    .innerJoin(mailboxAccess, appPasswordInForce)
+    .where(eq(appPasswords.secret_hash, hash))
+    .get();
+  return row?.appPassword ?? null;
+}
+
+/**
+ * The mailbox that a proxy token opens, while the app password it was issued for still exists
+ * and its user can still open the mailbox. Null once either is no longer so.
+ */
+export async function proxyTokenMailbox(
+  db: Db,
+  token: { mailboxId: string; appPasswordId: string; userId: string },
+): Promise<MailboxRow | null> {
+  const row = await db
+    .select({ mailbox: mailboxes })
+    .from(mailboxes)
+    .innerJoin(appPasswords, eq(appPasswords.mailbox_id, mailboxes.id))
+    .innerJoin(users, eq(users.id, appPasswords.user_id))
+    .innerJoin(mailboxAccess, appPasswordInForce)
+    .where(and(eq(mailboxes.id, token.mailboxId), eq(appPasswords.id, token.appPasswordId), eq(appPasswords.user_id, token.userId)))
+    .get();
+  return row?.mailbox ?? null;
+}
+
+// ---------------------------------------------------------------- what a credential's creator holds
+
+/**
+ * Whether the person who made an API key or webhook still holds the rights its scope stands for:
+ * the whole deployment needs an owner; a domain, an owner or an administrator of that domain; a
+ * mailbox, an owner, someone who can open it, or an administrator of every domain it has an
+ * address on. False when that person is gone. For a query that joins `users` on `created_by`.
+ */
+function creatorHoldsScope(t: typeof apiKeys | typeof webhooks): SQL<number | null> {
+  const adminsDomain = (domainId: SQL | AnySQLiteColumn) =>
+    sql`EXISTS (SELECT 1 FROM ${domainAdmins} WHERE ${domainAdmins.user_id} = ${users.id} AND ${domainAdmins.domain_id} = ${domainId})`;
+  const managesMailbox = sql`(${users.role} = 'domain_admin'
+    AND EXISTS (SELECT 1 FROM ${addressTargetsTable} WHERE ${addressTargetsTable.mailbox_id} = ${t.scope_id})
+    AND NOT EXISTS (
+      SELECT 1 FROM ${addressTargetsTable} INNER JOIN ${addresses} ON ${addresses.id} = ${addressTargetsTable.address_id}
+      WHERE ${addressTargetsTable.mailbox_id} = ${t.scope_id} AND NOT ${adminsDomain(addresses.domain_id)}
+    ))`;
+  return sql<number | null>`CASE
+    WHEN ${users.id} IS NULL THEN 0
+    WHEN ${users.role} = 'owner' THEN 1
+    WHEN ${t.scope_type} = 'domain' THEN ${users.role} = 'domain_admin' AND ${adminsDomain(t.scope_id)}
+    WHEN ${t.scope_type} = 'mailbox' THEN EXISTS (
+      SELECT 1 FROM ${mailboxAccess} WHERE ${mailboxAccess.user_id} = ${users.id} AND ${mailboxAccess.mailbox_id} = ${t.scope_id}
+    ) OR ${managesMailbox}
+    ELSE 0
+  END`;
 }
 
 // ---------------------------------------------------------------- API keys
@@ -479,8 +613,18 @@ export function toApiKey(row: ApiKeyRow): ApiKey {
   };
 }
 
-export async function findApiKeyByHash(db: Db, hash: string): Promise<ApiKeyRow | null> {
-  return (await db.select().from(apiKeys).where(eq(apiKeys.secret_hash, hash)).get()) ?? null;
+/**
+ * The API key with this hash, and whether it still works: only while the person who made it
+ * still holds the rights its scope stands for.
+ */
+export async function findApiKeyByHash(db: Db, hash: string): Promise<{ key: ApiKeyRow; usable: boolean } | null> {
+  const row = await db
+    .select({ key: apiKeys, usable: creatorHoldsScope(apiKeys) })
+    .from(apiKeys)
+    .leftJoin(users, eq(users.id, apiKeys.created_by))
+    .where(eq(apiKeys.secret_hash, hash))
+    .get();
+  return row ? { key: row.key, usable: Boolean(row.usable) } : null;
 }
 
 // ---------------------------------------------------------------- webhooks
@@ -500,29 +644,44 @@ export async function getWebhook(db: Db, id: string): Promise<WebhookRow | null>
   return (await db.select().from(webhooks).where(eq(webhooks.id, id)).get()) ?? null;
 }
 
-/** Webhooks that want an event for this mailbox, on any of these domains. */
+/**
+ * Webhooks that want an event for this mailbox, on any of these domains, and whose creator still
+ * holds the rights their scope stands for.
+ */
 export async function matchingWebhooks(
   db: Db,
   type: WebhookEventType,
   mailboxId: string,
   domainIds: string[],
 ): Promise<WebhookRow[]> {
+  // A deployment has few webhooks: domain-wide ones are matched here rather than with an IN list.
   const rows = await db
-    .select()
+    .select({ webhook: webhooks })
     .from(webhooks)
+    .leftJoin(users, eq(users.id, webhooks.created_by))
     .where(
-      or(
-        eq(webhooks.scope_type, "deployment"),
-        and(eq(webhooks.scope_type, "mailbox"), eq(webhooks.scope_id, mailboxId)),
-        domainIds.length ? and(eq(webhooks.scope_type, "domain"), inArray(webhooks.scope_id, domainIds)) : undefined,
+      and(
+        or(
+          eq(webhooks.scope_type, "deployment"),
+          eq(webhooks.scope_type, "domain"),
+          and(eq(webhooks.scope_type, "mailbox"), eq(webhooks.scope_id, mailboxId)),
+        ),
+        creatorHoldsScope(webhooks),
       ),
     );
-  return rows.filter((r) => r.events.includes(type));
+  return rows
+    .map((r) => r.webhook)
+    .filter((r) => (r.scope_type !== "domain" || domainIds.includes(r.scope_id ?? "")) && r.events.includes(type));
 }
 
 // ---------------------------------------------------------------- login throttling
 
-/** Returns true when any key has reached its limit of failures in the current window. */
+/**
+ * Whether any key has reached its limit of failures in the current window. Checked before a
+ * login is tried, and failures are recorded after, so a burst of attempts can pass a limit by as
+ * many as arrive at once. In exchange a login that works costs one read and no writes, and logins
+ * that work at the same moment never refuse one another.
+ */
 export async function isThrottled(db: Db, limits: [key: string, max: number][], windowMs: number): Promise<boolean> {
   if (limits.length === 0) return false;
   const now = Date.now();
@@ -541,6 +700,7 @@ export async function isThrottled(db: Db, limits: [key: string, max: number][], 
   });
 }
 
+/** Counts a failure against each key, each with one statement that adds to the count in place. */
 export async function recordFailure(db: Db, keys: string[], windowMs: number): Promise<void> {
   const now = Date.now();
   // A window that has run out starts again at this failure.

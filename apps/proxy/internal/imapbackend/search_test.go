@@ -120,3 +120,43 @@ func TestNarrow(t *testing.T) {
 		t.Errorf("narrow = %v", got)
 	}
 }
+
+// SENTON and friends compare the Date header's own calendar day, not the UTC
+// day of the instant it names.
+func TestSentDateUsesHeaderDay(t *testing.T) {
+	written := "Tue, 1 Dec 2026 23:30:00 -0800 (PST)"
+	instant := ms(time.Date(2026, 12, 2, 7, 30, 0, 0, time.UTC))
+	day := func(d int) time.Time { return time.Date(2026, 12, d, 0, 0, 0, 0, time.UTC) }
+	on := func(d int) *imap.SearchCriteria {
+		return &imap.SearchCriteria{SentSince: day(d), SentBefore: day(d + 1)}
+	}
+	m := &matcher{}
+	msg := &api.Message{UID: 1, Date: &instant, Envelope: &api.Envelope{Date: written}}
+	if !m.match(on(1), &candidate{msg: msg}) || m.match(on(2), &candidate{msg: msg}) {
+		t.Error("SENTON should match 1 Dec, the day the Date header says")
+	}
+	if !m.match(&imap.SearchCriteria{SentBefore: day(2)}, &candidate{msg: msg}) {
+		t.Error("SENTBEFORE 2-Dec should match")
+	}
+	if m.match(&imap.SearchCriteria{SentSince: day(2)}, &candidate{msg: msg}) {
+		t.Error("SENTSINCE 2-Dec should not match")
+	}
+
+	// Without the envelope, or with a Date header Go cannot read, the UTC day
+	// of the Worker's parsed date is used.
+	for _, env := range []*api.Envelope{nil, {Date: "sometime on Tuesday"}} {
+		msg := &api.Message{UID: 1, Date: &instant, Envelope: env}
+		if !m.match(on(2), &candidate{msg: msg}) {
+			t.Errorf("envelope %+v: SENTON should fall back to the UTC day", env)
+		}
+	}
+	// Without a Date header, the internal date.
+	if !m.match(on(5), &candidate{msg: &api.Message{ReceivedAt: ms(day(5).Add(time.Hour))}}) {
+		t.Error("SENTON should fall back to the internal date")
+	}
+
+	nested := &imap.SearchCriteria{Not: []imap.SearchCriteria{{Or: [][2]imap.SearchCriteria{{{Larger: 1}, {SentBefore: day(1)}}}}}}
+	if !needsSentDate(nested) || needsSentDate(&imap.SearchCriteria{Since: day(1)}) {
+		t.Error("needsSentDate")
+	}
+}

@@ -10,8 +10,14 @@ export const MESSAGE_DRAG_TYPE = "application/x-flaremail-messages";
 
 export interface MessageDrag {
   mailboxId: string;
-  ids: string[];
-  /** Where they come from, for Undo; unknown when they span folders, as in Starred or search. */
+  /** What the chip under the pointer says, such as "Move 3 messages". */
+  label: string;
+  /**
+   * The messages, once dropped. In Starred they are looked up then, as moving a row there
+   * moves only its conversation's messages in the row's folder. Null when that fails.
+   */
+  ids: () => Promise<string[] | null>;
+  /** Where they come from; unknown when they span folders, as in Starred or search. */
   from?: Folder;
 }
 
@@ -20,11 +26,11 @@ let current: MessageDrag | null = null;
 export function startMessageDrag(e: DragEvent, drag: MessageDrag) {
   current = drag;
   e.dataTransfer.effectAllowed = "move";
-  e.dataTransfer.setData(MESSAGE_DRAG_TYPE, JSON.stringify(drag.ids));
+  e.dataTransfer.setData(MESSAGE_DRAG_TYPE, drag.label);
   // Gmail's chip under the pointer, in place of a picture of the row.
   const chip = document.createElement("div");
   chip.className = "fixed -top-96 left-0 rounded-lg bg-accent px-3.5 py-2 text-sm font-medium text-accent-fg shadow-lg";
-  chip.textContent = `Move ${drag.ids.length} ${drag.ids.length === 1 ? "message" : "messages"}`;
+  chip.textContent = drag.label;
   document.body.append(chip);
   e.dataTransfer.setDragImage(chip, -12, -12);
   setTimeout(() => chip.remove());

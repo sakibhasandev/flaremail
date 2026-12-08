@@ -393,10 +393,24 @@ export function buildEnvelope(fields: HeaderField[]): Envelope {
   };
 }
 
+/** Replaces each parenthesized comment, nested ones included, with a space. */
+function stripComments(value: string): string {
+  if (!value.includes("(")) return value;
+  let out = "";
+  let depth = 0;
+  for (const c of value) {
+    if (c === "(") {
+      if (depth++ === 0) out += " ";
+    } else if (c === ")" && depth > 0) depth--;
+    else if (depth === 0) out += c;
+  }
+  return out;
+}
+
 /** Parses an RFC 5322 date, or returns null. */
 export function parseDate(value: string | null): number | null {
   if (!value) return null;
-  const cleaned = value.replace(/\([^)]*\)/g, " ").replace(/\s+/g, " ").trim();
+  const cleaned = stripComments(value).replace(/\s+/g, " ").trim();
   const t = Date.parse(cleaned);
   return Number.isFinite(t) ? t : null;
 }
@@ -409,15 +423,11 @@ export function parseMessageIds(value: string | null): string[] {
 
 // ---------------------------------------------------------------- MIME tree
 
-function indexOf(buf: Uint8Array, needle: Uint8Array, from: number, to: number): number {
-  const first = needle[0];
-  const last = to - needle.length;
-  outer: for (let i = from; i <= last; i++) {
-    if (buf[i] !== first) continue;
-    for (let j = 1; j < needle.length; j++) if (buf[i + j] !== needle[j]) continue outer;
-    return i;
-  }
-  return -1;
+/** Whether `buf` holds `needle` at `at`, within `end`. */
+function bytesAt(buf: Uint8Array, needle: Uint8Array, at: number, end: number): boolean {
+  if (at + needle.length > end) return false;
+  for (let j = 0; j < needle.length; j++) if (buf[at + j] !== needle[j]) return false;
+  return true;
 }
 
 function countLines(buf: Uint8Array, start: number, end: number): number {
@@ -427,7 +437,12 @@ function countLines(buf: Uint8Array, start: number, end: number): number {
   return n;
 }
 
-/** Splits a multipart body into the byte ranges of its parts. */
+/**
+ * Splits a multipart body into the byte ranges of its parts. A delimiter
+ * starts a line, so it is looked for only at line starts, and each comparison
+ * ends by the end of its line (a boundary holds no line break): the body is
+ * read about once, whatever the boundary's length.
+ */
 export function splitMultipart(
   buf: Uint8Array,
   start: number,
@@ -437,34 +452,27 @@ export function splitMultipart(
   const delim = encoder.encode(`--${boundary}`);
   const parts: { start: number; end: number }[] = [];
   let partStart = -1;
-  let pos = start;
-  while (pos < end) {
-    const idx = indexOf(buf, delim, pos, end);
-    if (idx < 0) break;
-    if (!(idx === start || buf[idx - 1] === LF)) {
-      pos = idx + 1;
-      continue;
+  for (let line = start; line < end; ) {
+    const lf = buf.subarray(line, end).indexOf(LF);
+    const next = lf < 0 ? end : line + lf + 1;
+    if (bytesAt(buf, delim, line, end)) {
+      const after = line + delim.length;
+      const isClose = after + 1 < end && buf[after] === 45 && buf[after + 1] === 45;
+      let k = isClose ? after + 2 : after;
+      while (k < end && (buf[k] === 32 || buf[k] === 9)) k++;
+      // Otherwise the boundary is a prefix of something longer on this line.
+      if (isClose || k >= end || buf[k] === CR || buf[k] === LF) {
+        if (partStart >= 0) {
+          let partEnd = line;
+          if (partEnd > partStart && buf[partEnd - 1] === LF) partEnd--;
+          if (partEnd > partStart && buf[partEnd - 1] === CR) partEnd--;
+          parts.push({ start: partStart, end: partEnd });
+        }
+        if (isClose) return parts;
+        partStart = next;
+      }
     }
-    const after = idx + delim.length;
-    const isClose = buf[after] === 45 && buf[after + 1] === 45;
-    let k = isClose ? after + 2 : after;
-    while (k < end && (buf[k] === 32 || buf[k] === 9)) k++;
-    if (!isClose && !(k >= end || buf[k] === CR || buf[k] === LF)) {
-      // The boundary is a prefix of something longer on this line.
-      pos = idx + 1;
-      continue;
-    }
-    if (partStart >= 0) {
-      let partEnd = idx;
-      if (partEnd > partStart && buf[partEnd - 1] === LF) partEnd--;
-      if (partEnd > partStart && buf[partEnd - 1] === CR) partEnd--;
-      parts.push({ start: partStart, end: partEnd });
-    }
-    if (isClose) return parts;
-    let lineEnd = k;
-    while (lineEnd < end && buf[lineEnd] !== LF) lineEnd++;
-    partStart = Math.min(lineEnd + 1, end);
-    pos = partStart;
+    line = next;
   }
   // No closing delimiter: the last part runs to the end.
   if (partStart >= 0) parts.push({ start: partStart, end });

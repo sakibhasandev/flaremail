@@ -310,6 +310,20 @@ describe("unsubscribing", () => {
     expect((await json<MessageDetail>(web(`${mb()}/messages/${m.id}`))).flags).not.toContain("$Unsubscribed");
   });
 
+  it("needs a key that can read the message as well as send", async () => {
+    const m = await find("unsub page");
+    const keyWith = async (permissions: string[]) =>
+      (
+        await json<CreateApiKeyResponse>(
+          web("/v1/api-keys", { method: "POST", body: { label: "unsub", scope_type: "mailbox", scope_id: mailbox.id, permissions } }),
+        )
+      ).key;
+    const sendOnly = await api(await keyWith(["send"]), `${mb()}/messages/${m.id}/unsubscribe`, { method: "POST" });
+    expect(sendOnly.status).toBe(403);
+    const both = await api(await keyWith(["read", "send"]), `${mb()}/messages/${m.id}/unsubscribe`, { method: "POST" });
+    expect(both.status).toBe(200);
+  });
+
   it("writes to the list from the address the message came to", async () => {
     await deliver(
       textMessage({ subject: "unsub mail", headers: ["List-Unsubscribe: <mailto:leave@list.test?subject=remove>"] }),
@@ -422,12 +436,23 @@ describe("app passwords and the proxy", () => {
 
   it("throttles repeated failures from one client", async () => {
     let last = 0;
+    // client_ip counts only from the proxy's own server, so these clients connect directly.
     for (let i = 0; i < 11; i++) {
-      last = (await api(null, "/v1/sessions", { method: "POST", body: { address: "alice@example.com", password: "wrong", client_ip: "192.0.2.3" } })).status;
+      last = (
+        await api(null, "/v1/sessions", {
+          method: "POST",
+          body: { address: "alice@example.com", password: "wrong" },
+          headers: { "CF-Connecting-IP": "192.0.2.3" },
+        })
+      ).status;
     }
     expect(last).toBe(429);
     // Another client is not affected.
-    const ok = await api(null, "/v1/sessions", { method: "POST", body: { address: "alice@example.com", password, client_ip: "192.0.2.4" } });
+    const ok = await api(null, "/v1/sessions", {
+      method: "POST",
+      body: { address: "alice@example.com", password },
+      headers: { "CF-Connecting-IP": "192.0.2.4" },
+    });
     expect(ok.status).toBe(200);
   });
 });

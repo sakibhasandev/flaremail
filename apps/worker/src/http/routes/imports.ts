@@ -20,7 +20,7 @@ import { ApiError, badRequest, conflict, notFound } from "../../lib/errors";
 import { filePlacement, toCrlf } from "../../import/file";
 import { STALE_MS } from "../../import/job";
 import { cleanFolderName, roleByName } from "../../import/mapping";
-import { indexMessage, putRaw } from "../../mail/ingest";
+import { deleteUnreferenced, indexMessage, putRaw } from "../../mail/ingest";
 import type { ImportFolder } from "../../mailbox/types";
 import { folderRef, readRaw } from "./mail";
 import { optionalInt, readJson, requireString, type Ctx, type HonoEnv } from "../util";
@@ -186,7 +186,8 @@ importRoutes.post("/mailboxes/:mailbox/imports/messages", async (c) => {
       mailbox.quota_bytes,
     );
   } catch (err) {
-    await c.env.MESSAGES.delete(r2Key);
+    // The mailbox may have stored it and only its answer been lost: keep the body then.
+    await deleteUnreferenced(c.env, mailbox.id, [r2Key]);
     throw err;
   }
   if (result?.status !== "stored") {

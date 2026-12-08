@@ -1,7 +1,10 @@
 package imapbackend
 
 import (
+	"cmp"
 	"context"
+	"io"
+	"net"
 	"sort"
 	"time"
 
@@ -12,6 +15,7 @@ import (
 )
 
 func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *imap.StoreFlags, options *imap.StoreOptions) error {
+	s.waitIdle()
 	sel := s.sel
 	if sel.readOnly {
 		return errReadOnly
@@ -68,11 +72,13 @@ func (s *session) Store(w *imapserver.FetchWriter, numSet imap.NumSet, flags *im
 }
 
 func (s *session) Copy(numSet imap.NumSet, dest string) (*imap.CopyData, error) {
+	s.waitIdle()
 	data, _, err := s.transfer(numSet, dest, api.BatchCopy)
 	return data, err
 }
 
 func (s *session) Move(w *imapserver.MoveWriter, numSet imap.NumSet, dest string) error {
+	s.waitIdle()
 	if s.sel.readOnly {
 		return errReadOnly
 	}
@@ -157,6 +163,7 @@ func (s *session) expungeUIDs(w expungeWriter, uids []uint32) error {
 }
 
 func (s *session) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) error {
+	s.waitIdle()
 	sel := s.sel
 	if sel.readOnly {
 		return errReadOnly
@@ -183,14 +190,36 @@ func (s *session) Expunge(w *imapserver.ExpungeWriter, uids *imap.UIDSet) error 
 	return s.expungeUIDs(w, removed)
 }
 
+// appendMinRate (bytes per second) bounds how long an upload to the Worker
+// may take beyond its first 10 minutes. The client's side has its own
+// deadline per chunk; this stops a Worker that no longer reads.
+const appendMinRate = 8 << 10
+
 func (s *session) Append(mailbox string, r imap.LiteralReader, options *imap.AppendOptions) (*imap.AppendData, error) {
+	s.waitIdle()
+	body := &literalReader{r: r, conn: s.conn.NetConn()}
+	data, err := s.append(mailbox, body, r.Size(), options)
+	// Read what was not uploaded (all of it when the folder is missing: the
+	// client was told to go ahead before Append was called) here rather than
+	// in imapserver, which allows five minutes for the whole literal.
+	_, drainErr := io.Copy(io.Discard, body)
+	if readErr := cmp.Or(body.err, drainErr); readErr != nil {
+		// The rest of the literal would be read as commands.
+		s.log.Error("append: reading the message failed", "err", readErr)
+		_ = s.conn.NetConn().Close()
+		return nil, errBroken
+	}
+	return data, err
+}
+
+func (s *session) append(mailbox string, body io.Reader, size int64, options *imap.AppendOptions) (*imap.AppendData, error) {
 	f, err := s.findFolder(mailbox, true)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute+time.Duration(size/appendMinRate)*time.Second)
 	defer cancel()
-	res, err := s.api.Append(ctx, api.FolderRef(f.ID), apiFlags(options.Flags), options.Time, r, r.Size())
+	res, err := s.api.Append(ctx, api.FolderRef(f.ID), apiFlags(options.Flags), options.Time, body, size)
 	if err != nil {
 		return nil, s.imapErr(err, "append")
 	}
@@ -199,4 +228,25 @@ func (s *session) Append(mailbox string, r imap.LiteralReader, options *imap.App
 		s.sel.force = true
 	}
 	return &imap.AppendData{UID: imap.UID(res.UID), UIDValidity: res.UIDValidity}, nil
+}
+
+// literalReader reads an APPEND literal, moving the connection's read
+// deadline on before each read, as chunkWriter does for writes. It keeps the
+// first error other than io.EOF, also when the HTTP transport saw it.
+type literalReader struct {
+	r    io.Reader
+	conn net.Conn
+	err  error
+}
+
+func (l *literalReader) Read(p []byte) (int, error) {
+	if l.err != nil {
+		return 0, l.err
+	}
+	_ = l.conn.SetReadDeadline(time.Now().Add(bodyChunkTimeout))
+	n, err := l.r.Read(p)
+	if err != nil && err != io.EOF {
+		l.err = err
+	}
+	return n, err
 }

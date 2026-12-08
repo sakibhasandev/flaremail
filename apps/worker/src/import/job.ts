@@ -18,7 +18,7 @@ import { db } from "../directory/db";
 import { getMailbox } from "../directory/directory";
 import { imports } from "../directory/schema";
 import { ApiError } from "../lib/errors";
-import { putRaw } from "../mail/ingest";
+import { deleteUnreferenced, putRaw } from "../mail/ingest";
 import { ImapError, connectAndLogin, quoteMessage, type ImapClient } from "./imap";
 import { ImportStopped, MailboxFull, runImport, summarize, type ImportConfig, type ImportState } from "./run";
 
@@ -177,7 +177,7 @@ export class MailImport extends DurableObject<AppEnv> {
         client,
         mailbox: mailboxStub(this.env, mailbox.id),
         putRaw: (raw) => putRaw(this.env, mailbox.id, raw),
-        deleteRaw: (keys) => this.env.MESSAGES.delete(keys),
+        deleteRaw: (keys) => deleteUnreferenced(this.env, mailbox.id, keys),
         quotaBytes: mailbox.quota_bytes,
         save: (s) => this.save(s),
         now: () => Date.now(),

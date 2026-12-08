@@ -1,8 +1,12 @@
 #!/usr/bin/env bash
-# Updates a copy of flaremail to the latest flaremail and pushes the update,
-# which Workers Builds then deploys. .github/workflows/update.yml runs it in
-# the copy once a day; it also works by hand from a clone of the copy (see
-# "Updating" in the README).
+# Updates a copy of flaremail to the latest flaremail release and pushes the
+# update, which Workers Builds then deploys. .github/workflows/update.yml runs
+# it in the copy once a day; it also works by hand from a clone of the copy
+# (see "Updating" in the README).
+#
+# A release is a tag such as v1.2.0 on flaremail's repository; pre-releases
+# such as v1.2.0-rc.1 are skipped. Copies follow releases rather than the main
+# branch, so a change reaches them only once it is released on purpose.
 #
 # The copy the Deploy to Cloudflare button makes is not a fork: it has none of
 # flaremail's history, so `git pull` cannot merge the two. This script finds
@@ -17,13 +21,20 @@
 # In GitHub Actions it leaves .github/workflows as the copy has it, because
 # GitHub does not let a workflow's token change workflow files.
 #
-# Environment: UPSTREAM_URL and UPSTREAM_BRANCH (flaremail's main branch by
-# default), BRANCH (the checked-out branch by default).
+# Environment:
+#   UPSTREAM_URL     flaremail's repository.
+#   UPSTREAM_REF     what to update to: the newest release by default, or a
+#                    tag or branch, such as refs/tags/v1.2.0 or main.
+#   UPSTREAM_BRANCH  flaremail's main branch (main by default). It is fetched
+#                    only to find the flaremail commits that earlier updates
+#                    took, never merged.
+#   BRANCH           the branch to update (the checked-out branch by default).
 
 set -euo pipefail
 
 UPSTREAM_URL=${UPSTREAM_URL:-https://github.com/sakibhasandev/flaremail.git}
 UPSTREAM_BRANCH=${UPSTREAM_BRANCH:-main}
+UPSTREAM_REF=${UPSTREAM_REF:-}
 TRAILER=Flaremail-Upstream
 
 in_actions() { [ "${GITHUB_ACTIONS:-}" = true ]; }
@@ -42,11 +53,25 @@ if [ -z "$BRANCH" ]; then
 fi
 
 git remote get-url upstream >/dev/null 2>&1 || git remote add upstream "$UPSTREAM_URL"
-git fetch --quiet upstream "+refs/heads/$UPSTREAM_BRANCH:refs/remotes/upstream/$UPSTREAM_BRANCH"
-theirs=$(git rev-parse "refs/remotes/upstream/$UPSTREAM_BRANCH")
+git fetch --quiet --no-tags upstream "+refs/heads/$UPSTREAM_BRANCH:refs/remotes/upstream/$UPSTREAM_BRANCH"
+
+if [ -z "$UPSTREAM_REF" ]; then
+  tag=$(git ls-remote --tags --refs --sort=-v:refname upstream 'v*' |
+    sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+  if [ -z "$tag" ]; then
+    say notice "flaremail has no release yet, so there is nothing to update to."
+    exit 0
+  fi
+  UPSTREAM_REF=refs/tags/$tag
+fi
+git fetch --quiet --no-tags upstream "$UPSTREAM_REF"
+theirs=$(git rev-parse 'FETCH_HEAD^{commit}')
+name=${UPSTREAM_REF#refs/tags/}
+name=${name#refs/heads/}
+label="$name ($(short "$theirs"))"
 
 if git merge-base --is-ancestor "$theirs" HEAD; then
-  say notice "Already up to date with flaremail $(short "$theirs")."
+  say notice "Already up to date with flaremail $label."
   exit 0
 fi
 
@@ -69,7 +94,7 @@ fi
 if [ -z "$base" ]; then
   root=$(git rev-list --max-parents=0 HEAD | tail -n1)
   fewest=
-  for c in $(git rev-list "$theirs"); do
+  for c in $(git rev-list "$theirs" "refs/remotes/upstream/$UPSTREAM_BRANCH"); do
     n=$(git diff --name-only "$c" "$root" | wc -l | tr -d ' ')
     if [ -z "$fewest" ] || [ "$n" -lt "$fewest" ]; then
       base=$c
@@ -82,6 +107,14 @@ if [ -z "$base" ]; then
     exit 1
   fi
   say notice "First update. This copy was made from flaremail $(short "$base") (files changed since: $fewest)."
+fi
+
+# The copy already has this release or something newer, such as a main
+# branch commit it took before copies followed releases. Merging would undo
+# the newer changes.
+if git merge-base --is-ancestor "$theirs" "$base"; then
+  say notice "Already up to date with flaremail $label."
+  exit 0
 fi
 
 set +e
@@ -102,7 +135,7 @@ if [ "$status" -eq 1 ]; then
   echo "The update is in your working tree. In those files, keep what you want between"
   echo "<<<<<<< and >>>>>>> and remove the markers, then run:"
   echo
-  echo "  git commit -am 'Update flaremail to $(short "$theirs")' -m '$TRAILER: $theirs' && git push"
+  echo "  git commit -am 'Update flaremail to $name' -m '$TRAILER: $theirs' && git push"
   echo
   echo "Keep the $TRAILER line: the next update starts from it."
   exit 1
@@ -130,16 +163,16 @@ if in_actions; then
 fi
 
 if [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ]; then
-  say notice "Already up to date with flaremail $(short "$theirs")."
+  say notice "Already up to date with flaremail $label."
   exit 0
 fi
 
 changes=$(git log -n 50 --format='- %s' "$base..$theirs")
 commit=$(git commit-tree "$tree" -p HEAD \
-  -m "Update flaremail to $(short "$theirs")" \
+  -m "Update flaremail to $name" \
   -m "${changes:-No new commits.}" \
   -m "$TRAILER: $theirs")
 git push --quiet origin "$commit:refs/heads/$BRANCH"
 git merge --ff-only --quiet "$commit" 2>/dev/null ||
   echo "Run git pull to bring this clone up to date."
-say notice "Updated $BRANCH to flaremail $(short "$theirs"). Workers Builds deploys it next."
+say notice "Updated $BRANCH to flaremail $label. Workers Builds deploys it next."

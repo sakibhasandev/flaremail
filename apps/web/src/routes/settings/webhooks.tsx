@@ -77,7 +77,7 @@ function Webhooks() {
                 title={<span className="font-mono text-[13px] font-normal break-all">{w.url}</span>}
                 details={[
                   scopeLabel(options, w.scope_type, w.scope_id),
-                  <Tip label={w.events.map((e) => EVENT_LABELS[e]).join(", ")}>
+                  <Tip key="events" label={w.events.map((e) => EVENT_LABELS[e]).join(", ")}>
                     <span tabIndex={0} className="cursor-default underline decoration-dotted underline-offset-2">
                       {w.events.length === 1 ? w.events[0] : `${w.events.length} events`}
                     </span>

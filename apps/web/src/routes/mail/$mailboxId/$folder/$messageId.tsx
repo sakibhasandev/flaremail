@@ -1,5 +1,5 @@
-import { Fragment, useEffect, useMemo, useState, type ReactNode } from "react";
-import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
+import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createFileRoute, Link, useNavigate, type ErrorComponentProps } from "@tanstack/react-router";
 import { useInfiniteQuery, useMutation, useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -36,8 +36,21 @@ import {
   type MessageDetail,
   type MessageSummary,
 } from "@flaremail/api";
-import { foldersQuery, listParams, meQuery, messagesQuery, mbPath, messageQuery, sendersQuery, threadQuery } from "../../../../lib/queries";
-import { listCounts } from "../../../../lib/conversations";
+import {
+  foldersQuery,
+  keepInPlace,
+  meQuery,
+  messagesQuery,
+  mbPath,
+  messageQuery,
+  pinAt,
+  sendersQuery,
+  threadQuery,
+  viewLists,
+  type ListParams,
+  type PagerPin,
+} from "../../../../lib/queries";
+import { listCounts, lookAtOpen, type Looked } from "../../../../lib/conversations";
 import { categoryPrefs, inboxType as inboxTypePref, TAB_CATEGORIES } from "../../../../lib/display";
 import { useMessageActions, type MessageActions } from "../../../../lib/actions";
 import { api } from "../../../../lib/api";
@@ -73,7 +86,22 @@ export const Route = createFileRoute("/mail/$mailboxId/$folder/$messageId")({
     void context.queryClient.prefetchQuery(messageQuery(params.mailboxId, params.messageId));
   },
   component: Reader,
+  // One message that cannot be shown leaves the rest of the app, and the list, as they are.
+  errorComponent: ReaderError,
 });
+
+function ReaderError({ error, reset }: ErrorComponentProps) {
+  const { mailboxId, folder } = Route.useParams();
+  const search = Route.useSearch();
+  return (
+    <div className="flex flex-col items-start gap-3 p-6">
+      <ErrorBox error={error} title="This message could not be shown." onRetry={reset} />
+      <Link to="/mail/$mailboxId/$folder" params={{ mailboxId, folder }} search={search} className="text-sm font-medium text-accent hover:underline">
+        Back to list
+      </Link>
+    </div>
+  );
+}
 
 function Reader() {
   const { mailboxId, folder: slug, messageId: id } = Route.useParams();
@@ -93,7 +121,7 @@ function Reader() {
   // What Archive, Delete and Move act on: the conversation's messages in this message's folder, as in Gmail.
   const inFolder = useMemo(() => (m ? (thread.data ?? []).filter((t) => t.folder_id === m.folder_id) : []), [m, thread.data]);
   const ids = m ? [m.id, ...inFolder.map((t) => t.id).filter((x) => x !== m.id)] : [];
-  useMarkRead(m, inFolder, actions);
+  useMarkRead(m, inFolder, actions, { message: !message.isFetching, thread: thread.isSuccess && !thread.isFetching });
 
   const compose = (mode: ComposeMode) => {
     if (!m) return;
@@ -109,7 +137,7 @@ function Reader() {
     r: () => compose("reply"),
     a: () => compose("all"),
     f: () => compose("forward"),
-    e: () => m && folder?.role !== "archive" && void actions.archive(ids, folder).then(close),
+    e: () => m && folder?.role !== "archive" && void actions.archive(ids).then(close),
     "#": () => m && void actions.remove(ids, folder).then(close),
     s: () => m && actions.setFlagged([m.id], !hasFlag(m.flags, "\\Flagged")),
     u: () => {
@@ -149,36 +177,66 @@ function Reader() {
 
 type ComposeMode = "reply" | "all" | "forward";
 
-/** Opening a conversation marks it read: the message, and its unread messages in the same folder. */
-function useMarkRead(m: MessageDetail | undefined, inFolder: MessageSummary[], actions: MessageActions) {
-  const seen = m ? hasFlag(m.flags, "\\Seen") : true;
-  const unreadIds = inFolder.filter((t) => t.id !== m?.id && !hasFlag(t.flags, "\\Seen")).map((t) => t.id);
+/**
+ * Opening a conversation marks it read: the message, and its unread messages in the same
+ * folder, which arrive a moment later with the thread. Each message is looked at once per
+ * opening, so marking it unread while it is open, or a failed request putting its flag
+ * back, does not mark it read again. Only fresh copies are looked at, so a cached copy
+ * from before it was marked unread elsewhere does not count (see `lookAtOpen`).
+ */
+function useMarkRead(m: MessageDetail | undefined, inFolder: MessageSummary[], actions: MessageActions, fresh: { message: boolean; thread: boolean }) {
+  const looked = useRef<Looked>({ ids: new Set() });
+  const { message: messageFresh, thread: threadFresh } = fresh;
   useEffect(() => {
     if (!m) return;
-    const read = [...(seen ? [] : [m.id]), ...unreadIds];
-    if (read.length) actions.setRead(read, true);
-  }, [m?.id, seen, unreadIds.join(",")]);
+    const next = lookAtOpen(looked.current, m, inFolder, { message: messageFresh, thread: threadFresh });
+    looked.current = next.looked;
+    if (next.read.length) actions.setRead(next.read, true);
+  }, [m, inFolder, actions, messageFresh, threadFresh]);
 }
 
 /**
  * Where the open message is in the list behind it, and opening the newer or older one. It is the
- * same list the page behind shows, so they follow it.
+ * same list the page behind shows, in the same order, so they follow it: an Unread first or
+ * Starred first inbox's first section, then the other. The open message stays where it was
+ * when it was opened (see `keepInPlace`).
  */
 function useListPager(mailboxId: string, slug: string, id: string, folders: Folder[]) {
   const navigate = useNavigate();
   const search = Route.useSearch();
   const listFolder = findFolder(folders, slug);
   const prefs = categoryPrefs.use();
-  const tabs = inboxTypePref.use() === "default" ? TAB_CATEGORIES.filter((c) => prefs.tabs.includes(c)) : [];
-  const params = listFolder ? listParams(listFolder, { q: search.q, category: search.category, tabs }) : { folder: "inbox" };
-  const list = useInfiniteQuery(messagesQuery(mailboxId, params));
-  const items = useMemo(() => list.data?.pages.flatMap((page) => page.items) ?? [], [list.data]);
+  const type = inboxTypePref.use();
+  const tabs = TAB_CATEGORIES.filter((c) => prefs.tabs.includes(c));
+  const lists = listFolder ? viewLists(listFolder, { q: search.q, category: search.category, type, tabs }) : [{ folder: "inbox" }];
+  const [params, restParams] = lists as [ListParams, ListParams | undefined];
+  const first = useInfiniteQuery(messagesQuery(mailboxId, params));
+  const rest = useInfiniteQuery({ ...messagesQuery(mailboxId, restParams ?? params), enabled: restParams !== undefined });
+  const loaded = useMemo(
+    (): [MessageSummary[], MessageSummary[]] => [
+      first.data?.pages.flatMap((page) => page.items) ?? [],
+      restParams ? (rest.data?.pages.flatMap((page) => page.items) ?? []) : [],
+    ],
+    [first.data, restParams, rest.data],
+  );
+  // Where the open message was when it was first found in the lists.
+  const [pin, setPin] = useState<PagerPin>();
+  const found = pin?.item.id === id ? undefined : pinAt(loaded, id);
+  if (found) setPin(found);
+  const kept = pin?.item.id === id ? pin : undefined;
+  const [firstItems, restItems] = useMemo(() => keepInPlace(loaded, kept), [loaded, kept]);
+  const items = useMemo(() => [...firstItems, ...restItems], [firstItems, restItems]);
   const position = items.findIndex((item) => item.id === id);
+  // The section the open message is in, which loads more at its own end.
+  const inFirst = position < firstItems.length;
+  const section = inFirst ? first : rest;
+  const sectionEnd = inFirst ? firstItems.length : items.length;
   const go = async (step: number) => {
     let next = items[position + step];
-    if (!next && step > 0 && list.hasNextPage) {
-      const page = await list.fetchNextPage();
-      next = page.data?.pages.flatMap((part) => part.items)[position + step];
+    if (step > 0 && position + step >= sectionEnd && section.hasNextPage) {
+      const page = await section.fetchNextPage();
+      const more = page.data?.pages.flatMap((part) => part.items) ?? [];
+      next = keepInPlace(inFirst ? [more, loaded[1]] : [loaded[0], more], kept).flat()[position + step];
     }
     if (!next) return;
     if (folders.some((f) => f.id === next.folder_id && f.role === "drafts")) {
@@ -187,14 +245,15 @@ function useListPager(mailboxId: string, slug: string, id: string, folders: Fold
       void navigate({ to: "/mail/$mailboxId/$folder/$messageId", params: { mailboxId, folder: slug, messageId: next.id }, search });
     }
   };
-  // A filtered list counts what it has loaded; a whole folder knows its size.
-  const counted = params.q || params.is || params.category;
+  // A filtered list counts what it has loaded; a whole folder knows its size, sectioned or not.
+  const counted = !restParams && (params.q || params.is || params.category);
   const total = counted
-    ? `${items.length}${list.hasNextPage ? "+" : ""}`
+    ? `${items.length}${first.hasNextPage ? "+" : ""}`
     : params.group
       ? listCounts(listFolder).total
       : (listFolder?.total ?? items.length);
-  const hasNext = !list.isFetchingNextPage && (items[position + 1] !== undefined || list.hasNextPage);
+  const hasNext =
+    !first.isFetchingNextPage && !rest.isFetchingNextPage && (items[position + 1] !== undefined || (position >= 0 && section.hasNextPage));
   return { position, total, go, hasNext };
 }
 
@@ -249,21 +308,21 @@ function ReaderToolbar({
         <ArrowLeft className="size-5" />
       </IconButton>
       {folder?.role !== "archive" && (
-        <IconButton round label="Archive (e)" onClick={() => void actions.archive(ids, folder).then(close)}>
+        <IconButton round label="Archive (e)" onClick={() => void actions.archive(ids).then(close)}>
           <Archive className="size-5" />
         </IconButton>
       )}
       {folder?.role === "junk" ? (
         <NotJunkButton mailboxId={mailboxId} message={m} onDone={() => void actions.notJunk(ids).then(close)} />
       ) : (
-        <IconButton round label="Move to Junk" onClick={() => void actions.junk(ids, folder).then(close)}>
+        <IconButton round label="Move to Junk" onClick={() => void actions.junk(ids).then(close)}>
           <ShieldAlert className="size-5" />
         </IconButton>
       )}
       <IconButton round label={folder?.role === "trash" ? "Delete forever" : "Delete (#)"} onClick={() => void remove()}>
         <Trash2 className="size-5" />
       </IconButton>
-      <MoveMenu folders={folders} exclude={m.folder_id} onPick={(f) => void actions.move(ids, f, { undoFrom: folder }).then(close)} />
+      <MoveMenu folders={folders} exclude={m.folder_id} onPick={(f) => void actions.move(ids, f).then(close)} />
       <Separator />
       <IconButton round
         label="Mark as unread (u)"
@@ -496,11 +555,11 @@ const CHECK_ICONS = {
 function MessageDetails({ message: m }: { mailboxId: string; message: MessageDetail }) {
   const auth = m.authentication;
   const rows: [string, ReactNode][] = [
-    ["from", m.from ? <Person address={m.from} /> : "unknown"],
-    ...(m.reply_to.length ? [["reply-to", <People list={m.reply_to} />] as [string, ReactNode]] : []),
-    ["to", m.to.length ? <People list={m.to} /> : "undisclosed recipients"],
-    ...(m.cc.length ? [["cc", <People list={m.cc} />] as [string, ReactNode]] : []),
-    ...(m.bcc.length ? [["bcc", <People list={m.bcc} />] as [string, ReactNode]] : []),
+    ["from", m.from ? <Person key="from" address={m.from} /> : "unknown"],
+    ...(m.reply_to.length ? [["reply-to", <People key="reply-to" list={m.reply_to} />] as [string, ReactNode]] : []),
+    ["to", m.to.length ? <People key="to" list={m.to} /> : "undisclosed recipients"],
+    ...(m.cc.length ? [["cc", <People key="cc" list={m.cc} />] as [string, ReactNode]] : []),
+    ...(m.bcc.length ? [["bcc", <People key="bcc" list={m.bcc} />] as [string, ReactNode]] : []),
     ["date", fullDate(m.date ?? m.received_at)],
     ["subject", m.subject || "(no subject)"],
     ...(auth?.mailed_by ? [["mailed-by", auth.mailed_by] as [string, ReactNode]] : []),
@@ -520,7 +579,7 @@ function MessageDetails({ message: m }: { mailboxId: string; message: MessageDet
     };
     rows.push([
       "security",
-      <span className="flex flex-wrap gap-x-3 gap-y-1">
+      <span key="security" className="flex flex-wrap gap-x-3 gap-y-1">
         {check("SPF", auth.spf)}
         {check("DKIM", auth.dkim)}
         {check("DMARC", auth.dmarc)}
@@ -683,7 +742,7 @@ function MessageCard({
           />
         )}
         {m.html ? (
-          <HtmlBody html={m.html} allowRemote={showImages} cidUrl={cidUrl} />
+          <HtmlBody html={m.html} allowRemote={showImages} cidUrl={cidUrl} attachmentsPath={`${base}/attachments/`} />
         ) : m.text ? (
           <TextBody text={m.text} />
         ) : (

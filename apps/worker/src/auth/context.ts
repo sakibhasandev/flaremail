@@ -13,8 +13,10 @@ import {
   getMailbox,
   getUserByEmail,
   mailboxIdsOnDomains,
+  proxyTokenMailbox,
   userAdminDomainIds,
   userMailboxIds,
+  withinDomains,
   type ApiKeyRow,
   type MailboxRow,
   type UserRow,
@@ -28,6 +30,9 @@ import { verifyProxyToken } from "./tokens";
 export type AuthContext =
   | { kind: "access"; email: string; user: UserRow | null }
   | { kind: "api_key"; key: ApiKeyRow; permissions: Set<Permission> }
+  // A proxy token's signature is checked here; that its app password still opens the mailbox
+  // is checked where it opens one (requireMailbox, openableMailboxIds), in the same query that
+  // reads the mailbox.
   | { kind: "proxy"; mailboxId: string; appPasswordId: string; userId: string }
   // The browser setting up a new deployment (see http/routes/onboarding.ts). It administers
   // domains, mailboxes and people like the owner, and opens no mail.
@@ -71,8 +76,11 @@ export async function bearerAuth(env: AppEnv, header: string | null): Promise<Au
   if (!m) throw unauthorized("Send an API key or proxy token as `Authorization: Bearer …`.");
   const token = m[1]!;
   if (token.startsWith(API_KEY_PREFIX)) {
-    const key = await findApiKeyByHash(db(env), await sha256Hex(token));
-    if (!key) throw unauthorized("Unknown API key.");
+    const found = await findApiKeyByHash(db(env), await sha256Hex(token));
+    if (!found) throw unauthorized("Unknown API key.");
+    // A key acts for the person who made it, so it stops working when they lose what it gives.
+    if (!found.usable) throw unauthorized("This API key no longer works: the person who made it no longer has the access it gives.");
+    const key = found.key;
     if (!key.last_used_at || Date.now() - key.last_used_at > 60 * 60 * 1000) {
       await db(env).update(apiKeys).set({ last_used_at: Date.now() }).where(eq(apiKeys.id, key.id));
     }
@@ -118,13 +126,16 @@ export async function requireDomainAdmin(env: AppEnv, auth: AuthContext, domainI
   }
 }
 
-/** Whether the credential may change a mailbox's settings, addresses or users (not its mail). */
+/**
+ * Whether the credential may change a mailbox's settings, addresses or users (not its mail). A
+ * domain administrator manages a mailbox only when every address it has is on a domain they
+ * administer: one alias on their domain does not hand them someone else's mailbox.
+ */
 export async function canManageMailbox(env: AppEnv, auth: AuthContext, mailboxId: string): Promise<boolean> {
   if (isOwner(auth)) return true;
   const admin = await adminDomainIds(env, auth);
   if (admin.length === 0) return false;
-  const domains = await domainIdsOfMailbox(db(env), mailboxId);
-  return domains.some((d) => admin.includes(d));
+  return withinDomains(await domainIdsOfMailbox(db(env), mailboxId), admin);
 }
 
 /** The IDs of the mailboxes whose mail this credential can open. */
@@ -133,7 +144,7 @@ export async function openableMailboxIds(env: AppEnv, auth: AuthContext): Promis
     case "access":
       return auth.user ? userMailboxIds(db(env), auth.user.id) : [];
     case "proxy":
-      return [auth.mailboxId];
+      return (await proxyTokenMailbox(db(env), auth)) ? [auth.mailboxId] : [];
     case "setup":
       return [];
     case "api_key":
@@ -167,10 +178,19 @@ export async function requireMailbox(
   else if (auth.kind === "api_key" && auth.key.scope_type === "mailbox") allowed = auth.key.scope_id === mailboxId;
   else if (auth.kind === "api_key" && auth.key.scope_type === "deployment") allowed = true;
   else if (auth.kind === "api_key") {
-    allowed = (await domainIdsOfMailbox(db(env), mailboxId)).includes(auth.key.scope_id ?? "");
+    // A domain-wide key opens the mailboxes that are wholly on its domain, as its domain's administrator manages them.
+    allowed = withinDomains(await domainIdsOfMailbox(db(env), mailboxId), [auth.key.scope_id ?? ""]);
   } else allowed = (await userMailboxIds(db(env), auth.user!.id)).includes(mailboxId);
   // Do not reveal whether a mailbox exists to a credential that cannot open it.
   if (!allowed) throw notFound("Mailbox");
+  if (auth.kind === "proxy") {
+    const mailbox = await proxyTokenMailbox(db(env), auth);
+    // The app password was deleted, or its user can no longer open the mailbox. The proxy
+    // logs in again on a 401, and that login fails too.
+    if (!mailbox) throw unauthorized("This app password no longer opens this mailbox.");
+    if (need === "send" && mailbox.status !== "active") throw forbidden("This mailbox is disabled.");
+    return mailbox;
+  }
   const mailbox = await getMailbox(db(env), mailboxId);
   if (!mailbox) throw notFound("Mailbox");
   if (need === "send" && mailbox.status !== "active") throw forbidden("This mailbox is disabled.");

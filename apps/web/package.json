@@ -6,9 +6,12 @@
   "description": "The flaremail web inbox, built into dist/ and served by the Worker",
   "scripts": {
     "dev": "vite",
-    "build": "vite build",
+    "build": "vite build && vite build -c vite.docs.config.ts",
     "preview": "vite preview",
-    "check-types": "tsc --noEmit"
+    "check-types": "tsc --noEmit",
+    "test": "vitest run",
+    "lint": "oxlint src docs",
+    "dev:docs": "vite -c vite.docs.config.ts"
   },
   "dependencies": {
     "@base-ui/react": "^1.9.0",
@@ -20,13 +23,17 @@
     "react-dom": "^19.3.1"
   },
   "devDependencies": {
+    "@scalar/api-reference": "1.83.0",
+    "@scalar/openapi-parser": "0.29.27",
     "@tailwindcss/vite": "^4.3.5",
     "@tanstack/router-plugin": "^1.170.1",
     "@types/react": "^19.3.3",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.3.1",
     "tailwindcss": "^4.3.5",
+    "ts-json-schema-generator": "2.10.0",
     "typescript": "7.0.2",
-    "vite": "^8.4.1"
+    "vite": "^8.4.1",
+    "vitest": "5.1.2"
   }
 }

@@ -43,12 +43,3 @@ export function stringArray(value: unknown, name: string): string[] {
   }
   return value as string[];
 }
-
-export function optionalNumber(value: unknown, name: string): number | null | undefined {
-  if (value === undefined) return undefined;
-  if (value === null) return null;
-  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 0) {
-    throw badRequest(`${name} must be a non-negative integer or null.`);
-  }
-  return value;
-}

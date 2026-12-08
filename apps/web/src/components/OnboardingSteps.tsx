@@ -7,7 +7,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { useQuery } from "@tanstack/react-query";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import { Radio } from "@base-ui/react/radio";
-import { CATEGORIES, type Category, type DomainCheck, type OnboardingSetup, type Role } from "@flaremail/api";
+import { CATEGORIES, type Category, type DomainCheck, type HostnameCheck, type OnboardingSetup, type Role } from "@flaremail/api";
 import { AlertTriangle, CheckCircle2, ExternalLink, Globe, Plus, Trash2, XCircle } from "./icons";
 import { api } from "../lib/api";
 import { useDebounced } from "../lib/debounce";
@@ -474,13 +474,6 @@ export function ThemeStep({ plan, update }: StepProps) {
 }
 
 // ---------------------------------------------------------------- sign-in
-
-interface HostnameCheck {
-  hostname: string;
-  zone_name: string | null;
-  problems: string[];
-  attached: boolean;
-}
 
 export const hostnameCheckQuery = (hostname: string) => ({
   queryKey: ["onboarding", "hostname-check", hostname] as const,

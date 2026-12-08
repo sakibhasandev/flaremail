@@ -8,6 +8,7 @@ import type {
   MimePart,
   SendResult,
 } from "@flaremail/api";
+import type { JunkVerdict } from "../mail/auth-results";
 
 /** What the index keeps about a message, extracted once when it is stored. */
 export interface IndexFields {
@@ -46,7 +47,7 @@ export interface DeliverInput extends StoredObject {
   dedupe_key: string;
   /** The From address, lowercased, checked against the mailbox's sender lists. */
   sender: string | null;
-  junk: { junk: boolean; reason: string | null };
+  junk: JunkVerdict;
   quota_bytes: number | null;
 }
 
@@ -106,7 +107,7 @@ export type DeliveryEventResult =
       outbound_id: number;
       subject: string;
       sent_message_id: string | null;
-      /** True the first time this recipient reaches a final failure. */
+      /** True when this event is a final failure and the sender has no notice of it yet. */
       notify_failure: boolean;
       original_message_id: string | null;
     };

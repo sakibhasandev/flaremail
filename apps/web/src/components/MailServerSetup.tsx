@@ -154,7 +154,10 @@ function PointName({
             spellCheck={false}
           />
         </Field>
-        <Field label="IPv6 address (optional)">
+        <Field
+          label="IPv6 address (optional)"
+          hint="Enter it if the server has one. The proxy reaches flaremail over IPv6 when it can, and flaremail tells the proxy apart from other callers by these addresses."
+        >
           <Input value={draft.ipv6} onChange={(e) => onChange({ ipv6: e.target.value.trim() })} placeholder="2001:db8::10" spellCheck={false} />
         </Field>
       </div>

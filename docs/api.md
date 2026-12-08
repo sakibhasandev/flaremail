@@ -2,6 +2,8 @@
 
 The flaremail Worker serves an HTTP API under `/v1`. The web inbox, the mail proxy and your own programs all use it. Request and response types are in [`packages/api/src/index.ts`](../packages/api/src/index.ts); the names below refer to them.
 
+Every deployment also serves an interactive API reference at `/docs/` on its API hostname, such as `https://flaremail.example.workers.dev/docs/`, where you can try each endpoint with an API key, and the OpenAPI 3.1 document behind it at `/docs/openapi.json`. The web inbox links to it under **Settings → API keys**. Both are built from [`packages/api/src/routes.ts`](../packages/api/src/routes.ts) and the types; a Worker test keeps that list in step with the Worker's routes.
+
 ## Hostnames and credentials
 
 The Worker decides by hostname which credential it accepts, and never accepts both kinds on one hostname ([design, section 8.1](system-design.md#81-hostnames)).
@@ -33,8 +35,8 @@ A deployment-scoped key with `manage` acts as the owner.
 - Bodies are JSON (`Content-Type: application/json`) unless noted. Raw messages use `Content-Type: message/rfc822`.
 - Times are milliseconds since the Unix epoch, UTC.
 - IDs are strings with a prefix (`mbx_…`, `dom_…`, `usr_…`, `msg_…`), except folders and sent-message records (`outbound_id`), which are integers within their mailbox. A message keeps its `id` when it moves to another folder; its IMAP `uid` changes. A copy gets a new `id`.
-- Lists return `Page<T>`: `{ "items": [...], "next_cursor": "…" | null }`. Pass `?cursor=` to continue. `limit` defaults to 50, at most 500.
-- Errors return `{ "error": { "code": "…", "message": "…" } }` with a matching HTTP status. Codes: `bad_request` 400, `unauthorized` 401, `forbidden` 403, `not_found` 404, `conflict` 409, `payload_too_large` 413, `sender_not_allowed` 403, `recipient_suppressed` 422, `mailbox_full` 507, `rate_limited` and `send_limit_reached` and `cloudflare_limit_reached` 429, `sending_failed` and `connection_failed` 502, `not_configured` 503, `internal` 500.
+- Lists return `Page<T>`: `{ "items": [...], "next_cursor": "…" | null }`. The message list and sent mail (`…/outbound`) are paged: pass `?cursor=` to continue, and `limit` defaults to 50, at most 500, unless an endpoint says otherwise. The others return everything in one page, with `next_cursor: null`.
+- Errors return `{ "error": { "code": "…", "message": "…" } }` with a matching HTTP status. Codes: `bad_request` 400, `unauthorized` 401, `forbidden` 403, `not_found` 404, `conflict` 409, `payload_too_large` 413, `sender_not_allowed` 403, `recipient_suppressed` 422, `mailbox_full` 507, `rate_limited` and `send_limit_reached` and `cloudflare_limit_reached` 429, `sending_failed`, `connection_failed` and `cloudflare_api_error` 502, `not_configured` 503, `internal` 500.
 - A folder in a path or `?folder=` is either its numeric ID or its role: `inbox`, `drafts`, `sent`, `archive`, `junk`, `trash`.
 - Each message has a `category`, chosen from its header when it is stored, as in Gmail's inbox tabs: `social`, `promotions`, `updates`, `forums`, `purchases`, or `null` for mail in none, such as personal mail. The inbox folder carries `categories`: message and unread counts for each category that has mail. The batch action `categorize` moves messages to another category, as dragging onto an inbox tab does.
 - Messages are limited to 25 MiB and 50 recipients.
@@ -49,7 +51,7 @@ A deployment-scoped key with `manage` acts as the owner.
 | `GET /v1/defaults` | Anyone. `DeploymentDefaults`: how the web inbox starts out for people who have not chosen for themselves (theme, background, density, reading pane, inbox type and tabs, images), and what new mailboxes get (quota, daily send limit). Also in `Me.defaults`. |
 | `PUT /v1/defaults` | Owner. A partial `DeploymentDefaults` → the whole. |
 
-`POST /v1/sessions` counts failures in 15-minute windows and answers `429` after 10 failures for one address from one client IP, 30 from one client IP, 100 for one address, or 1000 from one connecting IP. The proxy passes the mail app's IP as `client_ip`. The address must be one of the app password's mailbox's own addresses (not a catch-all match); case and dashes in the password do not matter.
+`POST /v1/sessions` counts failures in 15-minute windows and answers `429` after 10 failures for one address from one client, 30 from one client, or 100 for one address. A client is one IPv4 address, or one IPv6 /64 network. The proxy passes the mail app's IP as `client_ip`, and each mail app is counted on its own. The Worker believes `client_ip` only from the proxy's own addresses, as entered in the proxy settings (for IPv6, anywhere in that /64). From any other sender, the address it names is counted only together with that sender, and the sender as a whole may fail 1,000 times. The address must be one of the app password's mailbox's own addresses (not a catch-all match); case and dashes in the password do not matter. An app password, and the proxy tokens it was exchanged for, work only while the password's user still has access to its mailbox.
 
 ## Mail
 
@@ -77,7 +79,7 @@ All paths start with `/v1/mailboxes/{mailbox}`.
 | `?q=TEXT[&folder=F]` | `Page<MessageSummary>` from full-text search over sender, recipients, subject and body. Supports `from:`, `to:`, `cc:`, `subject:`, `body:`, `"exact phrases"`; words match as prefixes; accents are ignored. Narrow it as in Gmail with `in:` (`inbox`, `sent`, `drafts`, `archive`, `junk` or `spam`, `trash`, `anywhere`), `label:` (a folder's name in lower case, spaces and `/` as `-`), `is:` (`unread`, `read`, `starred`, `unstarred`) and `category:` (`primary` or a category); these work without words too. Junk and Trash are left out unless the query or `folder` names them. Carries `attachment_preview` and `list_unsubscribe` like `?folder=`. |
 | `?thread=ID` | `Page<MessageSummary>`: every message in a conversation, across folders. `ID` is a message's `thread_id`. |
 | `?folder=F&uids=SET[&fields=header,structure,envelope][&changed_since=MODSEQ]` | `Page<MessageIndexEntry>` in ascending UID order, up to 5000 a page. Reads only the index, never the message bodies. |
-| `?since_modseq=N` | `MessageChanges`: messages added or changed and messages removed in the whole mailbox since a counter value. `resync: true` means the value is too old (tombstones are kept 30 days); reload everything. |
+| `?since_modseq=N` | `MessageChanges`: messages added or changed and messages removed in the whole mailbox since a counter value. `resync: true` means the value is too old (tombstones are kept 30 days), or one change touched more than 10,000 messages; reload everything. Changes made together (one modseq) always come in the same page, so a page can hold more than `limit` messages. |
 
 | Method and path | Needs | Purpose |
 | --- | --- | --- |
@@ -102,8 +104,8 @@ Flags are IMAP flags (`\Seen`, `\Answered`, `\Flagged`, `\Deleted`, `\Draft`) an
 | Method and path | Needs | Purpose |
 | --- | --- | --- |
 | `POST …/drafts` | manage | `SaveDraftRequest` → `AppendResult`. Stores a composed draft in Drafts; `replace_id` deletes the previous version. |
-| `POST …/send` (JSON) | send | `SendRequest` → `SendResult`. Composes and sends a message. Saves a copy to Sent unless `save_copy: false`. `draft_id` deletes that draft; `reply_to_message_id` marks the original `\Answered`, or `$Forwarded` with `forwarded: true`. |
-| `POST …/send?rcpt=a@x&rcpt=b@y[&save_copy=true]` (`message/rfc822`) | send | Sends a message exactly as written to the listed envelope recipients. `Bcc` is removed. No Sent copy by default for proxy tokens, since mail apps keep their own. |
+| `POST …/send` (JSON) | send | `SendRequest` → `SendResult`. Composes and sends a message. Saves a copy to Sent unless `save_copy: false`. `draft_id` deletes that draft (only a message in Drafts or flagged `\Draft`); `reply_to_message_id` marks the original `\Answered`, or `$Forwarded` with `forwarded: true`. Sending a reopened draft marks its original the same way, worked out from its `In-Reply-To` or `References`. `400` for an invalid address in any recipient field or `reply_to`, or an invalid `in_reply_to` or `references`. `dropped` lists recipients the message did not go to. |
+| `POST …/send?rcpt=a@x&rcpt=b@y[&save_copy=true]` (`message/rfc822`) | send | Sends a message exactly as written to the listed envelope recipients. `Bcc` is removed. `400` when a field that may appear once (From, Sender, Reply-To, To, Cc, Subject, Date, Message-ID) appears twice, when the header has a bare CR, or when From is a group. No Sent copy by default for proxy tokens, since mail apps keep their own. |
 | `GET …/outbound` | read | `Page<OutboundMessage>`: each sent message and each recipient's delivery status. |
 
 `From` must be one of the mailbox's addresses (`403 sender_not_allowed` otherwise). Each mailbox has a daily limit counted per recipient (`429 send_limit_reached`). Send an `Idempotency-Key` header to make retries safe: a repeated key returns the first result, or `409` while the first attempt is still running.
@@ -124,7 +126,7 @@ Send the text `ping` to get `pong` back; do so about every 30 seconds. After a `
 | Method and path | Needs | Purpose |
 | --- | --- | --- |
 | `GET …/senders` | read | `Page<SenderRule>`. |
-| `POST …/senders` | manage | `{ "pattern": "someone@example.com" \| "@example.com", "action": "block" \| "allow" }`. Blocked senders go to Junk; allowed senders skip Junk. |
+| `POST …/senders` | manage | `{ "pattern": "someone@example.com" \| "@example.com", "action": "block" \| "allow" }`. Blocked senders go to Junk; allowed senders skip Junk, except mail that fails DMARC. |
 | `DELETE …/senders/{pattern}` | manage | Removes a rule. URL-encode the pattern. |
 
 ### Importing mail
@@ -171,7 +173,7 @@ Owners can do everything. Domain administrators manage mailboxes and addresses o
 | `DELETE /v1/addresses/{address}` | admins | Removes the address. |
 | `GET /v1/users`, `POST /v1/users`, `PATCH /v1/users/{user}`, `DELETE /v1/users/{user}` | owner | People who can sign in to the web inbox, their role, mailboxes and domains. A deployment always keeps one owner. When setup created the Access application, adding or removing someone also updates its Access policy. |
 | `GET /v1/proxy` | owner | `ProxySettings`: the proxy's hostname and server, the API address it uses, and the command that installs it. |
-| `GET /v1/proxy/hostname-check?hostname=&ipv4=[&ipv6=]` | owner | `ProxyHostnameCheck`: whether the name can point at the server, and which records that replaces. Changes nothing. |
+| `GET /v1/proxy/hostname-check?hostname=[&ipv4=][&ipv6=]` | owner | `ProxyHostnameCheck`: whether the name can point at the server, and which records that replaces. Changes nothing. |
 | `PUT /v1/proxy` | owner | `ProxyServerRequest` → `ProxySettings`. Points the name at the server with DNS-only A (and AAAA) records through `FLAREMAIL_CF_API_TOKEN`, replacing others of those types, and removes the records it made for a previous name. |
 | `POST /v1/proxy/test` | owner | `ProxyTestResult`. The Worker connects to the proxy on 993, 995, 465 and 587 (STARTTLS) with certificate checks, looks the name up in public DNS, and tries a login meant to fail, which the proxy can only refuse after reaching this API. Takes up to about 40 seconds the first time, while the proxy gets its certificate. |
 | `GET /v1/proxy/update` | owner | `ProxyUpdateStatus`: the version the proxy says it runs (read from `http://<proxy hostname>/flaremail-proxy/version`), this deployment's version, and where an update the owner asked for stands. |
@@ -211,9 +213,9 @@ With the setup session the browser also uses the owner's endpoints: domains, mai
 | --- | --- | --- |
 | `GET /v1/app-passwords` | web users | The signed-in person's app passwords. |
 | `POST /v1/app-passwords` | web users | `{ "mailbox_id", "label" }` → `CreateAppPasswordResponse`. The password is shown once. |
-| `DELETE /v1/app-passwords/{id}` | web users | Revokes it. Proxy tokens issued with it stop working when they expire, within 10 minutes. |
+| `DELETE /v1/app-passwords/{id}` | web users | Revokes it. Proxy tokens issued with it stop working at once. |
 | `GET /v1/api-keys`, `POST /v1/api-keys`, `DELETE /v1/api-keys/{id}` | web users | API keys. A person can create keys only for mailboxes they can open, domains they administer, or the deployment if they are the owner. The key is shown once. |
-| `GET /v1/webhooks`, `POST /v1/webhooks`, `DELETE /v1/webhooks/{id}` | web users, keys with manage | Webhooks. URLs must use `https`. The signing secret is shown once. |
+| `GET /v1/webhooks`, `POST /v1/webhooks`, `DELETE /v1/webhooks/{id}` | web users, keys with manage | Webhooks. URLs must use `https` (`http` only for `localhost` and `127.0.0.1`). The signing secret is shown once. |
 
 ## Webhooks
 

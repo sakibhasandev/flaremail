@@ -4,7 +4,8 @@
 // scripts and its own Content-Security-Policy. Remote images (and anything
 // else remote) are blocked until the reader allows them, so opening a
 // message does not tell the sender it was read. Inline `cid:` images come
-// from the message's own attachments.
+// from the message's own attachments, which are the only URLs on this site
+// a message can load.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import DOMPurify from "dompurify";
@@ -13,6 +14,7 @@ import type { AttachmentInfo } from "@flaremail/api";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Button, PlainButton, Tip } from "./ui";
 import { markHtml, Marked, useHighlight } from "../lib/highlight";
+import { cleanCss, urlKind } from "../lib/messageUrls";
 
 interface Sanitized {
   html: string;
@@ -61,25 +63,45 @@ function foldQuote(html: string): { html: string; folded: boolean } {
 
 function sanitize(html: string, opts: { allowRemote: boolean; cidUrl: (cid: string) => string | null; foldQuote?: boolean }): Sanitized {
   let blocked = 0;
-  const isRemote = (url: string) => /^(https?:)?\/\//i.test(url.trim());
+  let remoteCss = false;
+  // A srcdoc frame reads relative URLs against the page that holds it.
+  const page = document.baseURI;
   const purify = DOMPurify();
   purify.addHook("afterSanitizeAttributes", (node) => {
     const el = node as Element;
-    if (el.tagName === "A") {
+    // Links open outside the frame. `target` is kept on nothing else.
+    if (el.tagName === "A" || el.tagName === "AREA") {
       el.setAttribute("target", "_blank");
       el.setAttribute("rel", "noopener noreferrer");
     }
     for (const attr of ["src", "background", "poster"]) {
       const value = el.getAttribute(attr);
       if (!value) continue;
-      if (/^cid:/i.test(value)) {
-        const url = opts.cidUrl(value.slice(4));
+      const kind = urlKind(value, page);
+      if (kind === "cid") {
+        const url = opts.cidUrl(value.trim().slice(4));
         if (url) el.setAttribute(attr, url);
         else el.removeAttribute(attr);
-      } else if (isRemote(value) && !opts.allowRemote) {
+      } else if (kind === "local") {
+        el.removeAttribute(attr);
+      } else if (kind === "remote" && !opts.allowRemote) {
         el.removeAttribute(attr);
         blocked++;
       }
+    }
+    // <style> blocks and style attributes are kept, because mail layouts depend on them,
+    // without what they would load from this site. The frame's CSP stops their remote
+    // url()s until the reader allows them.
+    const style = el.getAttribute("style");
+    if (style) {
+      const clean = cleanCss(style, page);
+      if (clean.css !== style) el.setAttribute("style", clean.css);
+      if (clean.remote) remoteCss = true;
+    }
+    if (el.tagName === "STYLE" && el.textContent) {
+      const clean = cleanCss(el.textContent, page);
+      if (clean.css !== el.textContent) el.textContent = clean.css;
+      if (clean.remote) remoteCss = true;
     }
     // srcset can name remote images too; drop it rather than parse it.
     if (el.hasAttribute("srcset")) {
@@ -95,11 +117,8 @@ function sanitize(html: string, opts: { allowRemote: boolean; cidUrl: (cid: stri
     FORBID_TAGS: ["form", "input", "button", "textarea", "select", "option", "meta", "link", "base", "iframe", "frame", "object", "embed", "script", "svg", "math"],
     FORBID_ATTR: ["action", "formaction", "ping"],
     ALLOW_DATA_ATTR: false,
-    ADD_ATTR: ["target"],
   });
-  // <style> blocks and style attributes are kept, because mail layouts depend on them.
-  // The frame's CSP stops their remote url()s until the reader allows them.
-  if (!opts.allowRemote && /url\s*\(\s*['"]?\s*(https?:)?\/\//i.test(html)) blocked++;
+  if (!opts.allowRemote && remoteCss) blocked++;
   if (opts.foldQuote) return { ...foldQuote(html2), blocked };
   return { html: html2, blocked, folded: false };
 }
@@ -127,11 +146,14 @@ export function HtmlBody({
   html,
   allowRemote,
   cidUrl,
+  attachmentsPath,
   foldQuote = true,
 }: {
   html: string;
   allowRemote: boolean;
   cidUrl: (cid: string) => string | null;
+  /** Where this message's own attachments are served, such as `/v1/…/messages/m1/attachments/`: the only place on this site the frame loads images from. */
+  attachmentsPath?: string;
   /** Hide a reply's quoted earlier message behind "•••", as for plain-text mail. */
   foldQuote?: boolean;
 }) {
@@ -144,15 +166,8 @@ export function HtmlBody({
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(120);
 
-  const origin = window.location.origin;
-  const csp = [
-    "default-src 'none'",
-    `img-src data: blob: ${origin}${allowRemote ? " https: http:" : ""}`,
-    "style-src 'unsafe-inline'",
-    `font-src data:${allowRemote ? " https:" : ""}`,
-    `media-src ${allowRemote ? "https:" : "'none'"}`,
-  ].join("; ");
-  const srcDoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp}"><meta name="referrer" content="no-referrer"><base target="_blank"><style>${FRAME_STYLE}</style></head><body>${clean}</body></html>`;
+  const csp = frameCsp(window.location.origin, attachmentsPath, allowRemote);
+  const srcDoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp.replaceAll('"', "&quot;")}"><meta name="referrer" content="no-referrer"><base target="_blank"><style>${FRAME_STYLE}</style></head><body>${clean}</body></html>`;
 
   // Sizes the frame to the message, so it scrolls with the page as in other webmail.
   // Measures the body, not the document: the document is never shorter than the
@@ -210,6 +225,22 @@ export function HtmlBody({
   );
 }
 
+/**
+ * The frame's Content-Security-Policy. Images load from data, and on this site only from
+ * the message's own attachments; remote images, fonts and media only once allowed.
+ */
+export function frameCsp(origin: string, attachmentsPath: string | undefined, allowRemote: boolean): string {
+  // A source's path ends at ";" or "," and its list at whitespace, so those stay encoded.
+  const own = attachmentsPath ? ` ${origin}${attachmentsPath.replace(/[;,\s]/g, encodeURIComponent)}` : "";
+  return [
+    "default-src 'none'",
+    `img-src data: blob:${own}${allowRemote ? " https: http:" : ""}`,
+    "style-src 'unsafe-inline'",
+    `font-src data:${allowRemote ? " https:" : ""}`,
+    `media-src ${allowRemote ? "https:" : "'none'"}`,
+  ].join("; ");
+}
+
 export function countBlocked(html: string): number {
   return sanitize(html, { allowRemote: false, cidUrl: () => null }).blocked;
 }
@@ -242,7 +273,7 @@ export function TextBody({ text }: { text: string }) {
   for (let i = lines.length - 1; i >= 0; i--) {
     const l = lines[i]!.trim();
     if (l.startsWith(">") || l === "") cut = i;
-    else if (/wrote:$/.test(l) && i === cut - 1) {
+    else if (l.endsWith("wrote:") && i === cut - 1) {
       cut = i;
       break;
     } else break;
@@ -316,7 +347,13 @@ export function cidResolver(base: string, attachments: AttachmentInfo[]) {
   const byCid = new Map<string, number>();
   for (const a of attachments) if (a.content_id) byCid.set(a.content_id.toLowerCase(), a.index);
   return (cid: string): string | null => {
-    const n = byCid.get(decodeURIComponent(cid).replace(/^<|>$/g, "").toLowerCase());
+    let id = cid;
+    try {
+      id = decodeURIComponent(cid);
+    } catch {
+      // Not percent-encoded after all, such as `cid:50%`.
+    }
+    const n = byCid.get(id.replace(/^<|>$/g, "").toLowerCase());
     return n === undefined ? null : `${base}/attachments/${n}?inline=1`;
   };
 }

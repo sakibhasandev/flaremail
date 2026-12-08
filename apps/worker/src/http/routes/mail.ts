@@ -13,19 +13,19 @@ import type {
   UpdateFolderRequest,
   UpdateMessageRequest,
 } from "@flaremail/api";
-import { CATEGORIES, MAX_MESSAGE_BYTES, UNSUBSCRIBED_KEYWORD, type Category, type UnsubscribeResult } from "@flaremail/api";
+import { CATEGORIES, MAX_MESSAGE_BYTES, UNSUBSCRIBED_KEYWORD, type Category, type UnsubscribeInfo, type UnsubscribeResult } from "@flaremail/api";
 import { mailboxStub } from "../../env";
 import { requireMailbox, type MailboxNeed } from "../../auth/context";
 import { mailboxAddresses } from "../../directory/directory";
 import { db } from "../../directory/db";
 import { normalizeAddress, splitAddress } from "../../lib/address";
 import { base64Decode } from "../../lib/crypto";
-import { ApiError, badRequest, notFound } from "../../lib/errors";
+import { ApiError, badRequest, forbidden, notFound } from "../../lib/errors";
 import { readCloudflareAuthResults } from "../../mail/auth-results";
 import { composeMessage, newMessageId } from "../../mail/compose";
 import { parseContent } from "../../mail/content";
-import { indexMessage, putRaw } from "../../mail/ingest";
-import { parseHeaderFields } from "../../mail/mime";
+import { deleteUnreferenced, indexMessage, putRaw } from "../../mail/ingest";
+import { parseHeaderFields, type HeaderField } from "../../mail/mime";
 import { sendFields, sendRaw } from "../../mail/send";
 import { findUnsubscribe, parseMailto, postOneClick } from "../../mail/unsubscribe";
 import type { FolderRef } from "../../mailbox/types";
@@ -178,7 +178,7 @@ mailRoutes.post("/mailboxes/:mailbox/messages", async (c) => {
     });
     return c.json(result, 201);
   } catch (err) {
-    await c.env.MESSAGES.delete(key);
+    await deleteUnreferenced(c.env, mailbox.id, [key]);
     throw err;
   }
 });
@@ -188,6 +188,16 @@ mailRoutes.post("/mailboxes/:mailbox/messages/batch", async (c) => {
   const { stub } = await open(c, "write");
   return c.json(await stub.batch(body));
 });
+
+/** How to unsubscribe, or null. A message whose body cannot be read for it still opens. */
+function unsubscribeInfo(fields: HeaderField[], html: string | null, text: string | null): UnsubscribeInfo | null {
+  try {
+    return findUnsubscribe(fields, html, text);
+  } catch (err) {
+    console.warn("Could not look for an unsubscribe link", err);
+    return null;
+  }
+}
 
 async function messageOr404(c: Ctx) {
   const { stub } = await open(c, "read");
@@ -214,7 +224,7 @@ mailRoutes.get("/mailboxes/:mailbox/messages/:id", async (c) => {
     html: content.html,
     attachments: content.attachments,
     authentication: auth,
-    unsubscribe: findUnsubscribe(fields, content.html, content.text),
+    unsubscribe: unsubscribeInfo(fields, content.html, content.text),
   };
   return c.json(detail);
 });
@@ -225,13 +235,16 @@ mailRoutes.get("/mailboxes/:mailbox/messages/:id", async (c) => {
  * to the reader, with its address in the result. Done, the message gets `$Unsubscribed`.
  */
 mailRoutes.post("/mailboxes/:mailbox/messages/:id/unsubscribe", async (c) => {
+  // It reads the message to find how to unsubscribe, and answers with what it found.
+  const auth = c.get("auth");
+  if (auth.kind === "api_key" && !auth.permissions.has("read")) throw forbidden("This API key lacks the read permission.");
   const { mailbox, stub } = await open(c, "send");
   const entry = await stub.getMessage(c.req.param("id")!);
   if (!entry) throw notFound("Message");
   const obj = await c.env.MESSAGES.get(entry.r2_key);
   if (!obj) throw notFound("Message content");
   const content = await parseContent(await obj.arrayBuffer());
-  const info = findUnsubscribe(parseHeaderFields(entry.header ?? ""), content.html, content.text);
+  const info = unsubscribeInfo(parseHeaderFields(entry.header ?? ""), content.html, content.text);
   if (!info) throw new ApiError(409, "conflict", "This message gives no way to unsubscribe.");
 
   let result: UnsubscribeResult | null = null;
@@ -370,7 +383,8 @@ mailRoutes.post("/mailboxes/:mailbox/drafts", async (c) => {
     folder: "drafts",
     flags: ["\\Draft", "\\Seen"],
   });
-  if (body.replace_id !== undefined) await stub.batch({ action: "delete", ids: [body.replace_id] }).catch(() => undefined);
+  // Only a draft is replaced; an ID that names other mail leaves it alone.
+  if (body.replace_id !== undefined) await stub.deleteDraft(body.replace_id).catch(() => undefined);
   return c.json(result, 201);
 });
 

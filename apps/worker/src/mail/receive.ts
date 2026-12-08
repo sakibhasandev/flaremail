@@ -9,6 +9,28 @@ import { randomId, sha256Hex } from "../lib/crypto";
 import type { EventsMessage } from "../queues/events";
 import { junkFromAuthResults, readCloudflareAuthResults } from "./auth-results";
 import { indexMessage, putRaw } from "./ingest";
+import { getHeader, type ParsedMessage } from "./mime";
+
+/**
+ * What makes two deliveries the same message: its Message-ID, the From,
+ * Date and Subject its sender wrote, and its body. A retry by the sending
+ * server, or a message to two of a mailbox's addresses, carries all of
+ * them unchanged; only the trace fields that Email Routing adds above
+ * them differ, and those are left out. The Message-ID alone would let
+ * anyone who guesses one, such as a notification's, send a message of
+ * their own first and have the real one dropped as a duplicate.
+ *
+ * A message without a Message-ID is keyed on all of its bytes, trace fields
+ * included. Without one, a device that sends the same alert again sends a
+ * new message that differs from the last only in those fields.
+ */
+export async function deliveryKey(raw: Uint8Array, parsed: ParsedMessage): Promise<string> {
+  const field = (name: string) => getHeader(parsed.fields, name)?.trim() ?? "";
+  if (!field("message-id")) return `sha:${await sha256Hex(raw)}`;
+  const body = await sha256Hex(raw.subarray(parsed.bodyStart));
+  const id = [field("message-id"), field("from"), field("date"), field("subject"), body].join("\n");
+  return `msg:${await sha256Hex(id)}`;
+}
 
 export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv): Promise<void> {
   const rcpt = deliveryAddress(message.to);
@@ -31,7 +53,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
   const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
   const { parsed, index, search } = await indexMessage(raw);
   const junk = junkFromAuthResults(readCloudflareAuthResults(parsed.fields));
-  const dedupeKey = index.message_id ? `mid:${index.message_id}` : `sha:${await sha256Hex(raw)}`;
+  const dedupeKey = await deliveryKey(raw, parsed);
   const sender = (index.from?.address ?? message.from).toLowerCase();
   const receivedAt = Date.now();
 

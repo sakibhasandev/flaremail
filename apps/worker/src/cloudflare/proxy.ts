@@ -37,6 +37,42 @@ export function canonicalIpv6(s: string): string | null {
   }
 }
 
+/** The eight groups of an IPv6 address in canonicalIpv6's form, with what `::` stands for filled in. */
+function ipv6Groups(canonical: string): string[] {
+  const [head = "", tail] = canonical.split("::");
+  const left = head ? head.split(":") : [];
+  const right = tail ? tail.split(":") : [];
+  return [...left, ...Array<string>(Math.max(8 - left.length - right.length, 0)).fill("0"), ...right];
+}
+
+/**
+ * Whether a request comes from the proxy's server, by the addresses the owner gave for it: its
+ * IPv4 address, or any address in its IPv6 address's /64, since a server can reach out from
+ * another address in its block than the one its name points at.
+ */
+export function isProxyServer(config: { proxyIpv4: string | null; proxyIpv6: string | null }, ip: string): boolean {
+  if (config.proxyIpv4 && ip === config.proxyIpv4) return true;
+  return Boolean(config.proxyIpv6 && canonicalIpv6(ip) && clientBlock(ip) === clientBlock(config.proxyIpv6));
+}
+
+/**
+ * The block that one client's failed logins count against: an IPv4 address on its own, an IPv6
+ * address by its /64, the block that one subscriber or server usually gets whole. Anything else,
+ * as given.
+ */
+export function clientBlock(ip: string): string {
+  if (isIpv4(ip)) return ip;
+  const v6 = canonicalIpv6(ip);
+  if (!v6) return ip.slice(0, 64);
+  const groups = ipv6Groups(v6);
+  // An IPv4 address written as IPv6 (::ffff:a.b.c.d) is that IPv4 address.
+  if (groups.slice(0, 5).every((g) => g === "0") && groups[5] === "ffff") {
+    const [hi, lo] = [parseInt(groups[6]!, 16), parseInt(groups[7]!, 16)];
+    return `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+  }
+  return `${groups.slice(0, 4).join(":")}::/64`;
+}
+
 /** Addresses that the internet cannot reach the server at. */
 function privateIpv4(ip: string): boolean {
   const [a, b] = ip.split(".").map(Number) as [number, number];
@@ -197,6 +233,21 @@ export async function setProxyServer(env: AppEnv, req: ProxyServerRequest): Prom
 }
 
 /** The Worker's workers.dev address, which serves the API, found through the API token. */
+/**
+ * Where programs reach the API. On an API hostname it is that hostname. On the web hostname it
+ * is the API hostname the owner last used (saved by GET /v1/proxy), or else the Worker's
+ * workers.dev address, remembered once found so the Cloudflare API is asked only once.
+ */
+export async function apiOrigin(env: AppEnv, requestUrl: string, web: boolean): Promise<string | null> {
+  if (!web) return new URL(requestUrl).origin;
+  const config = await getConfig(env);
+  if (config.apiUrl) return config.apiUrl;
+  if (!config.apiToken) return null;
+  const url = await workersDevUrl(env);
+  if (url) await saveSettings(env, { [SETTING.apiUrl]: url });
+  return url;
+}
+
 export async function workersDevUrl(env: AppEnv): Promise<string | null> {
   try {
     const account = await requireAccount(env);

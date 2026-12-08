@@ -70,6 +70,12 @@ async function checkScope(env: AppEnv, auth: AuthContext, scopeType: ScopeType, 
   if (!can) throw forbidden("You cannot open this mailbox.");
 }
 
+function scopeIdParam(value: unknown): string | null {
+  if (value === undefined || value === null || value === "") return null;
+  if (typeof value !== "string" || value.length > 253) throw badRequest("scope_id must be a domain or mailbox ID.");
+  return value;
+}
+
 // ---------------------------------------------------------------- app passwords
 
 credentialRoutes.get("/app-passwords", async (c) => {
@@ -138,7 +144,7 @@ credentialRoutes.post("/api-keys", async (c) => {
   if (permissions.length === 0 || !permissions.every((p) => PERMISSIONS.includes(p))) {
     throw badRequest("permissions must be a non-empty list of read, send and manage.");
   }
-  let scopeId = body.scope_id ?? null;
+  let scopeId = scopeIdParam(body.scope_id);
   if (body.scope_type === "domain" && scopeId) scopeId = (await getDomain(db(c.env), scopeId))?.id ?? scopeId;
   await checkScope(c.env, auth, body.scope_type, scopeId);
   const key = `${API_KEY_PREFIX}${randomToken(32)}`;
@@ -172,8 +178,15 @@ credentialRoutes.delete("/api-keys/:id", async (c) => {
 
 // ---------------------------------------------------------------- webhooks
 
-function creatorId(auth: AuthContext): string | null {
-  return auth.kind === "access" ? (auth.user?.id ?? null) : null;
+/**
+ * Whose rights a new webhook stands for: the person who registers it, or the person who made the
+ * API key that does (a key whose maker is gone is refused before it gets here). It stops firing
+ * once they no longer hold them, so one without a maker would never fire, and is refused.
+ */
+function creatorId(auth: AuthContext): string {
+  const id = auth.kind === "access" ? auth.user?.id : auth.kind === "api_key" ? auth.key.created_by : null;
+  if (!id) throw forbidden("This credential cannot register webhooks.");
+  return id;
 }
 
 function canSeeWebhook(auth: AuthContext, row: WebhookRow): boolean {
@@ -211,11 +224,15 @@ credentialRoutes.post("/webhooks", async (c) => {
   }
   const local = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
   if (parsed.protocol !== "https:" && !(local && parsed.protocol === "http:")) throw badRequest("Webhook URLs must use https.");
-  const events = [...new Set(body.events ?? [])] as WebhookEventType[];
+  const events = [...new Set(Array.isArray(body.events) ? body.events : [])] as WebhookEventType[];
   if (events.length === 0 || !events.every((e) => WEBHOOK_EVENT_TYPES.includes(e))) {
     throw badRequest(`events must be a non-empty list of: ${WEBHOOK_EVENT_TYPES.join(", ")}.`);
   }
-  let scopeId = body.scope_id ?? null;
+  // Message events carry each message's sender, recipients and subject: reading them is reading mail.
+  if (auth.kind === "api_key" && events.some((e) => e.startsWith("message.")) && !auth.permissions.has("read")) {
+    throw forbidden("Message events carry senders, recipients and subjects: this API key needs the read permission too.");
+  }
+  let scopeId = scopeIdParam(body.scope_id);
   if (body.scope_type === "domain" && scopeId) scopeId = (await getDomain(db(c.env), scopeId))?.id ?? scopeId;
   if (auth.kind === "api_key") {
     // An API key registers webhooks only within its own scope.
@@ -223,10 +240,9 @@ credentialRoutes.post("/webhooks", async (c) => {
       auth.key.scope_type === "deployment" ||
       (auth.key.scope_type === body.scope_type && auth.key.scope_id === scopeId);
     if (!inScope) throw forbidden("API keys can register webhooks only within their own scope.");
-    if (body.scope_type === "deployment" && auth.key.scope_type !== "deployment") throw forbidden();
-  } else {
-    await checkScope(c.env, auth, body.scope_type, scopeId);
   }
+  // For an API key too: a deployment-wide key can name any scope, which must exist.
+  await checkScope(c.env, auth, body.scope_type, scopeId);
   const secret = `whsec_${randomToken(32)}`;
   const row: WebhookRow = {
     id: randomId("whk"),

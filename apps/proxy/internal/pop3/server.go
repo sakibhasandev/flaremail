@@ -16,17 +16,20 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"github.com/flaremail/flaremail/apps/proxy/internal/api"
 	"github.com/flaremail/flaremail/apps/proxy/internal/uidset"
 )
 
-const (
-	// idleTimeout is RFC 1939's autologout timer (at least 10 minutes).
-	idleTimeout  = 10 * time.Minute
-	writeTimeout = 5 * time.Minute
-)
+// idleTimeout is RFC 1939's autologout timer (at least 10 minutes).
+const idleTimeout = 10 * time.Minute
+
+// writeTimeout is how long the client may take to accept each write. The
+// deadline moves on with every write, so a large RETR on a slow link can take
+// as long as it needs while a client that stops reading is cut off.
+var writeTimeout = 5 * time.Minute
 
 // Server is a POP3 server. Listeners passed to Serve must hand out TLS
 // connections; the server never accepts a password on a plain connection.
@@ -61,9 +64,9 @@ func (s *Server) Serve(ln net.Listener) error {
 			if errors.Is(err, net.ErrClosed) {
 				return nil
 			}
-			var ne net.Error
-			if errors.As(err, &ne) && ne.Timeout() {
+			if retryAccept(err) {
 				delay = max(5*time.Millisecond, min(delay*2, time.Second))
+				s.Log.Warn("pop3: accept failed", "err", err, "retry_in", delay)
 				time.Sleep(delay)
 				continue
 			}
@@ -71,6 +74,12 @@ func (s *Server) Serve(ln net.Listener) error {
 		}
 		delay = 0
 		s.mu.Lock()
+		if s.closed {
+			// Close ran while this connection was being accepted.
+			s.mu.Unlock()
+			nc.Close()
+			return nil
+		}
 		s.conns[nc] = struct{}{}
 		s.wg.Add(1)
 		s.mu.Unlock()
@@ -85,6 +94,22 @@ func (s *Server) Serve(ln net.Listener) error {
 			s.handle(nc)
 		}()
 	}
+}
+
+// retryAccept reports whether an Accept error passes, as net/http treats
+// it: a timeout, running out of file descriptors, or a connection that was
+// reset before it could be accepted.
+func retryAccept(err error) bool {
+	var ne net.Error
+	if errors.As(err, &ne) && ne.Timeout() {
+		return true
+	}
+	for _, errno := range []syscall.Errno{syscall.EMFILE, syscall.ENFILE, syscall.ECONNABORTED, syscall.ECONNRESET, syscall.EINTR} {
+		if errors.Is(err, errno) {
+			return true
+		}
+	}
+	return false
 }
 
 // Close closes the listeners and every open connection.
@@ -132,7 +157,7 @@ func (s *Server) handle(nc net.Conn) {
 		srv: s,
 		nc:  nc,
 		br:  bufio.NewReader(nc),
-		bw:  bufio.NewWriter(nc),
+		bw:  bufio.NewWriter(deadlineWriter{nc}),
 		log: s.Log.With("proto", "pop3", "ip", ip),
 		ip:  ip,
 	}
@@ -169,8 +194,28 @@ func remoteIP(addr net.Addr) string {
 	return host
 }
 
+// writeChunk is the most written under one deadline. bufio passes on
+// writes larger than its buffer (such as TOP's whole answer) in one call.
+const writeChunk = 32 * 1024
+
+// deadlineWriter writes in chunks, each with a fresh write deadline.
+type deadlineWriter struct{ nc net.Conn }
+
+func (w deadlineWriter) Write(p []byte) (int, error) {
+	written := 0
+	for len(p) > 0 {
+		_ = w.nc.SetWriteDeadline(time.Now().Add(writeTimeout))
+		n, err := w.nc.Write(p[:min(len(p), writeChunk)])
+		written += n
+		if err != nil {
+			return written, err
+		}
+		p = p[n:]
+	}
+	return written, nil
+}
+
 func (c *conn) flush() error {
-	_ = c.nc.SetWriteDeadline(time.Now().Add(writeTimeout))
 	return c.bw.Flush()
 }
 
@@ -448,11 +493,10 @@ func (c *conn) transaction(cmd command) error {
 	}
 }
 
-// retr streams a whole message.
+// retr streams a whole message. It has no overall time limit: the stream
+// fails when the Worker stalls, and the connection when the client does.
 func (c *conn) retr(m *message) error {
-	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Minute)
-	defer cancel()
-	rc, err := c.sess.Raw(ctx, m.id, 0, -1)
+	rc, err := c.sess.Raw(context.Background(), m.id, 0, -1)
 	if err != nil {
 		return c.apiFailure(err)
 	}

@@ -12,7 +12,7 @@
     "check-types": "turbo run check-types",
     "format": "prettier --write \"**/*.{ts,tsx,md}\"",
     "deploy": "pnpm run build && pnpm run db:migrate && wrangler deploy",
-    "db:migrate": "wrangler d1 migrations apply DB --remote"
+    "db:migrate": "node scripts/check-d1-baseline.mjs --remote && wrangler d1 migrations apply DB --remote"
   },
   "cloudflare": {
     "bindings": {
@@ -25,6 +25,7 @@
     }
   },
   "devDependencies": {
+    "oxlint": "1.95.0",
     "prettier": "3.9.6",
     "turbo": "^2.11.13",
     "typescript": "7.0.2",

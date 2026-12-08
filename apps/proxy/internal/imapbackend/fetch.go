@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"strings"
 	"time"
 
@@ -20,7 +21,18 @@ import (
 // because the client and server no longer agree on where responses start.
 var errBroken = errors.New("connection closed after a failed body transfer")
 
+// bodyChunkTimeout is how long each chunk of a message body may take to
+// reach the client (FETCH) or to come from it (APPEND). imapserver allows
+// five minutes for a whole literal, which a large message on a slow link can
+// need more than; the deadline moves on with every chunk instead, so only a
+// client that stops reading or sending is cut off.
+var bodyChunkTimeout = 5 * time.Minute
+
+// bodyChunk is the most written under one deadline.
+const bodyChunk = 32 * 1024
+
 func (s *session) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, options *imap.FetchOptions) error {
+	s.waitIdle()
 	sel := s.sel
 	picks := sel.view.resolve(numSet)
 	if len(picks) == 0 {
@@ -83,8 +95,7 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, options *
 		return nil
 	})
 	if errors.Is(err, errBroken) {
-		_ = s.conn.NetConn().Close()
-		return err
+		return err // The connection is closed.
 	}
 	return s.imapErr(err, "fetch")
 }
@@ -179,25 +190,58 @@ func (s *session) writeMessage(ctx context.Context, w *imapserver.FetchWriter, s
 		rw.WriteBodyStructure(bs)
 	}
 	for i, sec := range options.BodySection {
-		b := bodies[i]
-		lw := rw.WriteBodySection(sec, b.size)
-		var n int64
-		if b.stream != nil {
-			n, err = io.CopyN(lw, b.stream, b.size)
-		} else {
-			var k int
-			k, err = lw.Write(b.data)
-			n = int64(k)
-		}
-		if err != nil || n != b.size {
-			s.log.Error("fetch: body transfer failed", "uid", m.UID, "err", err, "want", b.size, "got", n)
-			return errBroken
-		}
-		if err := lw.Close(); err != nil {
+		if err := s.writeBody(rw.WriteBodySection(sec, bodies[i].size), bodies[i]); err != nil {
+			s.log.Error("fetch: body transfer failed", "uid", m.UID, "err", err)
+			// CreateMessage took imapserver's response lock, which only
+			// rw.Close releases; without it the tagged response that follows
+			// waits forever and the session is never closed. Close the
+			// connection first, so that rw.Close cannot block on it.
+			_ = s.conn.NetConn().Close()
+			_ = rw.Close()
 			return errBroken
 		}
 	}
 	return rw.Close()
+}
+
+// writeBody writes one body section into its literal.
+func (s *session) writeBody(lw io.WriteCloser, b bodyData) error {
+	dst := &chunkWriter{w: lw, conn: s.conn.NetConn()}
+	var n int64
+	var err error
+	if b.stream != nil {
+		n, err = io.CopyN(dst, b.stream, b.size)
+	} else {
+		var k int
+		k, err = dst.Write(b.data)
+		n = int64(k)
+	}
+	if err != nil {
+		return fmt.Errorf("after %d of %d bytes: %w", n, b.size, err)
+	}
+	return lw.Close()
+}
+
+// chunkWriter writes in chunks of at most bodyChunk bytes, moving the
+// connection's write deadline on before each one.
+type chunkWriter struct {
+	w    io.Writer
+	conn net.Conn
+}
+
+func (c *chunkWriter) Write(p []byte) (int, error) {
+	written := 0
+	for len(p) > 0 {
+		chunk := p[:min(len(p), bodyChunk)]
+		_ = c.conn.SetWriteDeadline(time.Now().Add(bodyChunkTimeout))
+		n, err := c.w.Write(chunk)
+		written += n
+		if err != nil {
+			return written, err
+		}
+		p = p[n:]
+	}
+	return written, nil
 }
 
 // headerOK reports whether the index's header text has the raw header's

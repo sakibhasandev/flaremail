@@ -166,7 +166,7 @@ describe("setting up", () => {
     expect(res.detail).toContain("acme.cloudflareaccess.com");
     expect(res.detail).toContain("One-time PIN is now on");
     const policy = calls.find((c) => c.method === "POST" && c.path.endsWith("/access/policies"));
-    const include = (policy?.body as { decision: string; include: { email: { email: string } }[] }).include;
+    const include = (policy!.body as { decision: string; include: { email: { email: string } }[] }).include;
     expect(policy?.body).toMatchObject({ decision: "allow" });
     expect(include.map((r) => r.email.email).sort()).toEqual(["ann@outside.test", "boss@outside.test"]);
     const accessApp = calls.find((c) => c.method === "POST" && c.path.endsWith("/access/apps"));
@@ -183,7 +183,7 @@ describe("setting up", () => {
     const before = calls.length;
     await json<User>(call("/v1/users", { method: "POST", body: { email: "bob@outside.test", role: "member" } }));
     const sync = calls.slice(before).find((c) => c.method === "PUT" && c.path.endsWith("/access/policies/pol_1"));
-    expect((sync?.body as { include: unknown[] }).include).toHaveLength(3);
+    expect((sync!.body as { include: unknown[] }).include).toHaveLength(3);
   });
 });
 
@@ -196,7 +196,7 @@ describe("finishing", () => {
   });
 
   it("serves only the API on workers.dev afterwards", async () => {
-    expect(await json(call("/", { cookie: null }))).toEqual({ name: "flaremail", api: "/v1" });
+    expect(await json(call("/", { cookie: null }))).toEqual({ name: "flaremail", api: "/v1", docs: "/docs/" });
     expect((await call("/onboarding", { cookie: null })).status).toBe(404);
     // Only the brand, for setup's last page.
     expect((await call("/flaremail-mark.png", { cookie: null })).status).toBe(200);

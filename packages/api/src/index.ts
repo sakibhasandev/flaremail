@@ -94,6 +94,11 @@ export interface Me {
   defaults: DeploymentDefaults;
   /** The proxy's hostname, which mail apps use as their server, once the owner has set it up. */
   mail_server: string | null;
+  /**
+   * Where programs reach the API with an API key, such as the Worker's workers.dev address.
+   * Its API reference is at `{api_url}/docs/`. Null when it is not known yet.
+   */
+  api_url: string | null;
 }
 
 export interface AppPassword {
@@ -697,7 +702,12 @@ export interface SendResult {
   outbound_id: number;
   /** IDs that Email Sending returned, used to match delivery events. */
   cloudflare_message_ids: string[];
-  /** Recipients that Email Sending dropped because they are suppressed. */
+  /**
+   * Recipients the message did not go to: ones Email Sending dropped because they
+   * are suppressed, and ones it refused. Each refused recipient is recorded as
+   * failed, and the sender gets a failure notice. A send that reaches no recipient
+   * fails instead.
+   */
   dropped: string[];
   sent_copy: AppendResult | null;
 }
@@ -1097,6 +1107,18 @@ export interface DomainCheck {
   warnings: string[];
   /** Already a flaremail domain. */
   added: boolean;
+}
+
+/** `GET /v1/onboarding/hostname-check?hostname=`: whether the web inbox can be served at a hostname, before anything changes. */
+export interface HostnameCheck {
+  hostname: string;
+  /** The zone in this account that the hostname is in, once found. */
+  zone_name: string | null;
+  zone_id: string | null;
+  /** Problems that stop the change until they are fixed. */
+  problems: string[];
+  /** Already a Custom Domain of this Worker. */
+  attached: boolean;
 }
 
 /** `POST /v1/onboarding/team`: create the account's Zero Trust organization. */

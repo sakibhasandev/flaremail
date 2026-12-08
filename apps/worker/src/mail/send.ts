@@ -12,8 +12,9 @@ import { normalizeAddress, splitAddress } from "../lib/address";
 import { base64Decode } from "../lib/crypto";
 import { ApiError, badRequest } from "../lib/errors";
 import { composeMessage, formatDate, newMessageId, type ComposeAttachment } from "./compose";
-import { indexMessage, putRaw } from "./ingest";
-import { findBodyStart, flattenAddresses, getHeader, parseAddressList, parseHeaderFields, parseMessageIds } from "./mime";
+import { deleteUnreferenced, indexMessage, putRaw } from "./ingest";
+import { decodeWords, findBodyStart, getHeader, getHeaders, parseAddressList, parseHeaderFields, parseMessageIds } from "./mime";
+import { storeFailureNotice } from "./notice";
 
 // ---------------------------------------------------------------- errors
 
@@ -116,25 +117,25 @@ async function saveCopy(env: AppEnv, mailboxId: string, raw: Uint8Array): Promis
       flags: ["\\Seen"],
     });
   } catch (err) {
-    await env.MESSAGES.delete(key);
+    await deleteUnreferenced(env, mailboxId, [key]);
     throw err;
   }
 }
 
+/**
+ * Deletes the draft the message was written in and marks the message it
+ * answers or forwards. Sending needs only the send permission, so the
+ * mailbox deletes `draftId` only when it is a draft.
+ */
 async function afterSend(
   env: AppEnv,
   mailboxId: string,
   opts: { draftId?: string; replyToMessageId?: string; forwarded?: boolean },
 ): Promise<void> {
-  const stub = mailboxStub(env, mailboxId);
-  if (opts.draftId !== undefined) {
-    await stub.batch({ action: "delete", ids: [opts.draftId] }).catch(() => undefined);
-  }
-  if (opts.replyToMessageId !== undefined) {
-    await stub
-      .batch({ action: "flags", ids: [opts.replyToMessageId], flags: { add: [opts.forwarded ? "$Forwarded" : "\\Answered"] } })
-      .catch(() => undefined);
-  }
+  if (opts.draftId === undefined && opts.replyToMessageId === undefined) return;
+  await mailboxStub(env, mailboxId)
+    .afterSend({ draft_id: opts.draftId, original_id: opts.replyToMessageId, forwarded: opts.forwarded })
+    .catch((err) => console.error("Could not tidy up after a send", err));
 }
 
 // ---------------------------------------------------------------- JSON sends
@@ -160,16 +161,25 @@ interface Fields {
   references: string[];
 }
 
+/** Checks each address and puts it in normal form, which is what the message and its Sent copy carry. */
+function checkedAddresses(list: EmailAddress[], what: string): EmailAddress[] {
+  return list.map((a) => {
+    const address = typeof a.address === "string" ? normalizeAddress(a.address) : null;
+    if (!address) throw badRequest(`Invalid ${what} ${JSON.stringify(a.address)}.`);
+    return { name: a.name, address };
+  });
+}
+
 async function readFields(env: AppEnv, mailbox: MailboxRow, body: SendRequest): Promise<Fields> {
   if (typeof body.subject !== "string") throw badRequest("subject is required.");
   const fromInput = toAddressList([body.from])[0];
   if (!fromInput) throw badRequest("from is required.");
   const from = { name: fromInput.name, address: await checkFrom(env, mailbox, fromInput.address) };
-  const to = toAddressList(body.to);
-  const cc = toAddressList(body.cc);
-  const bcc = toAddressList(body.bcc);
+  const to = checkedAddresses(toAddressList(body.to), "recipient");
+  const cc = checkedAddresses(toAddressList(body.cc), "recipient");
+  const bcc = checkedAddresses(toAddressList(body.bcc), "recipient");
   const recipients = checkRecipients([...to, ...cc, ...bcc].map((a) => a.address));
-  const replyTo = body.reply_to ? toAddressList([body.reply_to])[0]! : null;
+  const replyTo = body.reply_to ? checkedAddresses(toAddressList([body.reply_to]), "reply_to address")[0]! : null;
   const attachments = readAttachments(body.attachments);
   const total = attachments.reduce((n, a) => n + a.content.length, 0) + (body.text?.length ?? 0) + (body.html?.length ?? 0);
   if (total > MAX_MESSAGE_BYTES) throw new ApiError(413, "payload_too_large", "The message is larger than 25 MiB.");
@@ -194,6 +204,11 @@ function readAttachments(list: SendRequest["attachments"]): ComposeAttachment[] 
 /** The References header: the given list, ending with In-Reply-To when the list leaves it out. */
 function referencesOf(body: SendRequest): string[] {
   const given = body.references ?? [];
+  if (!Array.isArray(given)) throw badRequest("references must be a list of message IDs.");
+  for (const id of [...given, ...(body.in_reply_to === undefined ? [] : [body.in_reply_to])]) {
+    // They are written into the header as given.
+    if (typeof id !== "string" || /[\x00-\x1f\x7f]/.test(id)) throw badRequest("in_reply_to and references must be message IDs.");
+  }
   return body.in_reply_to && !given.includes(body.in_reply_to) ? [...given, body.in_reply_to] : [...given];
 }
 
@@ -349,8 +364,21 @@ function keepHeader(name: string): boolean {
   return KEEP_HEADERS.has(lower);
 }
 
+/** Fields that RFC 5322 allows once. A second From in particular would go out unchecked. */
+const SINGLE_FIELDS = ["From", "Sender", "Reply-To", "To", "Cc", "Subject", "Date", "Message-ID"];
+
 const encoder = new TextEncoder();
 const decoder = new TextDecoder();
+/** Keeps a byte order mark and refuses bytes that are not UTF-8. */
+const strictUtf8 = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
+
+function utf8Text(bytes: Uint8Array): string | null {
+  try {
+    return strictUtf8.decode(bytes);
+  } catch {
+    return null;
+  }
+}
 
 export interface PreparedRaw {
   /** What is sent: Bcc and refused headers removed, Date and Message-ID added if missing. */
@@ -364,9 +392,16 @@ export interface PreparedRaw {
 export function prepareRaw(raw: Uint8Array): PreparedRaw {
   const bodyStart = findBodyStart(raw, 0, raw.length);
   const headerText = decoder.decode(raw.subarray(0, bodyStart));
+  // Some readers end a line at a lone CR, which could hide a second field inside one line.
+  if (/\r(?!\n)/.test(headerText)) throw badRequest("The message's header has a carriage return that does not end a line.");
   const fields = parseHeaderFields(headerText);
-  const fromList = flattenAddresses(parseAddressList(getHeader(fields, "from")));
-  if (fromList.length !== 1) throw badRequest("The message needs exactly one From address.");
+  for (const name of SINGLE_FIELDS) {
+    if (getHeaders(fields, name).length > 1) throw badRequest(`The message has more than one ${name} field.`);
+  }
+  const fromList = parseAddressList(getHeader(fields, "from"));
+  if (fromList.length !== 1 || fromList[0]!.group || !fromList[0]!.address) {
+    throw badRequest("The message needs exactly one From address.");
+  }
   const lines = headerText.replace(/\r?\n\r?\n$/, "").split(/\r?\n/);
   const kept: string[] = [];
   let keeping = false;
@@ -422,34 +457,12 @@ export async function sendRaw(
   });
   if ("replay" in started) return started.replay;
 
-  const cloudflareIds: string[] = [];
-  let dropped: string[] = [];
+  let sent: RawSent;
   try {
-    const account = (await hasApiToken(env)) ? await accountId(env) : null;
-    if (account) {
-      // One call for all recipients.
-      const result = await sendRawRest(env, account, {
-        from,
-        recipients,
-        mime: decoder.decode(prepared.outgoing),
-      });
-      cloudflareIds.push(result.message_id);
-      dropped = result.suppressed_recipients ?? [];
-    } else {
-      // The binding takes one recipient per call.
-      for (const rcpt of recipients) {
-        const message = new EmailMessage(from, rcpt, new Response(prepared.outgoing).body!);
-        const result = await env.EMAIL.send(message);
-        cloudflareIds.push(result.messageId);
-      }
-    }
+    sent = await sendRawMime(env, from, recipients, prepared.outgoing);
   } catch (err) {
-    if (cloudflareIds.length === 0) {
-      await mailboxStub(env, mailbox.id).failSend(started.outboundId, recipients.length);
-      throw sendingError(err);
-    }
-    // Some recipients got it; record what happened instead of failing the whole send.
-    console.error("Raw send stopped part way", err);
+    await mailboxStub(env, mailbox.id).failSend(started.outboundId, recipients.length);
+    throw sendingError(err);
   }
 
   let sentCopy: AppendResult | null = null;
@@ -463,10 +476,61 @@ export async function sendRaw(
   await afterSend(env, mailbox.id, opts);
   const result: SendResult = {
     outbound_id: started.outboundId,
-    cloudflare_message_ids: cloudflareIds,
-    dropped,
+    cloudflare_message_ids: sent.ids,
+    // SendResult has no list of its own for recipients Email Sending refused; they were not sent to either.
+    dropped: [...sent.dropped, ...sent.failed.map((f) => f.address)],
     sent_copy: sentCopy,
   };
-  await mailboxStub(env, mailbox.id).completeSend(started.outboundId, result);
+  await mailboxStub(env, mailbox.id).completeSend(started.outboundId, result, sent.failed);
+  // The client was told the message went, as a mail app is with SMTP's OK; a notice, as for a bounce, says who did not get it.
+  for (const f of sent.failed) {
+    await storeFailureNotice(env, mailbox.id, {
+      outboundId: started.outboundId,
+      sender: from,
+      recipient: f.address,
+      subject: decodeWords(prepared.subject),
+      status: "failed",
+      detail: f.detail,
+      originalMessageId: prepared.messageId,
+    }).catch((err) => console.error("Could not store a failure notice", err));
+  }
   return result;
+}
+
+interface RawSent {
+  ids: string[];
+  /** Suppressed recipients that Email Sending left out. */
+  dropped: string[];
+  /** Recipients Email Sending refused. */
+  failed: { address: string; detail: string }[];
+}
+
+/**
+ * Sends raw MIME: in one REST call when there is an API token, otherwise
+ * through the binding. The REST endpoint takes the message as JSON text,
+ * which cannot carry bytes that are not UTF-8, such as an 8-bit body in
+ * ISO-8859-1; such a message also goes through the binding, which takes
+ * the bytes as they are. Throws only when no recipient got the message.
+ */
+async function sendRawMime(env: AppEnv, from: string, recipients: string[], outgoing: Uint8Array): Promise<RawSent> {
+  const account = (await hasApiToken(env)) ? await accountId(env) : null;
+  const mime = account ? utf8Text(outgoing) : null;
+  if (account && mime !== null) {
+    const result = await sendRawRest(env, account, { from, recipients, mime });
+    return { ids: [result.message_id], dropped: result.suppressed_recipients ?? [], failed: [] };
+  }
+  // The binding takes one recipient per call. Each is tried, so one that is refused does not keep the message from the rest.
+  const sent: RawSent = { ids: [], dropped: [], failed: [] };
+  let firstError: unknown = null;
+  for (const rcpt of recipients) {
+    try {
+      const result = await env.EMAIL.send(new EmailMessage(from, rcpt, new Response(outgoing).body!));
+      sent.ids.push(result.messageId);
+    } catch (err) {
+      firstError ??= err;
+      sent.failed.push({ address: rcpt, detail: sendingError(err).text });
+    }
+  }
+  if (sent.ids.length === 0) throw firstError;
+  return sent;
 }

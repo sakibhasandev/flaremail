@@ -14,7 +14,6 @@ import { DurableObject } from "cloudflare:workers";
 import {
   and,
   asc,
-  between,
   count,
   countDistinct,
   desc,
@@ -63,10 +62,11 @@ import type {
 } from "@flaremail/api";
 import type { AppEnv } from "../env";
 import { ApiError, badRequest, conflict, notFound } from "../lib/errors";
-import { formatUidSet, inRanges, parseUidSet, type UidRange } from "../lib/uidset";
-import { applyFlagChange, flagsToColumns, rowFlags, sameFlags, type FlagColumns } from "./flags";
+import { formatUidSet, parseUidSet, type UidRange } from "../lib/uidset";
+import { applyFlagChange, flagsToColumns, rowFlags, sameFlags } from "./flags";
 import { attachmentPreview } from "../mail/mime";
 import { categorize } from "../mail/categories";
+import { failureNoticeKey } from "../mail/notice";
 import { unsubscribeFromHeader } from "../mail/unsubscribe";
 import { randomId } from "../lib/crypto";
 import migrations from "../../migrations/mailbox/migrations.js";
@@ -96,7 +96,6 @@ import type {
   ImportItem,
   ImportItemResult,
   IndexFields,
-  SearchFields,
   StoredObject,
 } from "./types";
 
@@ -106,6 +105,8 @@ const TOMBSTONE_TTL = 30 * DAY;
 const DELIVERY_KEY_TTL = 14 * DAY;
 const DEFAULT_PAGE = 50;
 const MAX_PAGE = 500;
+/** The most messages of one change that `changesSince` sends past its page; a larger change asks for a reload. */
+const MAX_CHANGE_GROUP = 10_000;
 
 const DEFAULT_FOLDERS: [string, FolderRole][] = [
   ["INBOX", "inbox"],
@@ -197,6 +198,36 @@ const SUMMARY = {
 };
 
 type SummaryRow = Pick<MessageRow, keyof typeof SUMMARY>;
+
+/** What changing or removing a message reads: its place, flags, size and object, not its header or structure. */
+const TARGET = {
+  seq: messages.seq,
+  id: messages.id,
+  folder_id: messages.folder_id,
+  uid: messages.uid,
+  modseq: messages.modseq,
+  seen: messages.seen,
+  answered: messages.answered,
+  flagged: messages.flagged,
+  deleted: messages.deleted,
+  draft: messages.draft,
+  keywords: messages.keywords,
+  size: messages.size,
+  r2_key: messages.r2_key,
+  category: messages.category,
+};
+
+type TargetRow = Pick<MessageRow, keyof typeof TARGET>;
+
+/**
+ * The condition that a message of a folder has a UID in `ranges`. The ranges
+ * go in as one JSON parameter, however many there are (SQLite allows only so
+ * many bound parameters), and each is looked up in the folder's UID index.
+ */
+function uidsIn(folderId: number, ranges: UidRange[]): SQL {
+  const json = JSON.stringify(ranges);
+  return sql`${messages.uid} IN (SELECT m.uid FROM json_each(${json}) AS r CROSS JOIN ${messages} AS m WHERE m.folder_id = ${folderId} AND m.uid BETWEEN r.value ->> 0 AND r.value ->> 1)`;
+}
 
 function toSummary(row: SummaryRow): MessageSummary {
   return {
@@ -332,6 +363,28 @@ export function buildFtsQuery(q: string): string | null {
   return terms.length ? terms.join(" AND ") : null;
 }
 
+/**
+ * Stops a mailbox made before flaremail used Drizzle's migrations. Its tables
+ * were created by hand-written SQL and versioned by `meta.schema_version`; the
+ * migrator would try to create them again and fail with "table already
+ * exists". Its data is not converted: such a deployment starts again with a
+ * new D1 database and new mailboxes.
+ */
+export function refuseLegacySchema(storage: SqlStorage): void {
+  const tables = new Set(
+    storage
+      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('__drizzle_migrations', 'meta', 'folders', 'messages')")
+      .toArray()
+      .map((r) => r.name),
+  );
+  if (tables.has("__drizzle_migrations") || tables.size === 0) return;
+  throw new Error(
+    "This mailbox was created by a version of flaremail from before its storage moved to Drizzle migrations " +
+      "(commit 1467d77, \"Use Drizzle ORM for D1 and the Mailbox objects\"), and this version cannot open it. " +
+      "Its data is not converted: the deployment needs a fresh D1 database and new mailboxes.",
+  );
+}
+
 export class Mailbox extends DurableObject<AppEnv> {
   private db: DrizzleSqliteDODatabase;
 
@@ -340,6 +393,7 @@ export class Mailbox extends DurableObject<AppEnv> {
     this.db = drizzle(ctx.storage);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
     ctx.blockConcurrencyWhile(async () => {
+      refuseLegacySchema(ctx.storage.sql);
       await migrate(this.db, migrations);
       this.seed();
       if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(Date.now() + DAY);
@@ -680,7 +734,7 @@ export class Mailbox extends DurableObject<AppEnv> {
     if (row.role) throw badRequest(`The ${row.role} folder cannot be deleted.`);
     if (this.subfolders(row.name).limit(1).get()) throw conflict("Delete or move the folders inside this one first.");
     const keys = this.ctx.storage.transactionSync(() => {
-      const rows = this.db.select().from(messages).where(eq(messages.folder_id, row.id)).all();
+      const rows = this.db.select(TARGET).from(messages).where(eq(messages.folder_id, row.id)).all();
       const modseq = this.nextModseq();
       const removedKeys = this.removeRows(rows, modseq);
       this.db.delete(folders).where(eq(folders.id, row.id)).run();
@@ -832,16 +886,20 @@ export class Mailbox extends DurableObject<AppEnv> {
     return (exact ?? rows[0])?.action ?? null;
   }
 
-  /** Stores an incoming message in Inbox or Junk. Called once per mailbox for each delivery. */
+  private hasDelivery(key: string): boolean {
+    return this.db.select({ one: sql`1` }).from(deliveries).where(eq(deliveries.key, key)).get() !== undefined;
+  }
+
+  /** Stores an incoming message in Inbox or Junk, or a delivery-failure notice. Called once per mailbox for each delivery. */
   deliver(input: DeliverInput): DeliverResult {
     const result = this.ctx.storage.transactionSync((): DeliverResult => {
-      const seen = this.db.select({ one: sql`1` }).from(deliveries).where(eq(deliveries.key, input.dedupe_key)).get();
-      if (seen) return { status: "duplicate" };
+      if (this.hasDelivery(input.dedupe_key)) return { status: "duplicate" };
       if (input.quota_bytes !== null && this.metaNumber("storage_bytes") + input.size > input.quota_bytes) {
         return { status: "full" };
       }
       const rule = this.senderRule(input.sender);
-      const junk = rule === "block" || (rule !== "allow" && input.junk.junk);
+      // An allow rule trusts a sender, not mail forged in its name: a DMARC failure stays in Junk.
+      const junk = rule === "block" || (input.junk.junk && (rule !== "allow" || input.junk.dmarc_failed));
       const folder = this.folderRow(junk ? "junk" : "inbox");
       const modseq = this.nextModseq();
       const { id, uid } = this.insertMessage(folder, input, junk ? ["$Junk"] : [], modseq);
@@ -1140,17 +1198,6 @@ export class Mailbox extends DurableObject<AppEnv> {
     };
   }
 
-  /**
-   * Rows of a folder whose UIDs are in `ranges`, in UID order. `select` runs
-   * the query, given a condition on UIDs to add when the set is short enough
-   * to write out; longer sets are filtered here.
-   */
-  private selectByUids<T extends { uid: number }>(ranges: UidRange[], select: (uids: SQL | undefined) => T[]): T[] {
-    if (ranges.length === 0) return [];
-    if (ranges.length <= 50) return select(or(...ranges.map(([lo, hi]) => between(messages.uid, lo, hi))));
-    return select(undefined).filter((r) => inRanges(r.uid, ranges));
-  }
-
   private maxUid(folderId: number): number {
     return this.db.select({ m: max(messages.uid) }).from(messages).where(eq(messages.folder_id, folderId)).get()?.m ?? 0;
   }
@@ -1172,26 +1219,26 @@ export class Mailbox extends DurableObject<AppEnv> {
     const fields = new Set(opts.fields);
     // The header, structure and envelope are large: read them only when asked.
     const ifAsked = (field: string, column: AnySQLiteColumn) => (fields.has(field) ? sql<string>`${column}` : sql<string>`NULL`);
-    const rows = this.selectByUids(ranges, (uids) =>
-      this.db
-        .select({
-          ...SUMMARY,
-          header: ifAsked("header", messages.header),
-          structure: ifAsked("structure", messages.structure),
-          envelope: ifAsked("envelope", messages.envelope),
-        })
-        .from(messages)
-        .where(
-          and(
-            eq(messages.folder_id, folder.id),
-            uids,
-            gt(messages.uid, after),
-            opts.changed_since === undefined ? undefined : gt(messages.modseq, opts.changed_since),
-          ),
-        )
-        .orderBy(asc(messages.uid))
-        .all(),
-    );
+    if (ranges.length === 0) return { items: [], next_cursor: null };
+    const rows = this.db
+      .select({
+        ...SUMMARY,
+        header: ifAsked("header", messages.header),
+        structure: ifAsked("structure", messages.structure),
+        envelope: ifAsked("envelope", messages.envelope),
+      })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.folder_id, folder.id),
+          uidsIn(folder.id, ranges),
+          gt(messages.uid, after),
+          opts.changed_since === undefined ? undefined : gt(messages.modseq, opts.changed_since),
+        ),
+      )
+      .orderBy(asc(messages.uid))
+      .limit(limit + 1)
+      .all();
     const page = rows.slice(0, limit);
     const last = page[page.length - 1];
     return {
@@ -1225,23 +1272,38 @@ export class Mailbox extends DurableObject<AppEnv> {
       return { modseq: current, resync: true, messages: [], removed: [], folders_changed: true, more: false };
     }
     const cap = Math.min(Math.max(limit, 1), 2000);
-    const rows = this.db
+    let rows = this.db
       .select(SUMMARY)
       .from(messages)
       .where(gt(messages.modseq, since))
       .orderBy(asc(messages.modseq), asc(messages.seq))
       .limit(cap + 1)
       .all();
-    const more = rows.length > cap;
-    const page = rows.slice(0, cap);
     // When truncated, stop at a modseq whose changes are all included.
     let upto = current;
-    if (more) {
-      const lastIncluded = page[page.length - 1]!.modseq;
-      const firstExcluded = rows[cap]!.modseq;
-      upto = lastIncluded === firstExcluded ? lastIncluded - 1 : lastIncluded;
+    if (rows.length > cap) {
+      const last = rows[cap - 1]!;
+      if (rows[cap]!.modseq === last.modseq) {
+        // One change, such as marking a whole folder read, touched more messages than a page holds. They
+        // share its modseq, so a page that stopped inside it could never move past it: send all of it.
+        const rest = this.db
+          .select(SUMMARY)
+          .from(messages)
+          .where(and(eq(messages.modseq, last.modseq), gt(messages.seq, last.seq)))
+          .orderBy(asc(messages.seq))
+          .limit(MAX_CHANGE_GROUP + 1)
+          .all();
+        // Too many for one answer: the client reloads, as when it synced too long ago.
+        if (rest.length > MAX_CHANGE_GROUP) {
+          return { modseq: current, resync: true, messages: [], removed: [], folders_changed: true, more: false };
+        }
+        rows = [...rows.slice(0, cap), ...rest];
+      } else {
+        rows = rows.slice(0, cap);
+      }
+      upto = last.modseq;
     }
-    const changed = page.filter((r) => r.modseq <= upto).map(toSummary);
+    const changed = rows.map(toSummary);
     const gone = this.db
       .select({ id: removed.id, folder_id: removed.folder_id, uid: removed.uid, modseq: removed.modseq })
       .from(removed)
@@ -1255,19 +1317,19 @@ export class Mailbox extends DurableObject<AppEnv> {
       messages: changed,
       removed: gone,
       folders_changed: foldersModseq > since && foldersModseq <= upto,
-      more: more && upto > since,
+      more: upto < current,
     };
   }
 
   // ---------------------------------------------------------------- changing messages
 
-  private selectTargets(req: { ids?: string[]; folder_id?: number; uids?: string }): MessageRow[] {
+  private selectTargets(req: { ids?: string[]; folder_id?: number; uids?: string }): TargetRow[] {
     if (req.ids?.length) {
       if (req.ids.length > 5000) throw badRequest("At most 5000 messages per request.");
       if (!req.ids.every((id) => typeof id === "string")) throw badRequest("ids must be message IDs, such as msg_….");
-      const rows: MessageRow[] = [];
+      const rows: TargetRow[] = [];
       for (let i = 0; i < req.ids.length; i += 100) {
-        rows.push(...this.db.select().from(messages).where(inArray(messages.id, req.ids.slice(i, i + 100))).all());
+        rows.push(...this.db.select(TARGET).from(messages).where(inArray(messages.id, req.ids.slice(i, i + 100))).all());
       }
       return rows.sort((a, b) => a.folder_id - b.folder_id || a.uid - b.uid);
     }
@@ -1275,20 +1337,19 @@ export class Mailbox extends DurableObject<AppEnv> {
       const folder = this.folderRow(req.folder_id);
       const ranges = parseUidSet(req.uids, this.maxUid(folder.id));
       if (!ranges) throw badRequest("Invalid UID set.");
-      return this.selectByUids(ranges, (uids) =>
-        this.db
-          .select()
-          .from(messages)
-          .where(and(eq(messages.folder_id, folder.id), uids))
-          .orderBy(asc(messages.uid))
-          .all(),
-      );
+      if (ranges.length === 0) return [];
+      return this.db
+        .select(TARGET)
+        .from(messages)
+        .where(and(eq(messages.folder_id, folder.id), uidsIn(folder.id, ranges)))
+        .orderBy(asc(messages.uid))
+        .all();
     }
     return [];
   }
 
   /** Records that a message left a folder, for clients that synced before. */
-  private recordRemoval(r: Pick<MessageRow, "id" | "folder_id" | "uid">, modseq: number, now: number): void {
+  private recordRemoval(r: Pick<TargetRow, "id" | "folder_id" | "uid">, modseq: number, now: number): void {
     this.db.insert(removed).values({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq, removed_at: now }).run();
   }
 
@@ -1297,7 +1358,7 @@ export class Mailbox extends DurableObject<AppEnv> {
   }
 
   /** Removes rows, records tombstones and returns the R2 keys they pointed at. Call inside a transaction. */
-  private removeRows(rows: MessageRow[], modseq: number): string[] {
+  private removeRows(rows: TargetRow[], modseq: number): string[] {
     const now = Date.now();
     const keys = new Set<string>();
     const touched = new Set<number>();
@@ -1342,7 +1403,7 @@ export class Mailbox extends DurableObject<AppEnv> {
         if (!req.ids?.length && req.uids === undefined) {
           if (req.folder_id === undefined) throw badRequest("folder_id is required.");
           rows = this.db
-            .select()
+            .select(TARGET)
             .from(messages)
             .where(and(eq(messages.folder_id, this.folderRow(req.folder_id).id), eq(messages.deleted, 1)))
             .orderBy(asc(messages.uid))
@@ -1406,7 +1467,8 @@ export class Mailbox extends DurableObject<AppEnv> {
               this.touchFolder(r.folder_id, modseq);
               items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq, flags: rowFlags(r), new_id: r.id, new_uid: newUid });
             } else {
-              const { seq, ...copy } = r;
+              // The full row, header and structure included, is read only here, one message at a time.
+              const { seq, ...copy } = this.db.select().from(messages).where(eq(messages.id, r.id)).get()!;
               const newId = randomId("msg");
               const newSeq = this.db
                 .insert(messages)
@@ -1472,6 +1534,65 @@ export class Mailbox extends DurableObject<AppEnv> {
   async deleteMessage(id: string): Promise<void> {
     const result = await this.batch({ action: "delete", ids: [id] });
     if (result.items.length === 0) throw notFound("Message");
+  }
+
+  // ---------------------------------------------------------------- drafts
+
+  /** A draft by ID: a message in Drafts or flagged \Draft. Undefined for any other message. */
+  private draftRow(id: string) {
+    return this.db
+      .select({ id: messages.id, in_reply_to: messages.in_reply_to, refs: messages.refs })
+      .from(messages)
+      .where(and(eq(messages.id, id), or(eq(messages.draft, 1), inArray(messages.folder_id, this.foldersWithRoles(["drafts"])))))
+      .get();
+  }
+
+  /**
+   * Deletes a draft that was sent or saved again. Any other message is left
+   * alone, so an ID given as a draft's cannot delete mail.
+   */
+  async deleteDraft(id: string): Promise<boolean> {
+    if (typeof id !== "string" || !this.draftRow(id)) return false;
+    await this.batch({ action: "delete", ids: [id] });
+    return true;
+  }
+
+  /**
+   * The messages a draft answers or forwards, found by Message-ID: a reply
+   * names its original in In-Reply-To, a forward only in References. Drafts
+   * keep no other record of it, so this is how a draft reopened from Drafts
+   * and sent still marks its original.
+   */
+  private draftOriginal(id: string): { ids: string[]; forwarded: boolean } | null {
+    const draft = this.draftRow(id);
+    if (!draft) return null;
+    const refs = JSON.parse(draft.refs) as string[];
+    const target = draft.in_reply_to ?? refs[refs.length - 1];
+    if (!target) return null;
+    const ids = this.db
+      .select({ id: messages.id })
+      .from(messages)
+      .where(and(eq(messages.message_id, target), notInArray(messages.folder_id, this.foldersWithRoles(["drafts"]))))
+      .limit(20)
+      .all()
+      .map((r) => r.id);
+    return ids.length ? { ids, forwarded: draft.in_reply_to === null } : null;
+  }
+
+  /**
+   * After a send: deletes the draft it was written in, if `draft_id` is a
+   * draft, and marks the message it answers \Answered or forwards
+   * $Forwarded. Without `original_id`, the draft says which message that is.
+   */
+  async afterSend(input: { draft_id?: string; original_id?: string; forwarded?: boolean }): Promise<void> {
+    let original = input.original_id !== undefined ? { ids: [input.original_id], forwarded: input.forwarded === true } : null;
+    if (input.draft_id !== undefined) {
+      original ??= typeof input.draft_id === "string" ? this.draftOriginal(input.draft_id) : null;
+      await this.deleteDraft(input.draft_id);
+    }
+    if (original) {
+      await this.batch({ action: "flags", ids: original.ids, flags: { add: [original.forwarded ? "$Forwarded" : "\\Answered"] } });
+    }
   }
 
   // ---------------------------------------------------------------- sender lists
@@ -1558,7 +1679,8 @@ export class Mailbox extends DurableObject<AppEnv> {
     });
   }
 
-  completeSend(outboundId: number, result: SendResult): void {
+  /** Records a send. `failed` lists recipients Email Sending refused, with why. */
+  completeSend(outboundId: number, result: SendResult, failed: { address: string; detail: string }[] = []): void {
     this.ctx.storage.transactionSync(() => {
       this.db
         .update(outbound)
@@ -1577,10 +1699,12 @@ export class Mailbox extends DurableObject<AppEnv> {
         .set({ status: "sent" })
         .where(and(eq(outboundRecipients.outbound_id, outboundId), eq(outboundRecipients.status, "sending")))
         .run();
+      const refused = new Map(failed.map((f) => [f.address.toLowerCase(), f.detail]));
       for (const address of result.dropped) {
+        const detail = refused.get(address.toLowerCase());
         this.db
           .update(outboundRecipients)
-          .set({ status: "rejected", detail: "suppressed" })
+          .set(detail === undefined ? { status: "rejected", detail: "suppressed" } : { status: "failed", detail })
           .where(and(eq(outboundRecipients.outbound_id, outboundId), eq(outboundRecipients.address, address.toLowerCase())))
           .run();
       }
@@ -1629,7 +1753,6 @@ export class Mailbox extends DurableObject<AppEnv> {
         complained: 4,
       };
       const final = (s: DeliveryStatus | undefined) => s === "bounced" || s === "failed" || s === "rejected";
-      const wasFinalFailure = final(current);
       if (current === undefined || rank[input.status] >= rank[current]) {
         this.db
           .insert(outboundRecipients)
@@ -1647,7 +1770,8 @@ export class Mailbox extends DurableObject<AppEnv> {
         subject: sent.subject,
         sent_message_id: sent.sent_message_id,
         original_message_id: sent.original_message_id,
-        notify_failure: final(input.status) && !wasFinalFailure,
+        // True until the notice is stored, so handling the event again after storing it failed still sends it.
+        notify_failure: final(input.status) && !this.hasDelivery(failureNoticeKey(ref.outbound_id, address)),
       };
     });
   }

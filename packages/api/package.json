@@ -5,10 +5,12 @@
   "type": "module",
   "description": "Request and response types for the flaremail HTTP API",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./routes": "./src/routes.ts"
   },
   "scripts": {
-    "check-types": "tsc --noEmit"
+    "check-types": "tsc --noEmit",
+    "lint": "oxlint src"
   },
   "devDependencies": {
     "typescript": "7.0.2"

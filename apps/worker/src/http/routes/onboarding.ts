@@ -32,6 +32,7 @@ import { allDomainNames, firstOwner, getDomain, getUserByEmail, toUsers, type Us
 import { db } from "../../directory/db";
 import { users } from "../../directory/schema";
 import { accountId, cf, workerExists, type Account } from "../../cloudflare/api";
+import { clientBlock } from "../../cloudflare/proxy";
 import { checkDomain } from "../../cloudflare/setup";
 import {
   attachWebHostname,
@@ -215,7 +216,8 @@ onboardingRoutes.post("/onboarding/session", async (c) => {
   const setCookie = await startSetupSession(
     c.env,
     token,
-    c.req.header("CF-Connecting-IP") ?? "unknown",
+    // An IPv6 client counts by its /64, so that one subscriber cannot try from address after address.
+    clientBlock(c.req.header("CF-Connecting-IP") ?? "unknown"),
     url.protocol === "https:",
   );
   c.header("Set-Cookie", setCookie);

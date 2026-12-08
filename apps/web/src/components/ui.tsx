@@ -14,6 +14,7 @@ import {
   useEffect,
   useRef,
   useState,
+  type AnchorHTMLAttributes,
   type ReactElement,
   type ReactNode,
   type RefObject,
@@ -63,6 +64,15 @@ const VARIANTS: Record<Variant, string> = {
 
 type ButtonProps = Omit<BaseButton.Props, "className"> & { className?: string };
 
+function buttonClass(variant: Variant, size: "sm" | "md", className?: string): string {
+  return cx(
+    "inline-flex items-center justify-center gap-1.5 rounded-md border font-medium whitespace-nowrap transition-colors data-disabled:cursor-not-allowed data-disabled:opacity-50",
+    size === "sm" ? "h-7 px-2.5 text-[13px]" : "h-8.5 px-3.5 text-sm",
+    VARIANTS[variant],
+    className,
+  );
+}
+
 export function Button({
   variant = "secondary",
   size = "md",
@@ -76,17 +86,22 @@ export function Button({
     <BaseButton
       {...rest}
       disabled={disabled || busy}
-      className={cx(
-        "inline-flex items-center justify-center gap-1.5 rounded-md border font-medium whitespace-nowrap transition-colors data-disabled:cursor-not-allowed data-disabled:opacity-50",
-        size === "sm" ? "h-7 px-2.5 text-[13px]" : "h-8.5 px-3.5 text-sm",
-        VARIANTS[variant],
-        className,
-      )}
+      className={buttonClass(variant, size, className)}
     >
       {busy && <Loader2 className="size-3.5 animate-spin" aria-hidden />}
       {children}
     </BaseButton>
   );
+}
+
+/** A link that looks like a Button, such as one that opens another page. */
+export function LinkButton({
+  variant = "secondary",
+  size = "md",
+  className,
+  ...rest
+}: AnchorHTMLAttributes<HTMLAnchorElement> & { variant?: Variant; size?: "sm" | "md" }) {
+  return <a {...rest} className={buttonClass(variant, size, className)} />;
 }
 
 /** A Base UI button with no styling of its own. */
@@ -541,6 +556,8 @@ export function Dialog({
       <BaseDialog.Portal>
         <BaseDialog.Backdrop className={backdropClass} />
         <BaseDialog.Popup
+          // Base UI leaves modal dialogs unmarked; shortcuts (lib/hotkeys.ts) look for this.
+          aria-modal
           // On touch, focusing a field would open the keyboard over the dialog.
           initialFocus={initialFocus ?? ((type) => (type === "touch" ? true : (body.current?.querySelector<HTMLElement>(FIRST_FIELD) ?? true)))}
           finalFocus={finalFocus}
@@ -615,7 +632,7 @@ export function ConfirmProvider({ children }: { children: ReactNode }) {
       >
         <AlertDialog.Portal>
           <AlertDialog.Backdrop className={backdropClass} />
-          <AlertDialog.Popup className={cx(dialogClass, "max-w-md gap-3 p-5")}>
+          <AlertDialog.Popup aria-modal className={cx(dialogClass, "max-w-md gap-3 p-5")}>
             {request && (
               <Form
                 className="flex flex-col gap-3"

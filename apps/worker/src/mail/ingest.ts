@@ -2,7 +2,7 @@
 // bytes to R2. Used for incoming mail, imports, drafts and Sent copies.
 
 import type { EmailAddress } from "@flaremail/api";
-import type { AppEnv } from "../env";
+import { mailboxStub, type AppEnv } from "../env";
 import { randomId } from "../lib/crypto";
 import type { IndexFields, SearchFields } from "../mailbox/types";
 import { extractText } from "./content";
@@ -67,4 +67,25 @@ export async function putRaw(env: AppEnv, mailboxId: string, raw: Uint8Array): P
   const key = newObjectKey(mailboxId);
   await env.MESSAGES.put(key, raw, { httpMetadata: { contentType: "message/rfc822" } });
   return key;
+}
+
+/**
+ * Deletes those of a mailbox's R2 objects that no message points at, after a
+ * call to the mailbox failed or did not store them. A call can fail after the
+ * mailbox stored its message, when only the answer was lost (the object was
+ * restarted by a deploy, for example), and then the message's object must
+ * stay. When the mailbox cannot be asked, every object stays, and the daily
+ * sweep deletes those that no message points at.
+ */
+export async function deleteUnreferenced(env: AppEnv, mailboxId: string, keys: string[]): Promise<void> {
+  if (keys.length === 0) return;
+  let referenced: Set<string>;
+  try {
+    referenced = new Set(await mailboxStub(env, mailboxId).referencedKeys(keys));
+  } catch (err) {
+    console.warn("Could not ask the mailbox which objects it uses; the daily sweep deletes the unused ones", err);
+    return;
+  }
+  const unused = keys.filter((key) => !referenced.has(key));
+  if (unused.length) await env.MESSAGES.delete(unused);
 }

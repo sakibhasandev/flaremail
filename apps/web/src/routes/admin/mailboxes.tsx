@@ -71,11 +71,11 @@ function Mailboxes() {
                   </>
                 }
                 details={[
-                  <span className="break-all">
+                  <span key="addresses" className="break-all">
                     {m.addresses[0]}
                     {m.addresses.length > 1 && ` and ${m.addresses.length - 1} more`}
                   </span>,
-                  `Sends up to ${m.daily_send_limit.toLocaleString()} a day`,
+                  m.daily_send_limit === 0 ? "Receives only" : `Sends up to ${m.daily_send_limit.toLocaleString()} a day`,
                   m.quota_bytes ? `${formatBytes(m.quota_bytes)} quota` : null,
                 ]}
               />
@@ -247,7 +247,7 @@ function EditMailboxForm({ detail, domains, onClose }: { detail: MailboxDetail; 
     onError: (e) => toast.error(e),
   });
   const quotaInvalid = quotaMb.trim() !== "" && !(Number(quotaMb) > 0);
-  const limitInvalid = !(Number.isInteger(Number(limit)) && Number(limit) >= 0);
+  const limitInvalid = !(limit.trim() !== "" && Number.isInteger(Number(limit)) && Number(limit) >= 0 && Number(limit) <= 100000);
   const u = detail.usage;
   return (
     <>
@@ -272,7 +272,7 @@ function EditMailboxForm({ detail, domains, onClose }: { detail: MailboxDetail; 
         <Field label="Quota (MB)" hint="Blank for none." invalid={quotaInvalid}>
           <Input inputMode="numeric" value={quotaMb} onChange={(e) => setQuotaMb(e.target.value)} />
         </Field>
-        <Field label="Sends a day" hint="Counted per recipient." invalid={limitInvalid}>
+        <Field label="Sends a day" hint="Counted per recipient. 0 lets the mailbox only receive." invalid={limitInvalid}>
           <Input inputMode="numeric" value={limit} onChange={(e) => setLimit(e.target.value)} />
         </Field>
       </div>

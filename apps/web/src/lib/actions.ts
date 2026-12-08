@@ -2,7 +2,7 @@
 // back if the request fails; live updates then bring in the server's view.
 
 import { useMutation, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
-import type { BatchRequest, BatchResult, Category, FlagChange, Folder, MessageDetail, MessageSummary, Page } from "@flaremail/api";
+import type { BatchItem, BatchRequest, BatchResult, Category, FlagChange, Folder, MessageDetail, MessageSummary, Page } from "@flaremail/api";
 import { api } from "./api";
 import { keys, mbPath, type ListParams } from "./queries";
 import { rowIds } from "./conversations";
@@ -145,6 +145,19 @@ export function useBatch(mb: string) {
   });
 }
 
+/**
+ * Where Undo puts moved messages back, by folder: each in the folder it was moved from,
+ * which the server gives for each. Those that were in `to` already stay.
+ */
+export function undoMoves(items: Pick<BatchItem, "id" | "folder_id" | "new_id">[], to: number): Map<number, string[]> {
+  const back = new Map<number, string[]>();
+  for (const item of items) {
+    if (item.folder_id === to) continue;
+    back.set(item.folder_id, [...(back.get(item.folder_id) ?? []), item.new_id ?? item.id]);
+  }
+  return back;
+}
+
 export type MessageActions = ReturnType<typeof useMessageActions>;
 
 /** Convenience wrappers over `useBatch` that speak in terms of folders and flags. */
@@ -153,16 +166,16 @@ export function useMessageActions(mb: string, folders: Folder[] | undefined) {
   const toast = useToast();
   const byRole = (role: string) => folders?.find((f) => f.role === role);
 
-  const move = (ids: string[], to: Folder, opts: { quiet?: boolean; undoFrom?: Folder } = {}) =>
+  /** Moves messages, offering Undo, which puts each back where it was, unless `quiet`. */
+  const move = (ids: string[], to: Folder, opts: { quiet?: boolean } = {}) =>
     batch.mutateAsync({ ids, action: "move", toFolderId: to.id }).then((res) => {
       if (!opts.quiet) {
         const label = ids.length === 1 ? "Message" : `${ids.length} messages`;
-        const undoFrom = opts.undoFrom;
-        const moved = res.items.map((i) => i.new_id).filter((x): x is string => typeof x === "string");
+        const back = undoMoves(res.items, to.id);
         toast.info(
           `${label} moved to ${to.role ? to.role[0]!.toUpperCase() + to.role.slice(1) : to.name}.`,
-          undoFrom && moved.length
-            ? { label: "Undo", run: () => void batch.mutate({ ids: moved, action: "move", toFolderId: undoFrom.id }) }
+          back.size
+            ? { label: "Undo", run: () => back.forEach((group, folderId) => batch.mutate({ ids: group, action: "move", toFolderId: folderId })) }
             : undefined,
         );
       }
@@ -195,13 +208,13 @@ export function useMessageActions(mb: string, folders: Folder[] | undefined) {
     setFlagged: (ids: string[], flagged: boolean) =>
       batch.mutate({ ids, action: "flags", flags: flagged ? { add: ["\\Flagged"] } : { remove: ["\\Flagged"] } }),
     move,
-    archive: (ids: string[], from?: Folder) => {
+    archive: (ids: string[]) => {
       const f = byRole("archive");
-      return f ? move(ids, f, { undoFrom: from }) : Promise.resolve(undefined);
+      return f ? move(ids, f) : Promise.resolve(undefined);
     },
-    junk: (ids: string[], from?: Folder) => {
+    junk: (ids: string[]) => {
       const f = byRole("junk");
-      return f ? move(ids, f, { undoFrom: from }) : Promise.resolve(undefined);
+      return f ? move(ids, f) : Promise.resolve(undefined);
     },
     notJunk: (ids: string[]) => {
       const f = byRole("inbox");
@@ -216,7 +229,7 @@ export function useMessageActions(mb: string, folders: Folder[] | undefined) {
           return res;
         });
       }
-      return move(ids, trash, { undoFrom: from });
+      return move(ids, trash);
     },
   };
 }

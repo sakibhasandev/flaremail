@@ -74,23 +74,25 @@ export async function verifyAccessToken(token: string, teamDomain: string, audie
   const parts = token.split(".");
   if (parts.length !== 3) throw unauthorized("Malformed Access token.");
   const [h, p, s] = parts as [string, string, string];
-  let header: { alg?: string; kid?: string };
-  let payload: { iss?: string; aud?: string | string[]; exp?: number; nbf?: number; email?: string };
+  let header: { alg?: unknown; kid?: unknown };
+  let payload: { iss?: unknown; aud?: unknown; exp?: unknown; nbf?: unknown; email?: unknown };
+  let signature: Uint8Array;
   try {
     header = JSON.parse(decoder.decode(base64UrlDecode(h)));
     payload = JSON.parse(decoder.decode(base64UrlDecode(p)));
+    signature = base64UrlDecode(s);
   } catch {
     throw unauthorized("Malformed Access token.");
   }
-  if (header.alg !== "RS256" || !header.kid) throw unauthorized("Unexpected Access token algorithm.");
+  // Valid JSON such as `null` or `1` is not a token either.
+  const isObject = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v);
+  if (!isObject(header) || !isObject(payload)) throw unauthorized("Malformed Access token.");
+  if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) {
+    throw unauthorized("Unexpected Access token algorithm.");
+  }
   const key = await signingKey(team, header.kid);
   if (!key) throw unauthorized("Unknown Access signing key.");
-  const valid = await crypto.subtle.verify(
-    "RSASSA-PKCS1-v1_5",
-    key,
-    base64UrlDecode(s),
-    new TextEncoder().encode(`${h}.${p}`),
-  );
+  const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, signature, new TextEncoder().encode(`${h}.${p}`));
   if (!valid) throw unauthorized("Invalid Access token signature.");
   const now = Math.floor(Date.now() / 1000);
   if (payload.iss !== `https://${team}`) throw unauthorized("Access token issuer does not match.");
@@ -98,7 +100,7 @@ export async function verifyAccessToken(token: string, teamDomain: string, audie
   if (!auds.includes(audience)) throw unauthorized("Access token audience does not match.");
   if (typeof payload.exp !== "number" || payload.exp < now - CLOCK_SKEW) throw unauthorized("Access token expired.");
   if (typeof payload.nbf === "number" && payload.nbf > now + CLOCK_SKEW) throw unauthorized("Access token not yet valid.");
-  if (!payload.email) throw unauthorized("The Access identity has no email address.");
+  if (typeof payload.email !== "string" || !payload.email) throw unauthorized("The Access identity has no email address.");
   return { email: payload.email.toLowerCase() };
 }
 

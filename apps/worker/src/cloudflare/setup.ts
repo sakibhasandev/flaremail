@@ -6,7 +6,7 @@ import type { DomainCheck, DomainSetupStep } from "@flaremail/api";
 import type { AppEnv } from "../env";
 import type { DomainRow } from "../directory/directory";
 import { ApiError } from "../lib/errors";
-import { accountId, cf, CloudflareApiError, findZone, hasApiToken, withWorkerName, workerName } from "./api";
+import { accountId, cf, CloudflareApiError, findZone, hasApiToken, withWorkerName, workerName, type Zone } from "./api";
 
 export const EMAIL_EVENTS_QUEUE = "flaremail-email-events";
 
@@ -46,8 +46,18 @@ async function dnsRecords(env: AppEnv, zoneId: string, type: string, name: strin
   );
 }
 
+/** Cloudflare's own words for a thing that is already there: "already exists", "already enabled". */
+const ALREADY = /\balready (been )?(exists?|enabled|configured|added|created)\b/i;
+
+/**
+ * Whether an error says that what a step turns on or creates is there already, so the step is
+ * done: a conflict, or a refusal in those words, with any 4xx status or a 2xx one whose body says
+ * it failed. Never a missing thing ("does not exist") or Cloudflare failing (5xx).
+ */
 function alreadyDone(err: unknown): boolean {
-  return err instanceof CloudflareApiError && /already|exist/i.test(err.message);
+  if (!(err instanceof CloudflareApiError)) return false;
+  if (err.httpStatus === 409) return true;
+  return err.httpStatus < 500 && err.errors.some((e) => ALREADY.test(e.message ?? ""));
 }
 
 interface RoutingRule {
@@ -212,7 +222,17 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
   };
 
   // 1. The domain must be in this account, on Cloudflare DNS, with no MX records pointing elsewhere.
-  const zone = await findZone(env, domain.name);
+  // A call that fails fails the step, so the domain is kept and setup can run again.
+  const unchecked = (err: unknown) => {
+    steps.push({ step: "check_zone", status: "failed", detail: message(err) });
+    return out;
+  };
+  let zone: Zone | null;
+  try {
+    zone = await findZone(env, domain.name);
+  } catch (err) {
+    return unchecked(err);
+  }
   if (!zone) {
     steps.push({ step: "check_zone", status: "failed", detail: "No zone in this account contains this domain." });
     return out;
@@ -223,7 +243,14 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
     steps.push({ step: "check_zone", status: "failed", detail: `The zone ${zone.name} is ${zone.status}, not active.` });
     return out;
   }
-  const mx = await dnsRecords(env, zone.id, "MX", domain.name);
+  let mx: DnsRecord[], txt: DnsRecord[], dmarcBefore: DnsRecord[];
+  try {
+    mx = await dnsRecords(env, zone.id, "MX", domain.name);
+    txt = await dnsRecords(env, zone.id, "TXT", domain.name);
+    dmarcBefore = await dnsRecords(env, zone.id, "TXT", `_dmarc.${domain.name}`);
+  } catch (err) {
+    return unchecked(err);
+  }
   const foreign = mx.filter((r) => !/\.mx\.cloudflare\.net\.?$/i.test(r.content));
   if (foreign.length) {
     steps.push({
@@ -234,9 +261,7 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
     return out;
   }
   steps.push({ step: "check_zone", status: "done", detail: `Zone ${zone.name}` });
-
-  const spf = (await dnsRecords(env, zone.id, "TXT", domain.name)).filter((r) => /v=spf1/i.test(r.content));
-  const dmarcBefore = await dnsRecords(env, zone.id, "TXT", `_dmarc.${domain.name}`);
+  const spf = txt.filter((r) => /v=spf1/i.test(r.content));
 
   // 2. Email Routing: Cloudflare adds and locks the MX, SPF and DKIM records. `name` is only for
   // a subdomain: Cloudflare refuses the zone's own name there (2007, "must be a subdomain").
@@ -297,7 +322,12 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
     steps.push({ step: "enable_sending", status: "done" });
   } catch (err) {
     if (alreadyDone(err)) {
-      const list = await cf<{ id?: string; tag?: string; name: string }[]>(env, "GET", `/zones/${zone.id}/email/sending/subdomains`);
+      // Without the list the identifier is unknown, and the settings step says so.
+      const list = await cf<{ id?: string; tag?: string; name: string }[]>(
+        env,
+        "GET",
+        `/zones/${zone.id}/email/sending/subdomains`,
+      ).catch(() => []);
       const found = list.find((s) => s.name === domain.name);
       subdomainId = found?.id ?? found?.tag ?? subdomainId;
       steps.push({ step: "enable_sending", status: "done", detail: "Already enabled." });

@@ -55,13 +55,17 @@ export function encodeHeaderText(text: string): string {
   return words.map((w) => `=?UTF-8?B?${base64Encode(encoder.encode(w))}?=`).join(`${CRLF} `);
 }
 
+/** A value written into a header as it is, with anything that could end the line taken out. */
+const oneLine = (value: string) => String(value).replace(/[\r\n\0]/g, "");
+
 export function formatAddress(a: EmailAddress): string {
-  if (!a.name) return a.address;
+  const address = oneLine(a.address);
+  if (!a.name) return address;
   let name: string;
   if (!isPrintableAscii(a.name)) name = encodeHeaderText(a.name);
   else if (/^[A-Za-z0-9!#$%&'*+/=?^_`{|}~ -]+$/.test(a.name)) name = a.name;
   else name = `"${a.name.replace(/(["\\])/g, "\\$1")}"`;
-  return `${name} <${a.address}>`;
+  return `${name} <${address}>`;
 }
 
 function addressHeader(name: string, list: EmailAddress[] | undefined): string | null {
@@ -165,8 +169,8 @@ export function composeMessage(input: ComposeInput): Uint8Array {
   headers.push(`Subject: ${encodeHeaderText(input.subject)}`);
   headers.push(`Date: ${formatDate(input.date ?? new Date())}`);
   headers.push(`Message-ID: ${input.messageId}`);
-  if (input.inReplyTo) headers.push(`In-Reply-To: ${input.inReplyTo}`);
-  if (input.references?.length) headers.push(`References: ${input.references.join(`${CRLF} `)}`);
+  if (input.inReplyTo) headers.push(`In-Reply-To: ${oneLine(input.inReplyTo)}`);
+  if (input.references?.length) headers.push(`References: ${input.references.map(oneLine).join(`${CRLF} `)}`);
   for (const [name, value] of Object.entries(input.headers ?? {})) {
     headers.push(`${name}: ${encodeHeaderText(value)}`);
   }

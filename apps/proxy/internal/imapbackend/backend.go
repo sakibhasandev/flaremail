@@ -10,6 +10,7 @@ import (
 	"errors"
 	"log/slog"
 	"net"
+	"sync"
 	"time"
 
 	"github.com/emersion/go-imap/v2"
@@ -29,6 +30,12 @@ type Backend struct {
 
 // Caps are the capabilities the server advertises (IDLE, ENABLE, UNSELECT,
 // SASL-IR and LITERAL- are added by imapserver).
+//
+// LITERAL+ is left out on purpose. imapserver refuses an APPEND over
+// AppendLimit (and any other literal it will not take) without reading it, so
+// the bytes of a non-synchronizing literal that follows would be run as
+// commands. With LITERAL- only, mail apps send literals over 4096 bytes as
+// synchronizing literals, and wait for the go-ahead that a refusal never sends.
 var Caps = imap.CapSet{
 	imap.CapIMAP4rev1:    {},
 	imap.CapNamespace:    {},
@@ -39,7 +46,6 @@ var Caps = imap.CapSet{
 	imap.CapListExtended: {},
 	imap.CapListStatus:   {},
 	imap.CapStatusSize:   {},
-	imap.CapLiteralPlus:  {},
 }
 
 // NewServer returns an IMAP server. Connections must already be TLS
@@ -92,6 +98,9 @@ type session struct {
 	watch   *api.Watcher
 	folders folderCache
 	sel     *selected
+
+	// idle is held while Idle runs; see waitIdle.
+	idle sync.Mutex
 }
 
 var (
@@ -101,12 +110,29 @@ var (
 	_ imapserver.SessionAppendLimit = (*session)(nil)
 )
 
+// callTimeout bounds one API call.
+const callTimeout = 5 * time.Minute
+
 // ctx returns a context for one API call.
 func (s *session) ctx() (context.Context, context.CancelFunc) {
-	return context.WithTimeout(context.Background(), 5*time.Minute)
+	return context.WithTimeout(context.Background(), callTimeout)
+}
+
+// waitIdle waits until a finished IDLE command no longer uses the session.
+//
+// imapserver runs Idle in its own goroutine and waits for it after DONE, but
+// not when the client disconnects or sends something else: then it goes on to
+// Poll, Close or the next command while Idle may still be syncing. Idle holds
+// s.idle while it runs and returns at once if it only starts after its stop
+// channel was closed, which imapserver does before it moves on. So every
+// method that uses the selected folder or the watcher calls waitIdle first.
+func (s *session) waitIdle() {
+	s.idle.Lock()
+	s.idle.Unlock() // Only waiting for Idle to let go.
 }
 
 func (s *session) Close() error {
+	s.waitIdle()
 	if s.watch != nil {
 		s.watch.Close()
 		s.watch = nil
@@ -184,8 +210,7 @@ func (s *session) imapErr(err error, what string) error {
 		resp.Code = imap.ResponseCodeCannot
 	case "unauthorized":
 		// The app password was revoked or the mailbox disabled.
-		s.log.Info("login no longer valid")
-		_ = s.conn.Bye("Your login is no longer valid")
+		_ = s.loginRevoked()
 		resp.Code = imap.ResponseCodeAuthenticationFailed
 	default:
 		s.log.Error(what+" failed", "err", err)

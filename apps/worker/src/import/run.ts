@@ -58,6 +58,12 @@ export interface RunDeps {
   };
   /** Writes a raw message to R2 and returns its key. */
   putRaw(raw: Uint8Array): Promise<string>;
+  /**
+   * Deletes those of these R2 objects that no message points at. A message
+   * reported as a duplicate or not stored may still point at its object: when
+   * a call stored a group but its answer was lost, the messages are reported
+   * as duplicates when they are stored again one at a time.
+   */
   deleteRaw(keys: string[]): Promise<void>;
   quotaBytes: number | null;
   /** Persists the state and publishes the job. Throws ImportStopped once the import is cancelled. */
@@ -142,6 +148,33 @@ export async function runImport(state: ImportState, deps: RunDeps): Promise<"don
     folder.last_uid = Math.max(folder.last_uid, e.meta.uid);
   };
 
+  /**
+   * Stores a group in one call. When that fails, stores each message alone,
+   * and skips one that fails alone too while the mailbox answers (null), so
+   * that one message the mailbox cannot store does not stop the import for
+   * good. When the mailbox itself fails, the error goes up and the run is
+   * tried again later.
+   */
+  const store = async (folder: SourceFolder, stored: { entry: Entry; item: ImportItem }[]): Promise<(ImportItemResult | null)[]> => {
+    try {
+      return await deps.mailbox.importMessages(stored.map((s) => s.item), deps.quotaBytes);
+    } catch (groupErr) {
+      console.warn("import: a group failed; storing its messages one at a time", folder.display, groupErr);
+    }
+    const results: (ImportItemResult | null)[] = [];
+    for (const s of stored) {
+      try {
+        results.push((await deps.mailbox.importMessages([s.item], deps.quotaBytes))[0]!);
+      } catch (err) {
+        // A question about no messages fails only when the mailbox does; then this message is not to blame.
+        await deps.mailbox.importExisting([]);
+        console.warn("import: skipping a message the mailbox could not store", folder.display, s.entry.meta.uid, err);
+        results.push(null);
+      }
+    }
+    return results;
+  };
+
   /** Downloads and stores a group of entries, in UID order. */
   const flush = async (folder: SourceFolder, group: Entry[]) => {
     const wanted = group.filter((e) => e.download);
@@ -181,12 +214,12 @@ export async function runImport(state: ImportState, deps: RunDeps): Promise<"don
         e.outcome = "skipped";
       }
     }
-    const results = stored.length ? await deps.mailbox.importMessages(stored.map((s) => s.item), deps.quotaBytes) : [];
+    const results = stored.length ? await store(folder, stored) : [];
     const unused: string[] = [];
     results.forEach((r, k) => {
       const s = stored[k]!;
-      s.entry.outcome = r.status === "stored" ? "imported" : r.status;
-      if (r.status !== "stored") unused.push(s.item.r2_key);
+      s.entry.outcome = r === null ? "skipped" : r.status === "stored" ? "imported" : r.status;
+      if (r?.status !== "stored") unused.push(s.item.r2_key);
     });
     if (unused.length) await deps.deleteRaw(unused);
     // Count up to the first message that did not fit; the rest wait for more room.

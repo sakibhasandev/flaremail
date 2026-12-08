@@ -93,7 +93,9 @@ Each person then creates an app password in the web inbox under **Settings → M
 
 ## Updating
 
-**A copy made with the Deploy button** updates itself. Once a day, its **Update flaremail** workflow merges in what changed in flaremail and commits it, and Workers Builds deploys the commit. The deploy applies any new D1 migrations, and each mailbox upgrades its own data when it next runs. If the update changed the proxy, **Admin → Mail apps** then offers **Update proxy**.
+**A copy made with the Deploy button** updates itself. Once a day, its **Update flaremail** workflow merges in the latest flaremail release and commits it, and Workers Builds deploys the commit. A release is a tag such as `v1.2.0`; changes on flaremail's `main` branch that are not released yet, and pre-releases such as `v1.2.0-rc.1`, are not taken. The deploy applies any new D1 migrations, and each mailbox upgrades its own data when it next runs. If the update changed the proxy, **Admin → Mail apps** then offers **Update proxy**.
+
+A deployment made before 2026-12-08 cannot take later versions: that version changed how the database and each mailbox store their data, and the deploy stops with an explanation and changes nothing. Stay on the version you have, or deploy flaremail again into a new D1 database and mailboxes. Mail is not carried over.
 
 - To update right away, open your copy on GitHub, go to **Actions → Update flaremail** and click **Run workflow**. To stop automatic updates, disable the workflow there.
 - Changes you made in your copy are kept. If flaremail changed the same lines, the workflow stops, names the files, and changes nothing; update by hand, below, to merge them.
@@ -109,7 +111,7 @@ git fetch https://github.com/sakibhasandev/flaremail.git main
 git show FETCH_HEAD:scripts/update-from-upstream.sh | bash
 ```
 
-It pushes the update to your copy, and Workers Builds deploys it. On a GitHub copy without the workflow, this also adds the workflow. If flaremail and your copy changed the same lines, it leaves the update in your working tree with conflict markers in those files, and prints the command that commits and pushes it once you have fixed them.
+It pushes the latest release to your copy, and Workers Builds deploys it. To update to something other than the latest release, put a tag or branch in `UPSTREAM_REF`, such as `UPSTREAM_REF=main`, before `bash`. On a GitHub copy without the workflow, this also adds the workflow. If flaremail and your copy changed the same lines, it leaves the update in your working tree with conflict markers in those files, and prints the command that commits and pushes it once you have fixed them.
 
 **Deployed from your machine** from a clone of this repository: `git pull && pnpm install && pnpm run deploy`.
 
@@ -139,11 +141,15 @@ Messages sent locally are written as `.eml` files under `.wrangler/tmp/`.
 | Command | Does |
 | --- | --- |
 | `pnpm dev:setup` | A fresh local Worker for trying setup, with a stand-in Cloudflare API. |
-| `pnpm test` | Worker tests in the Workers runtime (`apps/worker/test`). |
+| `pnpm test` | Worker tests in the Workers runtime (`apps/worker/test`) and the web inbox's unit tests. |
 | `pnpm check-types` | Type-checks every package. |
-| `pnpm build` | Builds the web inbox into `apps/web/dist`, which the Worker serves. |
+| `pnpm lint` | Lints every package with oxlint (`.oxlintrc.json`). |
+| `pnpm build` | Builds the web inbox into `apps/web/dist`, which the Worker serves, and the API reference into `apps/web/dist/docs`. |
+| `pnpm --filter @flaremail/web dev:docs` | The API reference on Vite, while you change `packages/api/src/routes.ts`. |
 | `pnpm --filter @flaremail/worker db:generate` | Writes migrations after a change to a schema (below). |
 | `cd apps/proxy && go test ./...` | Proxy tests. |
+
+Copies update to releases only (see Updating). To release, tag a commit on `main` with the next version and push the tag: `git tag v1.2.0 && git push origin v1.2.0`.
 
 ### Layout
 
@@ -153,9 +159,11 @@ apps/
     migrations/directory/   D1 migrations, from src/directory/schema.ts
     migrations/mailbox/     each mailbox object's migrations, from src/mailbox/schema.ts
   web/      the web inbox: React, TanStack Router and TanStack Query, built by Vite
+    docs/   the API reference at /docs/ (Scalar), and the OpenAPI document it shows
   proxy/    IMAP, POP3 and SMTP proxy in Go, shipped as a container
 packages/
-  api/      API request and response types shared by the Worker and the web inbox
+  api/      API request and response types shared by the Worker and the web inbox, and the
+            list of endpoints (src/routes.ts) that the API reference is built from
 docs/
   system-design.md   how and why
   api.md             HTTP API reference

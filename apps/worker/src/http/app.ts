@@ -57,6 +57,24 @@ const WEB_CSP = [
   "frame-ancestors 'none'",
 ].join("; ");
 
+/**
+ * The API reference's policy, on API hostnames. Its "Test request" sends the
+ * reader's API key, so the page may connect to this hostname only: nothing it
+ * loads can reach a third party, whatever the viewer's own settings say.
+ */
+const DOCS_CSP = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data:",
+  "font-src 'self' data:",
+  "connect-src 'self'",
+  "object-src 'none'",
+  "base-uri 'none'",
+  "form-action 'none'",
+  "frame-ancestors 'none'",
+].join("; ");
+
 function isWebHost(config: Config, hostname: string): boolean {
   return Boolean(config.webHostname) && hostname === config.webHostname;
 }
@@ -98,6 +116,30 @@ async function proxyFile(env: HonoEnv["Bindings"], config: Config, url: URL, met
     return res;
   }
   return null;
+}
+
+/**
+ * The API reference (apps/web/docs), at /docs/ on API hostnames without a credential: it
+ * describes the API, which is the same for every deployment, and holds nothing of this one.
+ * The web hostname serves it too, as one of the inbox's files.
+ */
+async function docsFile(env: HonoEnv["Bindings"], url: URL, request: Request): Promise<Response | null> {
+  if (request.method !== "GET" && request.method !== "HEAD") return null;
+  const path = url.pathname;
+  if (path === "/docs") return Response.redirect(new URL("/docs/", url).href, 301);
+  const page = path === "/docs/" || path === "/docs/index.html";
+  if (!page && path !== "/docs/openapi.json" && !path.startsWith("/docs/assets/")) return null;
+  const res = await env.ASSETS.fetch(request);
+  // A missing file gets the inbox's page from the single-page fallback.
+  if (!res.ok || (!page && res.headers.get("Content-Type")?.startsWith("text/html"))) {
+    return errorResponse(new ApiError(404, "not_found", "This deployment was built without the API reference."));
+  }
+  const headers = new Headers(res.headers);
+  headers.set("X-Content-Type-Options", "nosniff");
+  headers.set("Referrer-Policy", "no-referrer");
+  headers.set("X-Frame-Options", "DENY");
+  if (page) headers.set("Content-Security-Policy", DOCS_CSP);
+  return new Response(res.body, { status: res.status, headers });
 }
 
 /** Onboarding's routes that need no credential: where setup stands, and starting a setup session. */
@@ -150,13 +192,13 @@ app.use("*", async (c, next) => {
   }
 
   if (!isApi) {
-    const file = await proxyFile(c.env, config, url, c.req.method);
+    const file = (await proxyFile(c.env, config, url, c.req.method)) ?? (await docsFile(c.env, url, c.req.raw));
     if (file) return file;
     if (!config.setupComplete) {
       if (url.pathname === "/") return c.redirect("/onboarding", 302);
       return serveAsset(c.env, url, c.req.raw);
     }
-    if (url.pathname === "/") return c.json({ name: "flaremail", api: "/v1" });
+    if (url.pathname === "/") return c.json({ name: "flaremail", api: "/v1", docs: "/docs/" });
     if (BRAND_FILES.has(url.pathname) && SAFE_METHODS.has(c.req.method)) return serveAsset(c.env, url, c.req.raw);
     return errorResponse(new ApiError(404, "not_found", "No such endpoint."));
   }
