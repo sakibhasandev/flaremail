@@ -33,6 +33,92 @@
   --color-ok-soft: #ebfbee;
   --color-warn: #b45309;
   --color-warn-soft: #fff8e6;
+
+  /*
+   * Motion. Things that arrive ease out fast and settle; things that leave are
+   * quicker still, so the page never waits on an animation.
+   */
+  --ease-smooth: cubic-bezier(0.2, 0, 0, 1);
+  --ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
+  --ease-pop: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --animate-fade-in: fade-in 180ms var(--ease-smooth) backwards;
+  --animate-rise-in: rise-in 260ms var(--ease-smooth) backwards;
+  --animate-drop-in: drop-in 200ms var(--ease-smooth) backwards;
+  --animate-pop-in: pop-in 280ms var(--ease-pop) backwards;
+  /* A spinner that waits a moment before showing, so a quick load never flashes one. */
+  --animate-fade-in-late: fade-in 240ms var(--ease-smooth) 250ms backwards;
+}
+
+@keyframes fade-in {
+  from { opacity: 0; }
+}
+@keyframes rise-in {
+  from { opacity: 0; transform: translateY(8px); }
+}
+@keyframes drop-in {
+  from { opacity: 0; transform: translateY(-4px); }
+}
+@keyframes pop-in {
+  from { opacity: 0; transform: scale(0.4); }
+}
+@keyframes slide-in-from-right {
+  from { opacity: 0; transform: translateX(24px); }
+}
+@keyframes slide-in-from-left {
+  from { opacity: 0; transform: translateX(-24px); }
+}
+@keyframes slide-up {
+  from { opacity: 0; transform: translateY(32px); }
+}
+@keyframes zoom-in {
+  from { opacity: 0; transform: scale(0.96); }
+}
+/* The current inbox tab's underline grows from its middle. */
+@keyframes tab-underline {
+  from { transform: scaleX(0.2); opacity: 0; }
+}
+@keyframes fade-out {
+  to { opacity: 0; }
+}
+/* A side panel opening beside the page, which narrows to make room. */
+@keyframes panel-open {
+  from { width: 0; margin-left: 0; opacity: 0; }
+}
+@keyframes panel-close {
+  to { width: 0; margin-left: 0; opacity: 0; }
+}
+/* A panel sliding over the page from its right edge. */
+@keyframes enter-from-edge {
+  from { transform: translateX(100%); }
+}
+@keyframes leave-to-edge {
+  to { transform: translateX(100%); }
+}
+
+/* Motion is for orientation, not decoration: with reduced motion it is gone, but for spinners. */
+@media (prefers-reduced-motion: reduce) {
+  *:not(.animate-spin),
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    animation-delay: 0ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 1ms !important;
+    transition-delay: 0ms !important;
+    scroll-behavior: auto !important;
+  }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) {
+    animation: none !important;
+  }
+}
+
+/* A new theme or background fades in over the old one (lib/motion.ts). */
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation-duration: 320ms;
+  animation-timing-function: var(--ease-smooth);
 }
 
 :root[data-theme="dark"] {
@@ -95,6 +181,45 @@ body {
 
 /* A message row under the pointer lifts off the list, as in Gmail. */
 @layer components {
+  .mail-row {
+    transition:
+      background-color 120ms var(--ease-smooth),
+      box-shadow 120ms var(--ease-smooth);
+  }
+  /*
+   * Rows fade in as they arrive: a list as it loads, mail that comes in, and the
+   * list again when a message is closed. Only opacity, so nothing shifts under
+   * the pointer.
+   */
+  .mail-list .mail-row {
+    animation: fade-in 200ms var(--ease-smooth) backwards;
+  }
+
+  /*
+   * A page's sections rise into place one after another when it opens, and a
+   * section that appears later (a list once it loads) rises in by itself.
+   */
+  .page-enter > * {
+    animation: rise-in 300ms var(--ease-smooth) backwards;
+  }
+  .page-enter > :nth-child(2) { animation-delay: 40ms; }
+  .page-enter > :nth-child(3) { animation-delay: 80ms; }
+  .page-enter > :nth-child(4) { animation-delay: 120ms; }
+  .page-enter > :nth-child(n + 5) { animation-delay: 160ms; }
+
+  /*
+   * The setup steps: as one opens (data-entering), the next comes in from the right
+   * and the one before from the left. Back and Continue stay put.
+   */
+  .step-enter[data-entering] > :not([data-step-footer]) {
+    animation: slide-in-from-right 320ms var(--ease-smooth) backwards;
+  }
+  .step-enter[data-entering="back"] > :not([data-step-footer]) {
+    animation-name: slide-in-from-left;
+  }
+  .step-enter[data-entering] > :nth-child(3) { animation-delay: 30ms; }
+  .step-enter[data-entering] > :nth-child(n + 4) { animation-delay: 60ms; }
+
   @media (hover: hover) {
     .mail-row:hover {
       box-shadow:
@@ -257,6 +382,23 @@ body {
   }
 }
 
+/* A <details> slides open and shut where the browser can animate to its content's height. */
+@supports selector(::details-content) {
+  details {
+    interpolate-size: allow-keywords;
+  }
+  details::details-content {
+    block-size: 0;
+    overflow-y: clip;
+    transition:
+      block-size 240ms var(--ease-smooth),
+      content-visibility 240ms allow-discrete;
+  }
+  details[open]::details-content {
+    block-size: auto;
+  }
+}
+
 /* What a search found, in its results and in a message opened from them, as in Gmail. */
 .search-hit {
   background: #fde293;
@@ -319,12 +461,22 @@ body {
   color: #202124;
   border-radius: 18px 18px 0 0;
   box-shadow: 0 8px 40px #0005, 0 2px 8px #0003;
+  /*
+   * It slides up into its corner when it opens, and folds down to its title bar
+   * when minimized. Docked and minimized share the animation, so moving between
+   * them only resizes; an expanded window zooms in over the page.
+   */
+  animation: slide-up 280ms var(--ease-smooth) backwards;
+  transition:
+    width 240ms var(--ease-smooth),
+    height 240ms var(--ease-smooth);
 }
 .compose-window[data-mode="expanded"] {
   inset: 5dvh 6vw;
   width: auto;
   height: auto;
   border-radius: 20px;
+  animation: zoom-in 220ms var(--ease-smooth) backwards;
 }
 .compose-window[data-mode="min"] { width: min(330px, 94vw); height: 40px; }
 .compose-window[data-mode="min"] > :not([data-compose-header]) { display: none; }
@@ -368,6 +520,20 @@ body {
 }
 
 @media (min-width: 48rem) {
+  /*
+   * Once the sidebar has been folded or unfolded, it slides between its widths,
+   * and the names fade back in as it opens. Not before: the names would fade in
+   * on every page that draws the sidebar.
+   */
+  #sidebar {
+    overflow-x: clip;
+  }
+  #sidebar[data-animate] {
+    transition: width 220ms var(--ease-smooth);
+  }
+  #sidebar[data-animate][data-collapsed="false"] .sidebar-label {
+    animation: fade-in 200ms var(--ease-smooth) 60ms backwards;
+  }
   #sidebar[data-collapsed="true"] {
     width: 4rem;
     .sidebar-label { display: none; }

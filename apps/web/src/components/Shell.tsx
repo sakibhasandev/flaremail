@@ -92,9 +92,12 @@ export function Shell({
   const [collapsed, setCollapsed] = useState(
     () => sidebarPreference.get() === "collapsed",
   );
+  // The sidebar animates its width only once it is folded or unfolded here (index.css).
+  const [toggled, setToggled] = useState(false);
   const toggleSidebar = () => {
     sidebarPreference.set(collapsed ? "expanded" : "collapsed");
     setCollapsed(!collapsed);
+    setToggled(true);
   };
   const pathname = useRouterState({ select: (s) => s.location.pathname });
   const [lastPath, setLastPath] = useState(pathname);
@@ -115,6 +118,7 @@ export function Shell({
           <aside
             id="sidebar"
             data-collapsed={collapsed}
+            data-animate={toggled || undefined}
             className="app-chrome flex w-64 shrink-0 flex-col"
           >
             <div className="sidebar-header chrome-title flex h-16 shrink-0 items-center gap-1 px-3">
@@ -182,7 +186,7 @@ export function Shell({
             {header && <div className="flex bg-bg px-3 pb-2">{header}</div>}
           </>
         )}
-        <div className="flex min-h-0 flex-1 md:mr-3 md:mb-3 md:gap-3">
+        <div className="flex min-h-0 flex-1 md:mr-3 md:mb-3">
           <div className="app-pane flex min-h-0 min-w-0 flex-1 md:overflow-hidden md:rounded-2xl md:bg-surface">{children}</div>
           <QuickSettingsPanel wide={wide} />
         </div>
@@ -193,7 +197,7 @@ export function Shell({
 }
 
 const barButton =
-  "grid size-10 shrink-0 place-items-center rounded-full text-muted hover:bg-hover hover:text-fg";
+  "grid size-10 shrink-0 place-items-center rounded-full text-muted transition-[color,background-color,scale] duration-150 ease-smooth hover:bg-hover hover:text-fg active:scale-90";
 
 /** Settings, Admin and the account menu, at the end of the top bar. */
 function AccountBar() {
@@ -231,7 +235,7 @@ function AccountMenu() {
         <Tip label={mailbox ? `${mailbox.display_name} · ${mailbox.addresses[0] ?? ""}` : email}>
           <MenuTrigger
             aria-label={`Account: ${email}`}
-            className="ml-1 grid size-10 place-items-center rounded-full hover:bg-hover data-popup-open:bg-hover"
+            className="ml-1 grid size-10 place-items-center rounded-full transition-[background-color,scale] duration-150 ease-smooth hover:bg-hover active:scale-95 data-popup-open:bg-hover"
           >
             <Avatar name={email} size="sm" />
           </MenuTrigger>
@@ -275,7 +279,8 @@ function AccountMenu() {
   );
 }
 
-const navItem = "sidebar-item group flex h-8 items-center gap-[18px] rounded-r-full pr-4 pl-[26px] text-sm text-fg hover:bg-hover";
+const navItem =
+  "sidebar-item group flex h-8 items-center gap-[18px] rounded-r-full pr-4 pl-[26px] text-sm text-fg transition-colors duration-150 ease-smooth hover:bg-hover";
 
 /** A link in a settings or admin sidebar, shaped like the mail sidebar's folders. */
 export function NavLink({

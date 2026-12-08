@@ -12,7 +12,7 @@ import { AlertTriangle, CheckCircle2, ExternalLink, Globe, Plus, Trash2, Users, 
 import { api } from "../lib/api";
 import { useDebounced } from "../lib/debounce";
 import { zonesQuery } from "../lib/queries";
-import { TAB_CATEGORIES, defaultsOfLook, lookOfDefaults, paintLook } from "../lib/display";
+import { TAB_CATEGORIES, defaultsOfLook, lookOfDefaults, previewLook } from "../lib/display";
 import { isEmail, isLocalPart, newPerson, suggestLocal, TOKEN_URL, type Plan } from "../lib/onboarding";
 import { CATEGORY_META } from "./categories";
 import { DensityOptions, InboxTypeOptions, ReadingPaneOptions, ThemeOptions } from "./DisplaySettings";
@@ -550,7 +550,7 @@ export function ThemeStep({ plan, update }: StepProps) {
         onChange={(v) => {
           const next = { ...plan.defaults, ...defaultsOfLook(v.look, v.pane) };
           update({ defaults: next });
-          paintLook(next.background, next.theme);
+          previewLook(next.background, next.theme);
         }}
       />
     </>

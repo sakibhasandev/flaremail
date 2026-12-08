@@ -1,6 +1,6 @@
-import { Fragment, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Component, Fragment, Suspense, useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
 import { createFileRoute, Link, useNavigate, type ErrorComponentProps } from "@tanstack/react-router";
-import { useInfiniteQuery, useMutation, useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, useQueryErrorResetBoundary, useSuspenseQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
   Archive,
@@ -57,7 +57,7 @@ import { api } from "../../../../lib/api";
 import { displayName, findFolder, formatBytes, fullDate, hasFlag, listDate, folderLabel, folderSlug } from "../../../../lib/format";
 import { showImagesByDefault, trustedImageSenders } from "../../../../lib/prefs";
 import { useHotkeys } from "../../../../lib/hotkeys";
-import { HtmlBody, TextBody, RemoteImagesBanner, cidResolver, countBlocked } from "../../../../components/MessageBody";
+import { BodySkeleton, HtmlBody, TextBody, RemoteImagesBanner, cidResolver } from "../../../../components/MessageBody";
 import { MoveMenu } from "../../../../components/MoveMenu";
 import { detailOption, useUnsubscribe } from "../../../../components/Unsubscribe";
 import { FileIcon } from "../../../../components/FileIcon";
@@ -69,7 +69,6 @@ import {
   cx,
   ErrorBox,
   IconButton,
-  Loading,
   Menu,
   MenuItem,
   MenuLinkItem,
@@ -103,58 +102,162 @@ function ReaderError({ error, reset }: ErrorComponentProps) {
   );
 }
 
+/**
+ * The open message. Its frame (the way back, and the pager) shows at once; the message
+ * itself suspends while it loads, in a boundary of its own, so opening one, however large,
+ * answers the click straight away with what the list already knows of it, rather than
+ * leaving the page as it was until the message is ready.
+ */
 function Reader() {
   const { mailboxId, folder: slug, messageId: id } = Route.useParams();
   const navigate = useNavigate();
   const search = Route.useSearch();
   const { data: folders } = useSuspenseQuery(foldersQuery(mailboxId));
   const pager = useListPager(mailboxId, slug, id, folders);
-  const message = useQuery(messageQuery(mailboxId, id));
-  const thread = useQuery({ ...threadQuery(mailboxId, message.data?.thread_id ?? ""), enabled: message.data !== undefined });
+  const { reset } = useQueryErrorResetBoundary();
+  const close = () => void navigate({ to: "/mail/$mailboxId/$folder", params: { mailboxId, folder: slug }, search });
+  // Escape goes back while the message loads too; the message adds the other shortcuts.
+  useHotkeys({ Escape: close });
+
+  // The messages either side load in the background, so the pager and j and k open them at once.
+  const qc = useQueryClient();
+  const neighbors = pager.neighbors.join(",");
+  useEffect(() => {
+    for (const next of neighbors ? neighbors.split(",") : []) void qc.prefetchQuery(messageQuery(mailboxId, next));
+  }, [qc, mailboxId, neighbors]);
+
+  return (
+    // Keyed, so each message gets a new boundary: one that shows its stand-in at once,
+    // where an old one would keep the last message on screen while this one loads.
+    <MessageBoundary
+      key={id}
+      fallback={(error, retry) => (
+        <ReaderFrame close={close} pager={pager}>
+          <div className="p-6">
+            <ErrorBox
+              error={error}
+              title="This message could not be opened."
+              onRetry={() => {
+                reset();
+                retry();
+              }}
+            />
+          </div>
+        </ReaderFrame>
+      )}
+    >
+      <Suspense fallback={<ReaderSkeleton close={close} pager={pager} />}>
+        <OpenMessage mailboxId={mailboxId} id={id} folders={folders} pager={pager} close={close} />
+      </Suspense>
+    </MessageBoundary>
+  );
+}
+
+/** Catches a message that cannot be loaded, leaving the reader's frame and the list in place. */
+class MessageBoundary extends Component<
+  { fallback: (error: unknown, retry: () => void) => ReactNode; children: ReactNode },
+  { error: { value: unknown } | null }
+> {
+  state: { error: { value: unknown } | null } = { error: null };
+  static getDerivedStateFromError(error: unknown) {
+    return { error: { value: error } };
+  }
+  render() {
+    const { error } = this.state;
+    return error ? this.props.fallback(error.value, () => this.setState({ error: null })) : this.props.children;
+  }
+}
+
+/** The way back to the list and the pager, above whatever the reader shows. */
+function ReaderFrame({ close, pager, children }: { close: () => void; pager: ReturnType<typeof useListPager>; children: ReactNode }) {
+  return (
+    <div className="flex h-full flex-col">
+      <div className="flex min-h-12 shrink-0 items-center gap-0.5 px-2 py-1">
+        <IconButton round label="Back to list" onClick={close}>
+          <ArrowLeft className="size-5" />
+        </IconButton>
+        <ListPager pager={pager} />
+      </div>
+      {children}
+    </div>
+  );
+}
+
+/** The reader while its message loads: its subject and sender as the list has them, and lines for its text. */
+function ReaderSkeleton({ close, pager }: { close: () => void; pager: ReturnType<typeof useListPager> }) {
+  const m = pager.current;
+  const bar = "block animate-pulse rounded-full bg-subtle";
+  return (
+    <ReaderFrame close={close} pager={pager}>
+      <div className="reader-paper flex min-h-0 flex-1 flex-col">
+        <div aria-busy="true" aria-label="Loading message" className="scroll-pane min-h-0 flex-1 animate-fade-in px-3 pb-5 sm:px-5">
+          <div className="pt-5 pb-3 sm:ml-13">
+            {m ? (
+              <p className="text-[22px] leading-snug wrap-anywhere">{m.subject || "(no subject)"}</p>
+            ) : (
+              <span className={cx(bar, "my-1.5 h-5 w-2/3")} />
+            )}
+          </div>
+          <div className="flex items-start gap-4 pt-4 pb-2">
+            {m ? <Avatar name={displayName(m.from)} /> : <span className="size-9 shrink-0 animate-pulse rounded-full bg-subtle" />}
+            <div className="flex min-w-0 flex-1 flex-col gap-2 pt-0.5">
+              {m ? <span className="truncate font-semibold">{displayName(m.from)}</span> : <span className={cx(bar, "h-3.5 w-40")} />}
+              <span className={cx(bar, "h-3 w-24")} />
+            </div>
+            {m && <span className="shrink-0 text-xs text-muted">{listDate(m.date ?? m.received_at)}</span>}
+          </div>
+          <BodySkeleton className="sm:ml-13" />
+        </div>
+      </div>
+    </ReaderFrame>
+  );
+}
+
+function OpenMessage({
+  mailboxId,
+  id,
+  folders,
+  pager,
+  close,
+}: {
+  mailboxId: string;
+  id: string;
+  folders: Folder[];
+  pager: ReturnType<typeof useListPager>;
+  close: () => void;
+}) {
+  const navigate = useNavigate();
+  const search = Route.useSearch();
+  const message = useSuspenseQuery(messageQuery(mailboxId, id));
+  const m = message.data;
+  const thread = useQuery(threadQuery(mailboxId, m.thread_id));
   const actions = useMessageActions(mailboxId, folders);
 
-  const close = () =>
-    void navigate({ to: "/mail/$mailboxId/$folder", params: { mailboxId, folder: slug }, search });
-
-  const m = message.data;
-  const folder = m ? folders.find((f) => f.id === m.folder_id) : undefined;
+  const folder = folders.find((f) => f.id === m.folder_id);
   // What Archive, Delete and Move act on: the conversation's messages in this message's folder, as in Gmail.
-  const inFolder = useMemo(() => (m ? (thread.data ?? []).filter((t) => t.folder_id === m.folder_id) : []), [m, thread.data]);
-  const ids = m ? [m.id, ...inFolder.map((t) => t.id).filter((x) => x !== m.id)] : [];
+  const inFolder = useMemo(() => (thread.data ?? []).filter((t) => t.folder_id === m.folder_id), [m, thread.data]);
+  const ids = [m.id, ...inFolder.map((t) => t.id).filter((x) => x !== m.id)];
   useMarkRead(m, inFolder, actions, { message: !message.isFetching, thread: thread.isSuccess && !thread.isFetching });
 
-  const compose = (mode: ComposeMode) => {
-    if (!m) return;
+  const compose = (mode: ComposeMode) =>
     void navigate({
       to: "/mail/$mailboxId/compose",
       params: { mailboxId },
       search: mode === "forward" ? { forward: m.id } : { reply: m.id, all: mode === "all" ? true : undefined },
     });
-  };
 
   useHotkeys({
-    Escape: close,
     r: () => compose("reply"),
     a: () => compose("all"),
     f: () => compose("forward"),
-    e: () => m && folder?.role !== "archive" && void actions.archive(ids).then(close),
-    "#": () => m && void actions.remove(ids, folder).then(close),
-    s: () => m && actions.setFlagged([m.id], !hasFlag(m.flags, "\\Flagged")),
+    e: () => folder?.role !== "archive" && void actions.archive(ids).then(close),
+    "#": () => void actions.remove(ids, folder).then(close),
+    s: () => actions.setFlagged([m.id], !hasFlag(m.flags, "\\Flagged")),
     u: () => {
-      if (!m) return;
       actions.setRead([m.id], false);
       close();
     },
   });
-
-  if (message.isPending) return <Loading />;
-  if (message.isError || !m) {
-    return (
-      <div className="p-6">
-        <ErrorBox error={message.error} title="This message could not be opened." onRetry={() => void message.refetch()} />
-      </div>
-    );
-  }
 
   return (
     <div className="flex h-full flex-col">
@@ -163,7 +266,7 @@ function Reader() {
       </ReaderToolbar>
 
       <div className="reader-paper flex min-h-0 flex-1 flex-col">
-        <div key={m.id} className="reader-content scroll-pane min-h-0 flex-1 px-3 pb-5 sm:px-5">
+        <div key={m.id} className="reader-content scroll-pane min-h-0 flex-1 animate-rise-in px-3 pb-5 sm:px-5">
           {/* Opened from search results, the message marks what the search found, as in Gmail. */}
           <HighlightSearch q={search.q}>
             <Conversation mailboxId={mailboxId} message={m} folder={folder} thread={thread.data ?? []} folders={folders} />
@@ -254,7 +357,10 @@ function useListPager(mailboxId: string, slug: string, id: string, folders: Fold
       : (listFolder?.total ?? items.length);
   const hasNext =
     !first.isFetchingNextPage && !rest.isFetchingNextPage && (items[position + 1] !== undefined || (position >= 0 && section.hasNextPage));
-  return { position, total, go, hasNext };
+  /** The open message's row in the list, and the rows either side, to load ahead. */
+  const current = position >= 0 ? items[position] : undefined;
+  const neighbors = [items[position - 1], items[position + 1]].filter((x): x is MessageSummary => x !== undefined && position >= 0).map((x) => x.id);
+  return { position, total, go, hasNext, current, neighbors };
 }
 
 function ListPager({ pager }: { pager: ReturnType<typeof useListPager> }) {
@@ -356,7 +462,7 @@ function ComposeButton({ icon, label, onClick }: { icon: React.ReactNode; label:
   return (
     <PlainButton
       onClick={onClick}
-      className="inline-flex h-9 items-center gap-2 rounded-full border border-line-strong px-4 text-sm font-medium hover:bg-subtle"
+      className="inline-flex h-9 items-center gap-2 rounded-full border border-line-strong px-4 text-sm font-medium transition-[background-color,scale] duration-150 ease-smooth hover:bg-subtle active:scale-[0.97]"
     >
       {icon}
       {label}
@@ -490,7 +596,7 @@ function FoldedMessages({ count, onOpen }: { count: number; onOpen: () => void }
       className="group relative flex w-full items-center py-3 text-left"
     >
       <span aria-hidden className="absolute inset-x-0 top-1/2 h-1 -translate-y-1/2 border-y border-line" />
-      <span className="relative grid size-9 place-items-center rounded-full border border-line-strong bg-surface text-sm text-muted tabular-nums group-hover:bg-subtle group-hover:text-fg">
+      <span className="relative grid size-9 place-items-center rounded-full border border-line-strong bg-surface text-sm text-muted tabular-nums transition-[color,background-color,scale] duration-150 ease-smooth group-hover:scale-105 group-hover:bg-subtle group-hover:text-fg">
         {count}
       </span>
     </PlainButton>
@@ -513,14 +619,18 @@ function ThreadItem({
 }) {
   const detail = useQuery({ ...messageQuery(mailboxId, summary.id), enabled: open });
   if (open && detail.data) {
-    return <MessageCard mailboxId={mailboxId} message={detail.data} folders={folders} expanded onCollapse={() => onOpenChange(false)} />;
+    return (
+      <div className="animate-fade-in">
+        <MessageCard mailboxId={mailboxId} message={detail.data} folders={folders} expanded onCollapse={() => onOpenChange(false)} />
+      </div>
+    );
   }
   const folder = folders.find((f) => f.id === summary.folder_id);
   return (
     <PlainButton
       onClick={() => onOpenChange(true)}
       // The fold's own rules stand in for the line above it.
-      className="flex w-full items-center gap-4 border-b border-line py-4 text-left hover:bg-subtle [&:has(+[data-fold])]:border-b-transparent"
+      className="flex w-full animate-fade-in items-center gap-4 border-b border-line py-4 text-left transition-colors duration-150 ease-smooth hover:bg-subtle [&:has(+[data-fold])]:border-b-transparent"
     >
       <Avatar name={displayName(summary.from)} />
       <span className="min-w-0 flex-1">
@@ -681,8 +791,10 @@ function MessageCard({
   const [showImages, setShowImages] = useState(
     () => !heldBack && (showImagesByDefault() || (sender !== "" && trustedImageSenders.has(sender))),
   );
+  // Showing images prepares the body again; the one without them stays until that is done.
+  const [showingImages, startShowingImages] = useTransition();
+  const showImagesNow = () => startShowingImages(() => setShowImages(true));
   const cidUrl = useMemo(() => cidResolver(base, m.attachments), [base, m.attachments]);
-  const blocked = useMemo(() => (m.html && !showImages ? countBlocked(m.html) : 0), [m.html, showImages]);
   const recipients = useRecipients(mailboxId, [...m.to, ...m.cc]);
   // Inline images the HTML already shows are not listed again as attachments.
   const listed = m.attachments.filter((a) => !(a.content_id && m.html?.includes(`cid:${a.content_id}`)));
@@ -727,22 +839,32 @@ function MessageCard({
             </span>
           </div>
         )}
-        {blocked > 0 && !showImages && (
-          <RemoteImagesBanner
-            reason={heldBack ?? "setting"}
-            onShow={() => setShowImages(true)}
-            onAlways={
-              heldBack || !sender
-                ? undefined
-                : () => {
-                    trustedImageSenders.add(sender);
-                    setShowImages(true);
+        {m.html ? (
+          <HtmlBody
+            html={m.html}
+            cacheKey={`${mailboxId}/${m.id}`}
+            allowRemote={showImages}
+            cidUrl={cidUrl}
+            attachmentsPath={`${base}/attachments/`}
+            // Preparing the body counts the remote images it hides; with them shown, there are none.
+            banner={(blocked) =>
+              blocked > 0 && (
+                <RemoteImagesBanner
+                  reason={heldBack ?? "setting"}
+                  onShow={showImagesNow}
+                  showing={showingImages}
+                  onAlways={
+                    heldBack || !sender
+                      ? undefined
+                      : () => {
+                          trustedImageSenders.add(sender);
+                          showImagesNow();
+                        }
                   }
+                />
+              )
             }
           />
-        )}
-        {m.html ? (
-          <HtmlBody html={m.html} allowRemote={showImages} cidUrl={cidUrl} attachmentsPath={`${base}/attachments/`} />
         ) : m.text ? (
           <TextBody text={m.text} />
         ) : (

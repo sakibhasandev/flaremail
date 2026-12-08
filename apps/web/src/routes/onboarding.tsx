@@ -127,9 +127,9 @@ function Centered({
     <div className="app-backdrop scroll-pane flex h-full flex-col items-center overflow-auto px-4 py-10 sm:py-14">
       <div className="my-auto flex w-full max-w-lg flex-col items-center">
         <Brand className="app-chrome mb-7" />
-        <Card className="w-full overflow-hidden shadow-lg">
+        <Card className="w-full animate-rise-in overflow-hidden shadow-lg">
           <div className="p-6 sm:p-8">
-            <div className="mb-5">
+            <div className="mb-5 animate-pop-in [animation-delay:120ms]">
               <IconTile tone={tone}>{icon}</IconTile>
             </div>
             <h1 className="mb-2 text-[26px] leading-9 font-normal tracking-tight">{title}</h1>
@@ -214,7 +214,7 @@ function Connect() {
           </Button>
           <details className="group text-[13px]">
             <summary className="flex cursor-pointer list-none items-center gap-1 font-medium text-accent hover:underline [&::-webkit-details-marker]:hidden">
-              <ChevronRight className="size-4 transition-transform group-open:rotate-90" aria-hidden />
+              <ChevronRight className="size-4 transition-transform duration-200 ease-smooth group-open:rotate-90" aria-hidden />
               Lost the token?
             </summary>
             <div className="mt-3 pl-1">
@@ -281,6 +281,19 @@ function Wizard({ setup, onFinished }: { setup: OnboardingSetup; onFinished: (ur
     paintLook(plan.defaults.background, plan.defaults.theme);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
+
+  // A step slides in from the side it is on: the next from the right, the one before from the left (index.css).
+  const [entering, setEntering] = useState<{ index: number; direction: "forward" | "back" } | null>({ index, direction: "forward" });
+  const [lastIndex, setLastIndex] = useState(index);
+  if (lastIndex !== index) {
+    setLastIndex(index);
+    setEntering({ index, direction: index > lastIndex ? "forward" : "back" });
+  }
+  useEffect(() => {
+    if (!entering) return;
+    const timer = setTimeout(() => setEntering(null), 450);
+    return () => clearTimeout(timer);
+  }, [entering]);
 
   // A new step starts at its top, with its title focused for screen readers.
   const pane = useRef<HTMLDivElement>(null);
@@ -379,13 +392,16 @@ function Wizard({ setup, onFinished }: { setup: OnboardingSetup; onFinished: (ur
           </div>
           <div className="flex gap-1" aria-hidden>
             {STEPS.map((s, i) => (
-              <span key={s.id} className={cx("h-1 flex-1 rounded-full transition-colors", i <= index ? "bg-accent" : "bg-line")} />
+              <span key={s.id} className={cx("h-1 flex-1 rounded-full transition-colors duration-300 ease-smooth", i <= index ? "bg-accent" : "bg-line")} />
             ))}
           </div>
         </div>
         <div className="app-pane flex min-h-0 flex-1 md:overflow-hidden md:rounded-2xl md:bg-surface">
           <div ref={pane} className="pane-solid scroll-pane flex-1 bg-surface">
-            <div className="mx-auto flex min-h-full w-full max-w-2xl flex-col px-4 pt-6 sm:px-8 sm:pt-12">
+            <div
+              data-entering={entering?.direction}
+              className="step-enter mx-auto flex min-h-full w-full max-w-2xl flex-col px-4 pt-6 sm:px-8 sm:pt-12"
+            >
               <p className="mb-2 hidden text-[13px] font-medium text-accent md:block">
                 Step {index + 1} of {STEPS.length}
               </p>
@@ -443,7 +459,10 @@ function StepLink({
       {!last && (
         <span
           aria-hidden
-          className={cx("absolute top-9 left-[23.5px] h-[calc(100%-30px)] w-px", mark === "done" ? "bg-accent" : "bg-line-strong/60")}
+          className={cx(
+            "absolute top-9 left-[23.5px] h-[calc(100%-30px)] w-px transition-colors duration-300 ease-smooth",
+            mark === "done" ? "bg-accent" : "bg-line-strong/60",
+          )}
         />
       )}
       <button
@@ -452,13 +471,13 @@ function StepLink({
         onClick={onClick}
         aria-current={current ? "step" : undefined}
         className={cx(
-          "relative flex w-full items-start gap-3 rounded-2xl px-3 py-2 text-left text-sm transition-colors",
+          "relative flex w-full items-start gap-3 rounded-2xl px-3 py-2 text-left text-sm transition-colors duration-200 ease-smooth",
           current ? "bg-selected" : mark === "locked" ? "cursor-default" : "hover:bg-hover",
         )}
       >
         <span
           className={cx(
-            "grid size-6 shrink-0 place-items-center rounded-full text-xs font-medium transition-colors",
+            "grid size-6 shrink-0 place-items-center rounded-full text-xs font-medium transition-[color,background-color,border-color] duration-200 ease-smooth",
             mark === "done" && "bg-accent text-accent-fg",
             current && "border-2 border-accent bg-bg text-accent",
             mark === "attention" && "border border-warn bg-bg text-warn",
@@ -467,16 +486,16 @@ function StepLink({
           )}
         >
           {mark === "done" ? (
-            <Check className="size-3.5" aria-label="Done" />
+            <Check className="size-3.5 animate-pop-in" aria-label="Done" />
           ) : mark === "attention" ? (
-            <AlertTriangle className="size-3.5" aria-label="Needs a look" />
+            <AlertTriangle className="size-3.5 animate-pop-in" aria-label="Needs a look" />
           ) : (
             number
           )}
         </span>
         <span className="flex min-w-0 flex-1 flex-col pt-0.5">
           <span className={cx("leading-5", current && "font-medium", mark === "locked" && "text-faint")}>{title}</span>
-          {sub && <span className={cx("truncate text-xs leading-4", mark === "attention" ? "text-warn" : "text-muted")}>{sub}</span>}
+          {sub && <span className={cx("animate-drop-in truncate text-xs leading-4", mark === "attention" ? "text-warn" : "text-muted")}>{sub}</span>}
         </span>
       </button>
     </li>
@@ -486,7 +505,7 @@ function StepLink({
 /** Back and the step's main button, kept in view at the bottom of the pane while a long step scrolls. */
 function StepFooter({ onBack, backDisabled, children }: { onBack?: () => void; backDisabled?: boolean; children: ReactNode }) {
   return (
-    <div className="pointer-events-none sticky bottom-0 z-10 -mx-4 mt-auto px-4 sm:-mx-8 sm:px-8">
+    <div data-step-footer className="pointer-events-none sticky bottom-0 z-10 -mx-4 mt-auto px-4 sm:-mx-8 sm:px-8">
       <div className="h-10 bg-linear-to-b from-transparent to-surface" />
       <div className="pointer-events-auto flex items-center justify-between gap-3 border-t border-line bg-surface py-4">
         {onBack ? (
@@ -550,7 +569,7 @@ function Summary({
             <PlainButton
               onClick={() => onEdit(r.step)}
               aria-label={`Change ${r.label.toLowerCase()}`}
-              className="shrink-0 rounded-md px-2 py-1 text-[13px] font-medium text-accent hover:bg-hover"
+              className="shrink-0 rounded-md px-2 py-1 text-[13px] font-medium text-accent transition-colors duration-150 hover:bg-hover"
             >
               Change
             </PlainButton>
@@ -641,7 +660,7 @@ function SetUp({
         {started && (
           <div className="mb-5 h-1.5 overflow-hidden rounded-full bg-subtle" aria-hidden>
             <div
-              className={cx("h-full rounded-full transition-[width] duration-500", failedAt >= 0 ? "bg-danger" : "bg-accent")}
+              className={cx("h-full rounded-full transition-[width,background-color] duration-500 ease-smooth", failedAt >= 0 ? "bg-danger" : "bg-accent")}
               style={{ width: `${(doneCount / tasks.length) * 100}%` }}
             />
           </div>
@@ -656,20 +675,23 @@ function SetUp({
                     aria-hidden
                     className={cx(
                       "absolute top-6 bottom-0 left-[9.5px] w-px",
+                      "transition-colors duration-300 ease-smooth",
                       s.state === "done" || s.state === "warning" ? "bg-ok/60" : "bg-line",
                     )}
                   />
                 )}
-                <span className="relative grid size-5 shrink-0 place-items-center bg-surface">{TASK_ICONS[s.state]}</span>
+                <span key={s.state} className="relative grid size-5 shrink-0 animate-pop-in place-items-center bg-surface">
+                  {TASK_ICONS[s.state]}
+                </span>
                 <span className="min-w-0 flex-1 text-sm">
                   <span className={cx(s.state === "waiting" && "text-muted", s.state === "running" && "font-medium")}>{t.label}</span>
                   {s.detail &&
                     (s.state === "failed" ? (
-                      <span role="alert" className="mt-1.5 block rounded-md bg-danger-soft px-3 py-2 text-[13px] break-words text-danger">
+                      <span role="alert" className="mt-1.5 block animate-drop-in rounded-md bg-danger-soft px-3 py-2 text-[13px] break-words text-danger">
                         {s.detail}
                       </span>
                     ) : (
-                      <span className={cx("mt-0.5 block text-[13px] break-words", s.state === "warning" ? "text-warn" : "text-muted")}>
+                      <span className={cx("mt-0.5 block animate-drop-in text-[13px] break-words", s.state === "warning" ? "text-warn" : "text-muted")}>
                         {s.detail}
                       </span>
                     ))}

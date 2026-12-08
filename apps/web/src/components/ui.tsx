@@ -23,6 +23,7 @@ import type { UseQueryResult } from "@tanstack/react-query";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Button as BaseButton } from "@base-ui/react/button";
 import { Checkbox as BaseCheckbox } from "@base-ui/react/checkbox";
+import { Collapsible } from "@base-ui/react/collapsible";
 import { CheckboxGroup } from "@base-ui/react/checkbox-group";
 import { Dialog as BaseDialog } from "@base-ui/react/dialog";
 import { Field as BaseField } from "@base-ui/react/field";
@@ -46,7 +47,7 @@ export const PopupTheme = createContext<string | undefined>(undefined);
 
 /** The panel of a menu, select or popover. */
 const popupClass =
-  "rounded-lg border border-line bg-surface py-1 text-fg shadow-lg outline-none transition-[opacity,scale] duration-100 origin-(--transform-origin) data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0";
+  "rounded-lg border border-line bg-surface py-1 text-fg shadow-lg outline-none transition-[opacity,scale] duration-150 ease-smooth origin-(--transform-origin) data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0 data-ending-style:duration-100";
 
 const itemClass =
   "flex w-full cursor-default items-center gap-2 px-3 py-1.5 text-left text-sm outline-none select-none data-highlighted:bg-hover data-disabled:opacity-40";
@@ -66,7 +67,7 @@ type ButtonProps = Omit<BaseButton.Props, "className"> & { className?: string };
 
 function buttonClass(variant: Variant, size: "sm" | "md", className?: string): string {
   return cx(
-    "inline-flex items-center justify-center gap-1.5 rounded-md border font-medium whitespace-nowrap transition-colors data-disabled:cursor-not-allowed data-disabled:opacity-50",
+    "inline-flex items-center justify-center gap-1.5 rounded-md border font-medium whitespace-nowrap transition-[color,background-color,border-color,opacity,scale] duration-150 ease-smooth active:not-data-disabled:scale-[0.97] data-disabled:cursor-not-allowed data-disabled:opacity-50",
     size === "sm" ? "h-7 px-2.5 text-[13px]" : "h-8.5 px-3.5 text-sm",
     VARIANTS[variant],
     className,
@@ -133,7 +134,7 @@ export function Tip({
         <Tooltip.Positioner side={side} sideOffset={6} className="z-60">
           <Tooltip.Popup
             className={cx(
-              "max-w-72 rounded-md bg-fg px-2 py-1 text-xs font-medium text-surface shadow-md transition-opacity duration-100 data-starting-style:opacity-0 data-ending-style:opacity-0 data-instant:duration-0",
+              "max-w-72 origin-(--transform-origin) rounded-md bg-fg px-2 py-1 text-xs font-medium text-surface shadow-md transition-[opacity,scale] duration-150 ease-smooth data-starting-style:scale-90 data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-75 data-instant:duration-0",
               theme,
             )}
           >
@@ -173,7 +174,7 @@ export function IconButton({
     className: cx(
       "inline-flex size-8 shrink-0 items-center justify-center text-muted",
       round ? "rounded-full" : "rounded-md",
-      "transition-colors hover:bg-hover hover:text-fg data-disabled:cursor-not-allowed data-disabled:opacity-40 data-pressed:text-accent",
+      "transition-[color,background-color,scale] duration-150 ease-smooth hover:bg-hover hover:text-fg active:not-data-disabled:scale-90 data-disabled:cursor-not-allowed data-disabled:opacity-40 data-pressed:text-accent",
       active && "text-accent",
       className,
     ),
@@ -189,7 +190,7 @@ export function IconButton({
 // ---------------------------------------------------------------- form fields
 
 const fieldClass =
-  "w-full rounded-md border border-line-strong bg-surface px-2.5 text-sm text-fg placeholder:text-faint focus:border-accent focus:outline-none data-disabled:opacity-60 data-invalid:border-danger aria-invalid:border-danger";
+  "w-full rounded-md border border-line-strong bg-surface px-2.5 text-sm text-fg transition-[border-color] duration-150 ease-smooth placeholder:text-faint focus:border-accent focus:outline-none data-disabled:opacity-60 data-invalid:border-danger aria-invalid:border-danger";
 
 const labelClass = "text-[13px] font-medium text-fg";
 const hintClass = "text-xs text-muted";
@@ -332,12 +333,13 @@ export function CheckboxControl({ className, ...rest }: Omit<BaseCheckbox.Root.P
     <BaseCheckbox.Root
       {...rest}
       className={cx(
-        "flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-line-strong bg-surface text-accent-fg data-checked:border-accent data-checked:bg-accent data-indeterminate:border-accent data-indeterminate:bg-accent data-disabled:opacity-50",
+        "flex size-4 shrink-0 items-center justify-center rounded-[4px] border border-line-strong bg-surface text-accent-fg transition-colors duration-150 ease-smooth data-checked:border-accent data-checked:bg-accent data-indeterminate:border-accent data-indeterminate:bg-accent data-disabled:opacity-50",
         className,
       )}
     >
       <BaseCheckbox.Indicator
-        className="flex data-unchecked:hidden"
+        // Shown again from display: none, the tick replays its animation each time.
+        className="flex animate-pop-in data-unchecked:hidden"
         render={(props, state) => (
           <span {...props}>{state.indeterminate ? <Minus className="size-3" /> : <Check className="size-3" />}</span>
         )}
@@ -407,7 +409,7 @@ export function Spinner({ className }: { className?: string }) {
 
 export function Loading({ label = "Loading…" }: { label?: string }) {
   return (
-    <div className="flex items-center justify-center gap-2 p-8 text-sm text-muted">
+    <div className="flex animate-fade-in-late items-center justify-center gap-2 p-8 text-sm text-muted">
       <Spinner /> {label}
     </div>
   );
@@ -415,7 +417,7 @@ export function Loading({ label = "Loading…" }: { label?: string }) {
 
 export function ErrorBox({ error, title, onRetry }: { error: unknown; title?: string; onRetry?: () => void }) {
   return (
-    <div role="alert" className="rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-sm text-danger">
+    <div role="alert" className="animate-drop-in rounded-md border border-danger/30 bg-danger-soft px-3 py-2.5 text-sm text-danger">
       {title && <p className="font-medium">{title}</p>}
       <p>{errorMessage(error)}</p>
       {onRetry && (
@@ -438,7 +440,7 @@ export function Notice({ tone = "info", children }: { tone?: "info" | "warn" | "
 
 export function EmptyState({ icon, title, children }: { icon?: ReactNode; title: string; children?: ReactNode }) {
   return (
-    <div className="flex h-full flex-col items-center justify-center gap-2 p-8 text-center">
+    <div className="flex h-full animate-rise-in flex-col items-center justify-center gap-2 p-8 text-center">
       {icon && <div className="text-faint">{icon}</div>}
       <p className="font-medium">{title}</p>
       {children && <div className="max-w-sm text-sm text-muted">{children}</div>}
@@ -509,10 +511,10 @@ export function Avatar({ name, size = "md" }: { name: string; size?: keyof typeo
 // ---------------------------------------------------------------- dialogs
 
 const backdropClass =
-  "fixed inset-0 z-50 bg-black/35 transition-opacity duration-150 data-starting-style:opacity-0 data-ending-style:opacity-0 supports-[-webkit-touch-callout:none]:absolute";
+  "fixed inset-0 z-50 bg-black/35 transition-opacity duration-200 ease-smooth data-starting-style:opacity-0 data-ending-style:opacity-0 data-ending-style:duration-150 supports-[-webkit-touch-callout:none]:absolute";
 
 const dialogClass =
-  "fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-line bg-surface text-fg shadow-xl outline-none transition-[opacity,scale] duration-150 data-starting-style:scale-[0.98] data-starting-style:opacity-0 data-ending-style:scale-[0.98] data-ending-style:opacity-0";
+  "fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100%-2rem)] -translate-x-1/2 -translate-y-1/2 flex-col rounded-lg border border-line bg-surface text-fg shadow-xl outline-none transition-[opacity,scale] duration-200 ease-smooth data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-[0.97] data-ending-style:opacity-0 data-ending-style:duration-150";
 
 /** Text fields a dialog can start on: not hidden form inputs, checkboxes' inputs or disabled ones. */
 const FIRST_FIELD = 'input:not([type=hidden]):not([aria-hidden="true"]):not(:disabled), textarea:not(:disabled)';
@@ -681,7 +683,7 @@ export function SecretField({ value, label }: { value: string; label: string }) 
             });
           }}
         >
-          {copied ? <Check className="size-4" /> : <Copy className="size-4" />}
+          {copied ? <Check className="size-4 animate-pop-in" /> : <Copy className="size-4" />}
           {copied ? "Copied" : "Copy"}
         </Button>
       </div>
@@ -715,7 +717,7 @@ function ToastList() {
       toast={t}
       swipeDirection="down"
       className={cx(
-        "flex min-h-12 items-center gap-3 rounded-lg py-2 pr-2 pl-4 text-sm shadow-lg transition-[opacity,translate] duration-200 [translate:0_var(--toast-swipe-movement-y)] select-none data-limited:hidden data-starting-style:translate-y-2 data-starting-style:opacity-0 data-ending-style:opacity-0 data-swiping:duration-0",
+        "flex min-h-12 items-center gap-3 rounded-lg py-2 pr-2 pl-4 text-sm shadow-lg transition-[opacity,translate,scale] duration-300 ease-drawer [translate:0_var(--toast-swipe-movement-y)] select-none data-limited:hidden data-starting-style:translate-y-4 data-starting-style:scale-95 data-starting-style:opacity-0 data-ending-style:scale-95 data-ending-style:opacity-0 data-ending-style:duration-200 data-swiping:duration-0",
         t.type === "error" ? "bg-danger text-white" : "bg-fg text-surface",
       )}
     >
@@ -958,11 +960,11 @@ export function Item({
         <BaseButton
           onClick={onOpen}
           aria-label={openLabel}
-          className="flex w-full items-center gap-4 px-4 py-3 text-left outline-offset-[-2px] hover:bg-row-hover"
+          className="group flex w-full items-center gap-4 px-4 py-3 text-left outline-offset-[-2px] transition-colors duration-150 ease-smooth hover:bg-row-hover"
         >
           {body}
           {trailing && <span className="hidden shrink-0 items-center gap-2 sm:flex">{trailing}</span>}
-          <ChevronRight className="size-4 shrink-0 text-faint" aria-hidden />
+          <ChevronRight className="size-4 shrink-0 text-faint transition-transform duration-150 ease-smooth group-hover:translate-x-0.5" aria-hidden />
         </BaseButton>
       </li>
     );
@@ -977,6 +979,24 @@ export function Item({
 
 export function Card({ children, className }: { children: ReactNode; className?: string }) {
   return <div className={cx("rounded-lg border border-line bg-surface", className)}>{children}</div>;
+}
+
+/**
+ * Content that slides open and shut under a button elsewhere, which keeps its own
+ * aria-expanded and points at `id` with aria-controls. Closed, the content is not
+ * rendered at all.
+ */
+export function Collapse({ open, id, className, children }: { open: boolean; id?: string; className?: string; children: ReactNode }) {
+  return (
+    <Collapsible.Root open={open}>
+      <Collapsible.Panel
+        id={id}
+        className="h-(--collapsible-panel-height) overflow-hidden transition-[height,opacity] duration-250 ease-smooth data-ending-style:h-0 data-ending-style:opacity-0 data-ending-style:duration-200 data-starting-style:h-0 data-starting-style:opacity-0"
+      >
+        <div className={className}>{children}</div>
+      </Collapsible.Panel>
+    </Collapsible.Root>
+  );
 }
 
 export function Table({ head, children }: { head: ReactNode[]; children: ReactNode }) {

@@ -22,7 +22,7 @@ export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()(
 function FullPage({ icon, title, children }: { icon: React.ReactNode; title: string; children: React.ReactNode }) {
   return (
     <div className="flex h-full items-center justify-center p-6">
-      <div className="w-full max-w-md rounded-xl border border-line bg-surface p-8 text-center shadow-sm">
+      <div className="w-full max-w-md animate-rise-in rounded-xl border border-line bg-surface p-8 text-center shadow-sm">
         <div className="mx-auto mb-4 flex size-12 items-center justify-center rounded-full bg-accent-soft text-accent">{icon}</div>
         <h1 className="mb-2 text-lg font-semibold">{title}</h1>
         <div className="space-y-3 text-sm text-muted">{children}</div>

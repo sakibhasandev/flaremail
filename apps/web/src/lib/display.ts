@@ -12,6 +12,7 @@ import { useSyncExternalStore } from "react";
 import { CATEGORIES, DEFAULT_DEPLOYMENT_DEFAULTS, type Category, type DeploymentDefaults } from "@flaremail/api";
 import { setTheme, type Theme } from "./theme";
 import { themePreference } from "./prefs";
+import { crossfade } from "./motion";
 
 // ---------------------------------------------------------------- deployment defaults
 
@@ -299,11 +300,19 @@ export function useLook(theme: Theme): Look {
   return id !== "none" ? id : theme;
 }
 
+/** Keeps and shows a look, fading it in over the one before. */
 export function chooseLook(look: Look) {
   const chosen = BACKDROPS.find((b) => b.id === look);
-  backdrop.set(chosen ? chosen.id : "none");
-  setTheme(chosen ? textBackground.get() : look === "light" ? "light" : "dark");
-  applyLook();
+  crossfade(() => {
+    backdrop.set(chosen ? chosen.id : "none");
+    setTheme(chosen ? textBackground.get() : look === "light" ? "light" : "dark");
+    applyLook();
+  }, chosen?.image);
+}
+
+/** Shows a look without keeping it, fading it in over the one before, as setup's Theme step does. */
+export function previewLook(backdropId: string | null, theme: Theme) {
+  crossfade(() => paintLook(backdropId, theme), BACKDROPS.find((b) => b.id === backdropId)?.image);
 }
 
 /** A look and its text background, as the deployment's defaults hold them. */
@@ -317,8 +326,10 @@ export function defaultsOfLook(look: Look, pane: Theme): Pick<DeploymentDefaults
 }
 
 export function chooseTextBackground(theme: Theme) {
-  textBackground.set(theme);
-  if (backdrop.get() !== "none") setTheme(theme);
+  crossfade(() => {
+    textBackground.set(theme);
+    if (backdrop.get() !== "none") setTheme(theme);
+  });
 }
 
 // ---------------------------------------------------------------- categories

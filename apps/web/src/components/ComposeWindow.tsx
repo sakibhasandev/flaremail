@@ -345,7 +345,7 @@ function ComposeForm({
       }}
     >
     <Dialog.Portal>
-    {mode === "expanded" && <Dialog.Backdrop className="fixed inset-0 z-40 bg-black/50" />}
+    {mode === "expanded" && <Dialog.Backdrop className="fixed inset-0 z-40 animate-fade-in bg-black/50" />}
     <Dialog.Popup
       ref={setPopup}
       // The form puts focus in To or the message itself.

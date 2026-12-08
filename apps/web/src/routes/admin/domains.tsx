@@ -9,6 +9,7 @@ import {
   Badge,
   Button,
   Card,
+  Collapse,
   Dialog,
   EmptyState,
   ErrorBox,
@@ -124,12 +125,12 @@ function DomainCard({ domain: d, owner, defaultOpen }: { domain: Domain; owner: 
   const allByHand = d.setup.length > 0 && d.setup.every((x) => x.status === "manual");
   return (
     <Card className="overflow-hidden">
-      <div className={cx("flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5", open && "border-b border-line")}>
+      <div className="flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5">
         <PlainButton
           aria-expanded={open}
           aria-controls={bodyId}
           onClick={() => setOpen(!open)}
-          className="-m-2 flex min-w-0 flex-1 basis-40 items-center gap-4 rounded-lg p-2 text-left hover:bg-hover"
+          className="-m-2 flex min-w-0 flex-1 basis-40 items-center gap-4 rounded-lg p-2 text-left transition-colors duration-150 ease-smooth hover:bg-hover"
         >
           <IconTile tone={tone}>
             <Globe />
@@ -144,7 +145,7 @@ function DomainCard({ domain: d, owner, defaultOpen }: { domain: Domain; owner: 
               {d.is_subdomain && ` · Subdomain of ${d.zone_name}`}
             </span>
           </span>
-          <ChevronDown className={cx("size-5 shrink-0 text-muted transition-transform", !open && "-rotate-90")} aria-hidden />
+          <ChevronDown className={cx("size-5 shrink-0 text-muted transition-transform duration-200 ease-smooth", !open && "-rotate-90")} aria-hidden />
         </PlainButton>
         {owner && (
           <div className="flex gap-2">
@@ -171,7 +172,7 @@ function DomainCard({ domain: d, owner, defaultOpen }: { domain: Domain; owner: 
           </div>
         )}
       </div>
-      <div id={bodyId} hidden={!open} className="grid gap-x-8 gap-y-6 p-4 md:grid-cols-2">
+      <Collapse open={open} id={bodyId} className="grid gap-x-8 gap-y-6 border-t border-line p-4 md:grid-cols-2">
         <div>
           <div className="mb-3 flex items-center justify-between gap-3">
             <h3 className="text-sm font-medium">Setup</h3>
@@ -234,7 +235,7 @@ function DomainCard({ domain: d, owner, defaultOpen }: { domain: Domain; owner: 
             </div>
           )}
         </div>
-      </div>
+      </Collapse>
     </Card>
   );
 }

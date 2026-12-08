@@ -7,12 +7,13 @@
 // from the message's own attachments, which are the only URLs on this site
 // a message can load.
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
+import { queryOptions, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import DOMPurify from "dompurify";
 import { ImageOff } from "./icons";
 import type { AttachmentInfo } from "@flaremail/api";
 import { Collapsible } from "@base-ui/react/collapsible";
-import { Button, PlainButton, Tip } from "./ui";
+import { Button, cx, PlainButton, Tip } from "./ui";
 import { markHtml, Marked, useHighlight } from "../lib/highlight";
 import { cleanCss, urlKind } from "../lib/messageUrls";
 
@@ -61,7 +62,14 @@ function foldQuote(html: string): { html: string; folded: boolean } {
   return { html: doc.body.innerHTML, folded: true };
 }
 
-function sanitize(html: string, opts: { allowRemote: boolean; cidUrl: (cid: string) => string | null; foldQuote?: boolean }): Sanitized {
+/**
+ * Sanitizes a body in steps, pausing (`yield`) after each part that parses the whole of it,
+ * so a large body can be prepared a step at a time (see `prepareLater`).
+ */
+function* sanitizeSteps(
+  html: string,
+  opts: { allowRemote: boolean; cidUrl: (cid: string) => string | null; foldQuote?: boolean },
+): Generator<void, Sanitized> {
   let blocked = 0;
   let remoteCss = false;
   // A srcdoc frame reads relative URLs against the page that holds it.
@@ -112,15 +120,18 @@ function sanitize(html: string, opts: { allowRemote: boolean; cidUrl: (cid: stri
   // Mail often keeps its <style> in <head>, which sanitizing the body alone would drop.
   const parsed = new DOMParser().parseFromString(html, "text/html");
   const headStyles = [...parsed.head.querySelectorAll("style")].map((s) => s.outerHTML).join("");
-  const html2 = purify.sanitize(headStyles + parsed.body.innerHTML, {
+  const body = parsed.body.innerHTML;
+  yield;
+  const html2 = purify.sanitize(headStyles + body, {
     FORCE_BODY: true,
     FORBID_TAGS: ["form", "input", "button", "textarea", "select", "option", "meta", "link", "base", "iframe", "frame", "object", "embed", "script", "svg", "math"],
     FORBID_ATTR: ["action", "formaction", "ping"],
     ALLOW_DATA_ATTR: false,
   });
   if (!opts.allowRemote && remoteCss) blocked++;
-  if (opts.foldQuote) return { ...foldQuote(html2), blocked };
-  return { html: html2, blocked, folded: false };
+  if (!opts.foldQuote) return { html: html2, blocked, folded: false };
+  yield;
+  return { ...foldQuote(html2), blocked };
 }
 
 const FRAME_STYLE = `
@@ -142,27 +153,163 @@ const FRAME_STYLE = `
   mark.search-hit { background: #fde293 !important; color: #222 !important; }
 `;
 
-export function HtmlBody({
-  html,
-  allowRemote,
-  cidUrl,
-  attachmentsPath,
-  foldQuote = true,
-}: {
+// ---------------------------------------------------------------- preparing a body
+//
+// Sanitizing, folding the quote and marking search hits each parse the whole
+// message, which for a large newsletter or a long thread takes long enough to
+// freeze the page if it happens while the click that opened it is rendered. So a
+// body is prepared as a query: a small one at once, as it renders; a large one
+// only once the message around it is on screen, a step at a time with the page
+// free to answer between steps, suspending until it is done. Prepared bodies are
+// kept, so going back to a message does not prepare it again.
+
+/** Bodies up to this many characters are prepared as they render; it takes a few tens of milliseconds at most. */
+const PREPARE_AT_ONCE = 150 * 1024;
+
+/** Lets the browser handle input and paint before going on. */
+function yieldToPage(): Promise<void> {
+  const scheduler = (globalThis as { scheduler?: { yield?: () => Promise<void> } }).scheduler;
+  return scheduler?.yield ? scheduler.yield() : new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+/** Resolves once the browser has painted, or soon after should it not paint, as in a hidden tab. */
+function afterPaint(): Promise<void> {
+  return new Promise((resolve) => {
+    const fallback = setTimeout(resolve, 100);
+    requestAnimationFrame(() =>
+      setTimeout(() => {
+        clearTimeout(fallback);
+        resolve();
+      }, 0),
+    );
+  });
+}
+
+/** A short fingerprint of a body that has no message to name it by, such as a quote in the compose window. */
+function fingerprint(text: string): string {
+  let h = 0x811c9dc5;
+  for (let i = 0; i < text.length; i++) h = Math.imul(h ^ text.charCodeAt(i), 0x01000193);
+  return `${text.length}:${(h >>> 0).toString(36)}`;
+}
+
+interface PrepareOptions {
+  allowRemote: boolean;
+  cidUrl: (cid: string) => string | null;
+  foldQuote: boolean;
+  hits: RegExp | undefined;
+}
+
+function* prepareSteps(html: string, { hits, ...opts }: PrepareOptions): Generator<void, Sanitized> {
+  const out = yield* sanitizeSteps(html, opts);
+  if (!hits) return out;
+  yield;
+  return { ...out, html: markHtml(out.html, hits) };
+}
+
+function prepareNow(html: string, opts: PrepareOptions): Sanitized {
+  const steps = prepareSteps(html, opts);
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+  }
+}
+
+async function prepareLater(html: string, opts: PrepareOptions): Promise<Sanitized> {
+  const steps = prepareSteps(html, opts);
+  await afterPaint();
+  for (;;) {
+    const step = steps.next();
+    if (step.done) return step.value;
+    await yieldToPage();
+  }
+}
+
+const preparedKey = (key: string, opts: Pick<PrepareOptions, "allowRemote" | "foldQuote" | "hits">) =>
+  ["prepared-html", key, opts.allowRemote, opts.foldQuote, opts.hits ? `${opts.hits.flags}:${opts.hits.source}` : null] as const;
+
+/** A body made safe to show. `key` names the body: the same key must always mean the same HTML. */
+function preparedQuery(key: string, html: string, opts: PrepareOptions) {
+  return queryOptions({
+    queryKey: preparedKey(key, opts),
+    queryFn: () => prepareLater(html, opts),
+    initialData: html.length <= PREPARE_AT_ONCE ? () => prepareNow(html, opts) : undefined,
+    staleTime: Infinity,
+    gcTime: 2 * 60_000,
+    retry: false,
+  });
+}
+
+/** Lines standing in for a message's text while it loads or is prepared. */
+export function BodySkeleton({ className }: { className?: string }) {
+  return (
+    <div aria-hidden className={`flex animate-fade-in flex-col gap-2.5 py-2 ${className ?? ""}`}>
+      {[92, 100, 84, 96, 60, 0, 88, 72].map((w, i) =>
+        w === 0 ? <span key={i} className="h-2" /> : <span key={i} className="h-3 animate-pulse rounded-full bg-subtle" style={{ width: `${w}%` }} />,
+      )}
+    </div>
+  );
+}
+
+interface HtmlBodyProps {
   html: string;
+  /**
+   * Names the body, such as a message's mailbox and ID, so it is prepared once and kept.
+   * Without one, the HTML's fingerprint names it.
+   */
+  cacheKey?: string;
   allowRemote: boolean;
   cidUrl: (cid: string) => string | null;
   /** Where this message's own attachments are served, such as `/v1/…/messages/m1/attachments/`: the only place on this site the frame loads images from. */
   attachmentsPath?: string;
   /** Hide a reply's quoted earlier message behind "•••", as for plain-text mail. */
   foldQuote?: boolean;
-}) {
-  const [showQuoted, setShowQuoted] = useState(false);
+  /** Shown above the body, given how many remote images it hides, such as a banner offering to show them. */
+  banner?: (blocked: number) => ReactNode;
+}
+
+/** A message's HTML in a sandboxed frame, with lines standing in for it while a large one is prepared. */
+export function HtmlBody(props: HtmlBodyProps) {
+  const qc = useQueryClient();
   const hits = useHighlight("body");
-  const { html: clean, folded } = useMemo(() => {
-    const out = sanitize(html, { allowRemote, cidUrl, foldQuote: foldQuote && !showQuoted });
-    return hits ? { ...out, html: markHtml(out.html, hits) } : out;
-  }, [html, allowRemote, cidUrl, foldQuote, showQuoted, hits]);
+  const key = useMemo(() => props.cacheKey ?? fingerprint(props.html), [props.cacheKey, props.html]);
+  // A large body starts being prepared only once the message around it is on screen. Begun
+  // while the click that opened the message renders, it would hold all of that back too.
+  const [onScreen, setOnScreen] = useState(
+    () =>
+      props.html.length <= PREPARE_AT_ONCE ||
+      qc.getQueryData(preparedKey(key, { allowRemote: props.allowRemote, foldQuote: props.foldQuote ?? true, hits })) !== undefined,
+  );
+  useEffect(() => {
+    if (onScreen) return;
+    let live = true;
+    void afterPaint().then(() => live && setOnScreen(true));
+    return () => {
+      live = false;
+    };
+  }, [onScreen]);
+  if (!onScreen) return <BodySkeleton />;
+  return (
+    <Suspense fallback={<BodySkeleton />}>
+      <PreparedHtmlBody {...props} bodyKey={key} hits={hits} />
+    </Suspense>
+  );
+}
+
+function PreparedHtmlBody({
+  html,
+  bodyKey,
+  hits,
+  allowRemote,
+  cidUrl,
+  attachmentsPath,
+  foldQuote = true,
+  banner,
+}: HtmlBodyProps & { bodyKey: string; hits: RegExp | undefined }) {
+  const [showQuoted, setShowQuoted] = useState(false);
+  // Showing the quote prepares the body again; the folded one stays until that is done.
+  const [unfolding, startUnfolding] = useTransition();
+  const { data } = useSuspenseQuery(preparedQuery(bodyKey, html, { allowRemote, cidUrl, foldQuote: foldQuote && !showQuoted, hits }));
+  const { html: clean, folded, blocked } = data;
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(120);
 
@@ -200,6 +347,7 @@ export function HtmlBody({
 
   return (
     <>
+      {banner?.(blocked)}
       <iframe
         ref={frame}
         title="Message"
@@ -213,9 +361,13 @@ export function HtmlBody({
       {folded && (
         <Tip label="Show quoted text">
           <PlainButton
-            onClick={() => setShowQuoted(true)}
+            onClick={() => startUnfolding(() => setShowQuoted(true))}
             aria-label="Show quoted text"
-            className="mt-2 rounded bg-subtle px-2 py-0.5 text-xs font-medium text-muted hover:bg-hover"
+            aria-busy={unfolding}
+            className={cx(
+              "mt-2 rounded bg-subtle px-2 py-0.5 text-xs font-medium text-muted transition-colors hover:bg-hover",
+              unfolding && "animate-pulse",
+            )}
           >
             •••
           </PlainButton>
@@ -239,10 +391,6 @@ export function frameCsp(origin: string, attachmentsPath: string | undefined, al
     `font-src data:${allowRemote ? " https:" : ""}`,
     `media-src ${allowRemote ? "https:" : "'none'"}`,
   ].join("; ");
-}
-
-export function countBlocked(html: string): number {
-  return sanitize(html, { allowRemote: false, cidUrl: () => null }).blocked;
 }
 
 const URL_RE = /\b(https?:\/\/[^\s<>"')\]]+[^\s<>"')\].,;:!?])/g;
@@ -319,22 +467,25 @@ const HIDDEN_BECAUSE = {
 export function RemoteImagesBanner({
   reason,
   onShow,
+  showing,
   onAlways,
 }: {
   reason: keyof typeof HIDDEN_BECAUSE;
   onShow: () => void;
+  /** The images are on their way: the body is being prepared again with them. */
+  showing?: boolean;
   /** Left out where trusting the sender does not apply. */
   onAlways?: () => void;
 }) {
   return (
-    <div className="mb-3 flex flex-wrap items-center gap-2 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-muted">
+    <div className="mb-3 flex animate-drop-in flex-wrap items-center gap-2 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-muted">
       <ImageOff className="size-4" />
       <span className="flex-1">{HIDDEN_BECAUSE[reason]}</span>
-      <Button size="sm" onClick={onShow}>
+      <Button size="sm" busy={showing} onClick={onShow}>
         Show images
       </Button>
       {onAlways && (
-        <Button size="sm" variant="ghost" onClick={onAlways}>
+        <Button size="sm" variant="ghost" disabled={showing} onClick={onAlways}>
           Always from this sender
         </Button>
       )}

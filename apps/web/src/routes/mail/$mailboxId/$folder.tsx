@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
-import { createFileRoute, Link, notFound, Outlet, useNavigate, useParams } from "@tanstack/react-router";
-import { useInfiniteQuery, useQuery, useSuspenseQuery } from "@tanstack/react-query";
+import { createFileRoute, Link, notFound, Outlet, useNavigate, useParams, useRouter } from "@tanstack/react-router";
+import { useInfiniteQuery, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import {
   Archive,
   ChevronDown,
@@ -22,7 +22,7 @@ import {
   X,
 } from "../../../components/icons";
 import { CATEGORIES, UNSUBSCRIBED_KEYWORD, type AttachmentPreview, type Category, type ConversationSummary, type Folder, type FolderRole, type MessageSummary } from "@flaremail/api";
-import { fetchThread, foldersQuery, meQuery, messagesQuery, tabPreviewQuery, viewLists, type ListParams } from "../../../lib/queries";
+import { fetchThread, foldersQuery, meQuery, messageQuery, messagesQuery, tabPreviewQuery, viewLists, type ListParams } from "../../../lib/queries";
 import { useMessageActions, type MessageActions } from "../../../lib/actions";
 import { listCounts, rowIds, rowIdsInFolder, rowStarred, rowUnread } from "../../../lib/conversations";
 import { displayName, findFolder, folderLabel, folderPathLabel, folderSlug, formatBytes, hasFlag, listDate, STARRED } from "../../../lib/format";
@@ -45,6 +45,7 @@ import { CATEGORY_META } from "../../../components/categories";
 import { Toggle } from "@base-ui/react/toggle";
 import {
   CheckboxControl,
+  Collapse,
   cx,
   EmptyState,
   ErrorBox,
@@ -188,7 +189,7 @@ function SplitView({ direction, list, reader }: { direction: Exclude<ReadingPane
           onPointerDown={drag}
           onKeyDown={onKey}
           className={cx(
-            "relative z-10 shrink-0 touch-none bg-line outline-none hover:bg-accent focus-visible:bg-accent",
+            "relative z-10 shrink-0 touch-none bg-line outline-none transition-colors duration-150 ease-smooth hover:bg-accent focus-visible:bg-accent",
             vertical ? "w-px cursor-col-resize" : "h-px cursor-row-resize",
           )}
         >
@@ -204,7 +205,7 @@ function SplitView({ direction, list, reader }: { direction: Exclude<ReadingPane
 /** The reading pane before a message is opened. */
 function NothingOpen() {
   return (
-    <div className="flex flex-1 flex-col items-center justify-center gap-3 p-6 text-center text-muted">
+    <div className="flex flex-1 animate-fade-in flex-col items-center justify-center gap-3 p-6 text-center text-muted">
       <Mail className="size-16 text-faint" />
       <p className="text-sm">No message selected</p>
     </div>
@@ -308,12 +309,32 @@ function LoadMore({ list }: { list: Pageable }) {
     <>
       <div ref={setEl} className="h-px shrink-0" />
       {isFetchingNextPage && (
-        <div className="flex justify-center p-4">
+        <div className="flex animate-fade-in justify-center p-4">
           <Spinner />
         </div>
       )}
     </>
   );
+}
+
+/**
+ * Gets opening a message under way before the click. The reader's code loads once the list
+ * is on screen, rather than on the first click; and a message loads while the pointer rests
+ * on its row, as the router does for links, so it is usually there by the time it is
+ * clicked. Passing over a row on the way elsewhere loads nothing.
+ */
+function useLoadOnIntent(mailboxId: string) {
+  const qc = useQueryClient();
+  const router = useRouter();
+  useEffect(() => {
+    void router.loadRouteChunk(router.routesById["/mail/$mailboxId/$folder/$messageId"]);
+  }, [router]);
+  const timer = useRef<number | undefined>(undefined);
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+  return (m: MessageSummary | null) => {
+    window.clearTimeout(timer.current);
+    if (m) timer.current = window.setTimeout(() => void qc.prefetchQuery(messageQuery(mailboxId, m.id)), 150);
+  };
 }
 
 /** The rows ticked in the list. Rows that leave the list drop out of it. */
@@ -433,6 +454,7 @@ function MessageList({
   const moveIds = useMoveIds(mailboxId, view.mixesFolders);
   const unsubscribe = useUnsubscribe(mailboxId);
   const ownAddresses = useOwnAddresses(mailboxId);
+  const intent = useLoadOnIntent(mailboxId);
 
   const open = (m: MessageSummary) => {
     if (findFolder(folders, "drafts")?.id === m.folder_id) {
@@ -463,7 +485,7 @@ function MessageList({
   });
 
   const renderRow = rowRenderer({
-    mailboxId, folder, folders, q, category, view, density, openId, selection, actions, removeMessages, moveIds, unsubscribe, ownAddresses, open,
+    mailboxId, folder, folders, q, category, view, density, openId, selection, actions, removeMessages, moveIds, unsubscribe, ownAddresses, open, intent,
   });
 
   return (
@@ -500,7 +522,7 @@ function MessageList({
       </header>
 
       <HighlightSearch q={q}>
-      <div className="scroll-pane flex min-h-0 flex-1 flex-col">
+      <div className="mail-list scroll-pane flex min-h-0 flex-1 flex-col">
         <ListBody folder={folder} q={q} category={category} view={view} pages={pages} renderRow={renderRow} />
         {/* A sectioned inbox's sections each load more at their own end. */}
         {!view.sectioned && <LoadMore list={pages.query} />}
@@ -528,9 +550,10 @@ interface RowEnv {
   unsubscribe: ReturnType<typeof useUnsubscribe>;
   ownAddresses: Set<string>;
   open: (m: MessageSummary) => void;
+  intent: (m: MessageSummary | null) => void;
 }
 
-function rowRenderer({ mailboxId, folder, folders, category, view, density, openId, selection, actions, removeMessages, moveIds, unsubscribe, ownAddresses, open }: RowEnv) {
+function rowRenderer({ mailboxId, folder, folders, category, view, density, openId, selection, actions, removeMessages, moveIds, unsubscribe, ownAddresses, open, intent }: RowEnv) {
   const sentLike = folder.role === "sent" || folder.role === "drafts";
   return (m: MessageSummary) => {
     const own = folders.find((f) => f.id === m.folder_id) ?? folder;
@@ -554,6 +577,7 @@ function rowRenderer({ mailboxId, folder, folders, category, view, density, open
         selected={selection.has(m.id)}
         onSelect={(on) => selection.toggle(m.id, on)}
         onOpen={() => open(m)}
+        onIntent={(on) => intent(on ? m : null)}
         // As in Gmail: a star goes on the newest message, and comes off them all.
         onStar={() => actions.setFlagged(starred ? ids : [m.id], !starred)}
         onArchive={own.role === "archive" ? undefined : () => void moveIds([m]).then((moved) => moved && actions.archive(moved))}
@@ -672,8 +696,8 @@ function BulkActions({
     });
   return (
     <>
-      <span className="pr-1 text-sm text-muted">{rows.length} selected</span>
-      <div className="flex flex-1 items-center justify-end">
+      <span className="animate-fade-in pr-1 text-sm text-muted">{rows.length} selected</span>
+      <div className="flex flex-1 animate-[slide-in-from-right_220ms_var(--ease-smooth)_backwards] items-center justify-end">
         {from?.role !== "archive" && (
           <IconButton round label="Archive" onClick={() => moveRows(actions.archive)}>
             <Archive className="size-5" />
@@ -834,6 +858,7 @@ function MessageRow({
   onUnsubscribe,
   unsubscribing,
   onDragStart,
+  onIntent,
 }: {
   m: MessageSummary;
   /** The row's, which for a conversation is any of its messages'. */
@@ -861,6 +886,8 @@ function MessageRow({
   unsubscribing?: boolean;
   /** Dragging the row onto a folder in the sidebar moves it. */
   onDragStart: (e: DragEvent<HTMLDivElement>) => void;
+  /** The pointer came to rest on the row (true), or left it (false). */
+  onIntent: (on: boolean) => void;
 }) {
   const own = folders.find((f) => f.id === m.folder_id);
   // In search results each message shows what its own folder would show.
@@ -877,6 +904,8 @@ function MessageRow({
         rowBackground(active || selected, unread),
       )}
       onClick={onOpen}
+      onPointerEnter={(e) => e.pointerType === "mouse" && onIntent(true)}
+      onPointerLeave={() => onIntent(false)}
       draggable
       onDragStart={onDragStart}
       onDragEnd={endMessageDrag}
@@ -928,8 +957,13 @@ function RowMarks({
   return (
     <div className={cx("flex shrink-0 flex-col items-center gap-1 sm:flex-row sm:gap-2", top && "self-start")} onClick={(e) => e.stopPropagation()}>
       <CheckboxControl aria-label={`Select ${m.subject || "message"}`} checked={selected} onCheckedChange={onSelect} />
-      <Toggle aria-label="Star" pressed={flagged} onPressedChange={onStar} className="rounded-full p-1 hover:bg-hover">
-        <Star filled={flagged} className={cx("size-[18px]", flagged ? "text-amber-400" : "text-faint")} />
+      <Toggle
+        aria-label="Star"
+        pressed={flagged}
+        onPressedChange={onStar}
+        className="rounded-full p-1 transition-[background-color,scale] duration-150 ease-smooth hover:bg-hover active:scale-75"
+      >
+        <Star filled={flagged} className={cx("size-[18px] transition-colors duration-150", flagged ? "text-amber-400" : "text-faint")} />
       </Toggle>
     </div>
   );
@@ -1034,7 +1068,12 @@ function RowActions({
 }) {
   return (
     <div
-      className={cx("absolute top-0 right-2 hidden items-center gap-0.5 bg-inherit pl-2", compact ? "h-8" : "h-10", REVEAL_ACTIONS)}
+      className={cx(
+        // Shown again from display: none on each hover, so the fade replays.
+        "absolute top-0 right-2 hidden animate-[fade-in_120ms_var(--ease-smooth)_backwards] items-center gap-0.5 bg-inherit pl-2",
+        compact ? "h-8" : "h-10",
+        REVEAL_ACTIONS,
+      )}
       onClick={(e) => e.stopPropagation()}
     >
       {onUnsubscribe && (
@@ -1157,10 +1196,13 @@ function CategoryTabs({
               (drag) => void drag.ids().then((ids) => ids && onDropOn(c, ids)),
             )}
             className={cx(
-              "relative flex h-14 max-w-64 min-w-fit flex-1 items-center gap-4 px-4 text-sm hover:bg-hover sm:min-w-0",
+              "relative flex h-14 max-w-64 min-w-fit flex-1 items-center gap-4 px-4 text-sm transition-colors duration-150 ease-smooth hover:bg-hover sm:min-w-0",
               "data-drop:bg-accent-soft data-drop:text-fg",
               active
-                ? cx("font-semibold after:absolute after:inset-x-0 after:bottom-0 after:h-[3px] after:rounded-t-full after:bg-current", meta.color)
+                ? cx(
+                    "font-semibold after:absolute after:inset-x-0 after:bottom-0 after:h-[3px] after:origin-bottom after:animate-[tab-underline_260ms_var(--ease-smooth)_backwards] after:rounded-t-full after:bg-current",
+                    meta.color,
+                  )
                 : "text-muted",
             )}
           >
@@ -1214,22 +1256,22 @@ function ListSection({
         <PlainButton
           aria-expanded={open}
           onClick={() => setOpen(!open)}
-          className="flex items-center gap-2 rounded-md px-2 py-1 text-sm font-medium hover:bg-hover"
+          className="flex items-center gap-2 rounded-md px-2 py-1 text-sm font-medium transition-colors duration-150 ease-smooth hover:bg-hover"
         >
-          <ChevronDown className={cx("size-4 transition-transform", !open && "-rotate-90")} aria-hidden />
+          <ChevronDown className={cx("size-4 transition-transform duration-200 ease-smooth", !open && "-rotate-90")} aria-hidden />
           {title}
         </PlainButton>
         {count !== undefined && <span className="ml-auto px-2 text-xs tabular-nums text-muted">{count}</span>}
       </div>
-      {open &&
-        (query.isPending ? (
+      <Collapse open={open}>
+        {query.isPending ? (
           <ListSkeleton rows={3} />
         ) : query.isError ? (
           <div className="p-3">
             <ErrorBox error={query.error} onRetry={() => void query.refetch()} />
           </div>
         ) : children.length === 0 ? (
-          <p className="px-6 py-5 text-sm text-muted">{empty}</p>
+          <p className="animate-fade-in px-6 py-5 text-sm text-muted">{empty}</p>
         ) : (
           <>
             <div role="list" aria-label={title}>
@@ -1237,7 +1279,8 @@ function ListSection({
             </div>
             <LoadMore list={query} />
           </>
-        ))}
+        )}
+      </Collapse>
     </section>
   );
 }

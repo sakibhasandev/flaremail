@@ -37,7 +37,7 @@ import { messageDrag, useDropTargets } from "../../lib/drag";
 import { findFolder, folderDepth, folderLabel, folderSlug, sortFolders, STARRED, viewQuery } from "../../lib/format";
 import { listCounts } from "../../lib/conversations";
 import { Shell, SidebarTip } from "../../components/Shell";
-import { Button, cx, Dialog, IconButton, Field, Form, Input, PlainButton, PlainInput, Tip, useConfirm, useToast, ErrorBox } from "../../components/ui";
+import { Button, Collapse, cx, Dialog, IconButton, Field, Form, Input, PlainButton, PlainInput, Tip, useConfirm, useToast, ErrorBox } from "../../components/ui";
 
 export const Route = createFileRoute("/mail/$mailboxId")({
   loader: async ({ context, params }) => {
@@ -120,7 +120,7 @@ function MailSearch({ mailboxId, slug, q, shown }: { mailboxId: string; slug: st
   });
   // The options panel is outside the form: its own form would otherwise submit this one too.
   return (
-    <div className="search-box flex h-12 min-w-0 flex-1 items-center rounded-full bg-subtle pr-1 transition-shadow focus-within:bg-surface focus-within:shadow-md has-data-popup-open:bg-surface has-data-popup-open:shadow-md">
+    <div className="search-box flex h-12 min-w-0 flex-1 items-center rounded-full bg-subtle pr-1 transition-[background-color,box-shadow] duration-200 ease-smooth focus-within:bg-surface focus-within:shadow-md has-data-popup-open:bg-surface has-data-popup-open:shadow-md">
       <Form role="search" onSubmit={() => search(value)} className="flex h-full min-w-0 flex-1 items-center gap-3 pl-4">
         <Search className="size-5 shrink-0 text-muted" />
         <PlainInput ref={searchRef} type="text" aria-label="Search mail" placeholder="Search mail"
@@ -241,7 +241,7 @@ const MORE_ROLES: FolderRole[] = ["archive", "junk", "trash"];
 
 const itemClass = (active: boolean) =>
   cx(
-    "sidebar-item flex h-8 items-center gap-[18px] rounded-r-full pr-4 text-sm hover:bg-hover",
+    "sidebar-item flex h-8 items-center gap-[18px] rounded-r-full pr-4 text-sm transition-colors duration-150 ease-smooth hover:bg-hover",
     // Under messages being dragged onto it.
     "data-drop:bg-accent-soft data-drop:text-fg",
     active ? "bg-selected font-semibold" : "text-fg",
@@ -345,7 +345,7 @@ function MailSidebar({ mailboxId }: { mailboxId: string }) {
             <PlainButton
               aria-label={`Options for ${f.name}`}
               onClick={() => setEditing(f)}
-              className="sidebar-label absolute top-1/2 right-1 -translate-y-1/2 rounded-full p-1 text-muted opacity-0 group-hover:opacity-100 hover:bg-line hover:text-fg focus-visible:opacity-100"
+              className="sidebar-label absolute top-1/2 right-1 -translate-y-1/2 rounded-full p-1 text-muted opacity-0 transition-opacity duration-150 group-hover:opacity-100 hover:bg-line hover:text-fg focus-visible:opacity-100"
             >
               <MoreVertical className="size-4" />
             </PlainButton>
@@ -414,7 +414,7 @@ function MailSidebar({ mailboxId }: { mailboxId: string }) {
             to="/mail/$mailboxId/compose"
             params={{ mailboxId }}
             aria-label="Compose"
-            className="sidebar-item inline-flex h-14 items-center gap-3 rounded-2xl bg-compose pr-6 pl-4 text-sm font-semibold text-compose-ink shadow-sm transition-shadow hover:shadow-md"
+            className="sidebar-item inline-flex h-14 items-center gap-3 rounded-2xl bg-compose pr-6 pl-4 text-sm font-semibold text-compose-ink shadow-sm transition-[box-shadow,scale] duration-200 ease-smooth hover:shadow-md active:scale-[0.97]"
           >
             <PenSquare className="size-6" /> <span className="sidebar-label">Compose</span>
           </Link>
@@ -444,19 +444,15 @@ function MailSidebar({ mailboxId }: { mailboxId: string }) {
             <ItemBody icon={more ? ChevronUp : ChevronDown} label={more ? "Less" : "More"} />
           </PlainButton>
         </SidebarTip>
-        <div id="sidebar-more" hidden={!more}>
-          {more && (
-            <>
-              {moreFolders.map(folderLink)}
-              {outbound}
-              <SidebarTip label="Create new label">
-                <PlainButton onClick={() => setCreating(true)} className={cx(itemClass(false), "w-full pl-[26px] text-left")}>
-                  <ItemBody icon={Plus} label="Create new label" />
-                </PlainButton>
-              </SidebarTip>
-            </>
-          )}
-        </div>
+        <Collapse open={more} id="sidebar-more">
+          {moreFolders.map(folderLink)}
+          {outbound}
+          <SidebarTip label="Create new label">
+            <PlainButton onClick={() => setCreating(true)} className={cx(itemClass(false), "w-full pl-[26px] text-left")}>
+              <ItemBody icon={Plus} label="Create new label" />
+            </PlainButton>
+          </SidebarTip>
+        </Collapse>
         <div className="sidebar-folder-heading mt-5 flex items-center justify-between pr-2 pl-6">
           <h2 className="sidebar-label text-base font-medium">Labels</h2>
           <IconButton label="Create new label" round onClick={() => setCreating(true)}>
