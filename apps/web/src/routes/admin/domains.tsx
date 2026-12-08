@@ -1,7 +1,7 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { AlertTriangle, CheckCircle2, Globe, MinusCircle, RefreshCw, Wrench, XCircle } from "../../components/icons";
+import { AlertTriangle, CheckCircle2, ChevronDown, Globe, MinusCircle, RefreshCw, Wrench, XCircle } from "../../components/icons";
 import type { CreateDomainRequest, Domain, DomainSetupStep } from "@flaremail/api";
 import { api } from "../../lib/api";
 import { adminMailboxesQuery, domainsQuery, keys, meQuery, setupQuery, zonesQuery } from "../../lib/queries";
@@ -18,6 +18,7 @@ import {
   Loading,
   Notice,
   PageHeader,
+  PlainButton,
   QueryList,
   Select,
   cx,
@@ -56,8 +57,9 @@ function Domains() {
       >
         {(items) => (
           <div className="flex flex-col gap-4">
-            {items.map((d) => (
-              <DomainCard key={d.id} domain={d} owner={me.is_owner} />
+            {items.map((d, i) => (
+              // The top domain and any that need attention start open; the rest start closed so a long list stays short.
+              <DomainCard key={d.id} domain={d} owner={me.is_owner} defaultOpen={i === 0 || d.status === "error"} />
             ))}
           </div>
         )}
@@ -86,7 +88,9 @@ const STEP_STATUS: Record<DomainSetupStep["status"], { icon: ReactNode; label: s
 
 const DOMAIN_STATUS: Record<Domain["status"], string> = { active: "Active", pending: "Setting up", error: "Needs attention" };
 
-function DomainCard({ domain: d, owner }: { domain: Domain; owner: boolean }) {
+function DomainCard({ domain: d, owner, defaultOpen }: { domain: Domain; owner: boolean; defaultOpen: boolean }) {
+  const [open, setOpen] = useState(defaultOpen);
+  const bodyId = useId();
   const mailboxes = useQuery(adminMailboxesQuery);
   const qc = useQueryClient();
   const toast = useToast();
@@ -120,20 +124,28 @@ function DomainCard({ domain: d, owner }: { domain: Domain; owner: boolean }) {
   const allByHand = d.setup.length > 0 && d.setup.every((x) => x.status === "manual");
   return (
     <Card className="overflow-hidden">
-      <div className="flex flex-wrap items-center gap-x-4 gap-y-3 border-b border-line px-4 py-3.5">
-        <IconTile tone={tone}>
-          <Globe />
-        </IconTile>
-        <div className="min-w-0 flex-1 basis-40">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-medium break-all">{d.name}</h2>
-            <Badge tone={tone}>{DOMAIN_STATUS[d.status]}</Badge>
-          </div>
-          <p className="text-[13px] text-muted">
-            {d.address_count} address{d.address_count === 1 ? "" : "es"}
-            {d.is_subdomain && ` · Subdomain of ${d.zone_name}`}
-          </p>
-        </div>
+      <div className={cx("flex flex-wrap items-center gap-x-4 gap-y-3 px-4 py-3.5", open && "border-b border-line")}>
+        <PlainButton
+          aria-expanded={open}
+          aria-controls={bodyId}
+          onClick={() => setOpen(!open)}
+          className="-m-2 flex min-w-0 flex-1 basis-40 items-center gap-4 rounded-lg p-2 text-left hover:bg-hover"
+        >
+          <IconTile tone={tone}>
+            <Globe />
+          </IconTile>
+          <span className="min-w-0 flex-1">
+            <span className="flex flex-wrap items-center gap-2">
+              <span className="text-base font-medium break-all">{d.name}</span>
+              <Badge tone={tone}>{DOMAIN_STATUS[d.status]}</Badge>
+            </span>
+            <span className="block text-[13px] text-muted">
+              {d.address_count} address{d.address_count === 1 ? "" : "es"}
+              {d.is_subdomain && ` · Subdomain of ${d.zone_name}`}
+            </span>
+          </span>
+          <ChevronDown className={cx("size-5 shrink-0 text-muted transition-transform", !open && "-rotate-90")} aria-hidden />
+        </PlainButton>
         {owner && (
           <div className="flex gap-2">
             <Button size="sm" busy={rerun.isPending} onClick={() => rerun.mutate()}>
@@ -159,7 +171,7 @@ function DomainCard({ domain: d, owner }: { domain: Domain; owner: boolean }) {
           </div>
         )}
       </div>
-      <div className="grid gap-x-8 gap-y-6 p-4 md:grid-cols-2">
+      <div id={bodyId} hidden={!open} className="grid gap-x-8 gap-y-6 p-4 md:grid-cols-2">
         <div>
           <div className="mb-3 flex items-center justify-between gap-3">
             <h3 className="text-sm font-medium">Setup</h3>
