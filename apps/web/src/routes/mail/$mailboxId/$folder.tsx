@@ -426,10 +426,9 @@ function MessageList({
             <ListStatus query={query} count={view.sectioned ? null : rangeLabel(pages, folder, q, category, view)} />
           ) : (
             <BulkActions
-              folder={folder}
               folders={folders}
               rows={selection.rows}
-              from={sourceFolder(selection.rows, folders, view.starredView ? undefined : folder)}
+              from={sourceFolder(selection.rows, folders, view.mixesFolders ? undefined : folder)}
               actions={actions}
               removeMessages={removeMessages}
               clear={selection.clear}
@@ -588,9 +587,11 @@ function rangeLabel(pages: MessagePages, folder: Folder, q: string | undefined, 
   return `1–${shown} of ${Math.max(listTotal(folder, category, view.tabs), shown)}`;
 }
 
-/** What to do with the selected rows, each bringing its whole conversation. */
+/**
+ * What to do with the selected rows, each bringing its whole conversation. The actions follow the
+ * folder the rows came from, so Undo puts them back there and Delete deletes for good only in Trash.
+ */
 function BulkActions({
-  folder,
   folders,
   rows,
   from,
@@ -598,7 +599,6 @@ function BulkActions({
   removeMessages,
   clear,
 }: {
-  folder: Folder;
   folders: Folder[];
   rows: MessageSummary[];
   /** The folder the rows came from, or undefined when they came from several. */
@@ -613,12 +613,12 @@ function BulkActions({
     <>
       <span className="pr-1 text-sm text-muted">{rows.length} selected</span>
       <div className="flex flex-1 items-center justify-end">
-        {folder.role !== "archive" && (
+        {from?.role !== "archive" && (
           <IconButton round label="Archive" onClick={() => void actions.archive(ids, from).then(clear)}>
             <Archive className="size-5" />
           </IconButton>
         )}
-        {folder.role === "junk" ? (
+        {from?.role === "junk" ? (
           <IconButton round label="Not junk" onClick={() => void actions.notJunk(ids).then(clear)}>
             <Inbox className="size-5" />
           </IconButton>
@@ -628,7 +628,7 @@ function BulkActions({
           </IconButton>
         )}
         <IconButton round
-          label={folder.role === "trash" ? "Delete forever" : "Delete"}
+          label={from?.role === "trash" ? "Delete forever" : "Delete"}
           onClick={() => void removeMessages(ids, from).then((done) => done && clear())}
         >
           <Trash2 className="size-5" />
@@ -642,7 +642,7 @@ function BulkActions({
         >
           {anyUnread ? <MailOpen className="size-5" /> : <Mail className="size-5" />}
         </IconButton>
-        <MoveMenu folders={folders} exclude={folder.id} onPick={(f) => void actions.move(ids, f, { undoFrom: from }).then(clear)} />
+        <MoveMenu folders={folders} exclude={from?.id} onPick={(f) => void actions.move(ids, f, { undoFrom: from }).then(clear)} />
         <IconButton round label="Clear selection" onClick={clear}>
           <X className="size-5" />
         </IconButton>
