@@ -8,7 +8,7 @@ import { useQuery } from "@tanstack/react-query";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import { Radio } from "@base-ui/react/radio";
 import { CATEGORIES, type Category, type DomainCheck, type HostnameCheck, type OnboardingSetup, type Role } from "@flaremail/api";
-import { AlertTriangle, CheckCircle2, ExternalLink, Globe, Plus, Trash2, XCircle } from "./icons";
+import { AlertTriangle, CheckCircle2, ExternalLink, Globe, Plus, Trash2, Users, XCircle } from "./icons";
 import { api } from "../lib/api";
 import { useDebounced } from "../lib/debounce";
 import { zonesQuery } from "../lib/queries";
@@ -17,7 +17,24 @@ import { isEmail, isLocalPart, newPerson, suggestLocal, TOKEN_URL, type Plan } f
 import { CATEGORY_META } from "./categories";
 import { DensityOptions, InboxTypeOptions, ReadingPaneOptions, ThemeOptions } from "./DisplaySettings";
 import { MailServerSetup } from "./MailServerSetup";
-import { Button, Card, CheckboxControl, cx, ErrorBox, Field, IconButton, Input, Loading, Notice, PlainInput, Select, Spinner } from "./ui";
+import {
+  Avatar,
+  Badge,
+  Button,
+  Card,
+  CheckboxControl,
+  cx,
+  ErrorBox,
+  Field,
+  IconButton,
+  IconTile,
+  Input,
+  Loading,
+  Notice,
+  PlainInput,
+  Select,
+  Spinner,
+} from "./ui";
 
 export interface StepProps {
   plan: Plan;
@@ -25,14 +42,17 @@ export interface StepProps {
   setup: OnboardingSetup;
 }
 
+/** A step's title and introduction. The title takes focus when the step opens, so a screen reader starts there. */
 export function StepHeader({ title, children }: { title: string; children?: ReactNode }) {
   useEffect(() => {
     document.title = `${title} - Set up flaremail`;
   }, [title]);
   return (
-    <div className="mb-6">
-      <h1 className="text-[22px] leading-8 font-normal">{title}</h1>
-      {children && <div className="mt-1 space-y-2 text-sm leading-relaxed text-muted">{children}</div>}
+    <div className="mb-7">
+      <h1 tabIndex={-1} className="text-[26px] leading-9 font-normal tracking-tight focus:outline-none">
+        {title}
+      </h1>
+      {children && <div className="mt-2 max-w-xl space-y-2 text-sm leading-relaxed text-muted">{children}</div>}
     </div>
   );
 }
@@ -46,19 +66,30 @@ export function ExternalA({ href, children }: { href: string; children: ReactNod
   );
 }
 
-/** How to make the API token, for when it is missing or lost. */
+/** How to make the API token, for when it is missing or lost, as numbered steps. */
 export function TokenHelp() {
+  const steps: ReactNode[] = [
+    <>
+      <ExternalA href={TOKEN_URL}>Create a token with flaremail's permissions</ExternalA>. The page ticks all of them. Leave it on all zones, or
+      pick the ones you will use.
+    </>,
+    <>
+      Set it as the <code className="rounded bg-subtle px-1 py-0.5 font-mono text-[12px] text-fg">FLAREMAIL_CF_API_TOKEN</code> secret in the
+      Worker's settings, under Settings → Variables and Secrets.
+    </>,
+    <>Reload this page.</>,
+  ];
   return (
-    <div className="space-y-2 text-sm text-muted">
-      <p>
-        <ExternalA href={TOKEN_URL}>Create a token with flaremail's permissions</ExternalA>. The page ticks all of them. Leave it on all zones, or
-        pick the ones you will use.
-      </p>
-      <p>
-        Then set it as the <code className="font-mono text-fg">FLAREMAIL_CF_API_TOKEN</code> secret in the Worker's settings (Settings → Variables and
-        Secrets) and reload this page.
-      </p>
-    </div>
+    <ol className="flex flex-col gap-3 text-sm text-muted">
+      {steps.map((s, i) => (
+        <li key={i} className="flex gap-3">
+          <span className="grid size-6 shrink-0 place-items-center rounded-full bg-subtle text-xs font-medium text-fg" aria-hidden>
+            {i + 1}
+          </span>
+          <span className="min-w-0 pt-0.5 leading-relaxed">{s}</span>
+        </li>
+      ))}
+    </ol>
   );
 }
 
@@ -94,7 +125,9 @@ export const domainCheckQuery = (name: string) => ({
 
 export function DomainStep({ plan, update, setup }: StepProps) {
   const zones = useQuery(zonesQuery);
-  const [subdomain, setSubdomain] = useState(() => Boolean(plan.domain) && !zones.data?.some((z) => z.name === plan.domain));
+  // A domain chosen earlier that is not one of the zones was typed as a subdomain. Known once the zones load.
+  const [subdomainChosen, setSubdomain] = useState<boolean | null>(null);
+  const subdomain = subdomainChosen ?? (Boolean(plan.domain) && zones.data !== undefined && !zones.data.some((z) => z.name === plan.domain));
   const name = useDebounced(plan.domain.trim().toLowerCase());
   const check = useQuery(domainCheckQuery(name));
   const failedChecks = setup.token_checks.filter((c) => !c.ok);
@@ -150,7 +183,7 @@ export function DomainStep({ plan, update, setup }: StepProps) {
               >
                 <Globe className="size-5 shrink-0 text-muted" aria-hidden />
                 <span className="min-w-0 flex-1 truncate font-medium">{z.name}</span>
-                {z.added && <span className="text-xs text-muted">Added</span>}
+                {z.added && <Badge>Added</Badge>}
                 <Radio.Indicator className="text-accent">
                   <CheckCircle2 className="size-5" />
                 </Radio.Indicator>
@@ -224,8 +257,25 @@ export function YouStep({ plan, update }: StepProps) {
           }} />
         </Field>
         <AddressField label="Your new address" domain={plan.domain} value={plan.ownerLocal} onChange={(ownerLocal) => update({ ownerLocal })} />
+        {isLocalPart(plan.ownerLocal) && <SenderPreview name={plan.ownerName.trim()} address={`${plan.ownerLocal}@${plan.domain}`} />}
       </div>
     </>
+  );
+}
+
+/** How the owner's mail will look to the people who get it. */
+function SenderPreview({ name, address }: { name: string; address: string }) {
+  return (
+    <div className="rounded-lg border border-line bg-subtle/60 px-4 py-3">
+      <p className="mb-2 text-xs text-muted">People see your mail as from</p>
+      <div className="flex min-w-0 items-center gap-3">
+        <Avatar name={name || address} size="sm" />
+        <p className="min-w-0 text-sm break-words">
+          {name && <span className="font-medium">{name} </span>}
+          <span className={name ? "text-muted" : "font-medium"}>{name ? `<${address}>` : address}</span>
+        </p>
+      </div>
+    </div>
   );
 }
 
@@ -261,8 +311,15 @@ const ROLE_ITEMS: { value: Role; label: string }[] = [
 ];
 
 export function PeopleStep({ plan, update }: StepProps) {
+  // The person just added, whose name field takes focus.
+  const [added, setAdded] = useState<string | null>(null);
   const setPerson = (key: string, patch: Partial<Plan["people"][number]>) =>
     update({ people: plan.people.map((p) => (p.key === key ? { ...p, ...patch } : p)) });
+  const addPerson = () => {
+    const p = newPerson();
+    setAdded(p.key);
+    update({ people: [...plan.people, p] });
+  };
   return (
     <>
       <StepHeader title="People">
@@ -272,19 +329,44 @@ export function PeopleStep({ plan, update }: StepProps) {
         </p>
       </StepHeader>
       <div className="flex flex-col gap-4">
+        {plan.people.length === 0 && (
+          <div className="flex flex-col items-center gap-3 rounded-xl border border-dashed border-line-strong px-6 py-10 text-center">
+            <IconTile tone="neutral">
+              <Users />
+            </IconTile>
+            <div>
+              <p className="text-sm font-medium">Just you so far</p>
+              <p className="mt-0.5 text-[13px] text-muted">Each person can get an address of their own, or share yours.</p>
+            </div>
+            <Button onClick={addPerson}>
+              <Plus className="size-4" aria-hidden /> Add a person
+            </Button>
+          </div>
+        )}
         {plan.people.map((p, i) => {
           const local = p.local || suggestLocal(p.name, p.email);
+          const title = p.name.trim() || `Person ${i + 1}`;
           return (
-            <Card key={p.key} className="p-4">
-              <div className="mb-3 flex items-center justify-between">
-                <h2 className="text-sm font-medium">Person {i + 1}</h2>
-                <IconButton label="Remove" onClick={() => update({ people: plan.people.filter((x) => x.key !== p.key) })}>
+            <Card key={p.key} className="p-4 sm:p-5">
+              <div className="mb-4 flex items-center gap-3">
+                <Avatar name={p.name.trim() || p.email || "?"} size="sm" />
+                <div className="min-w-0 flex-1">
+                  <h2 className="truncate text-sm font-medium">{title}</h2>
+                  <p className="truncate text-xs text-muted">
+                    {p.mailbox === "own" && isLocalPart(local)
+                      ? `${local}@${plan.domain}`
+                      : p.mailbox === "shared"
+                        ? `Shares ${plan.ownerLocal}@${plan.domain}`
+                        : "No mailbox yet"}
+                  </p>
+                </div>
+                <IconButton label={`Remove ${title}`} onClick={() => update({ people: plan.people.filter((x) => x.key !== p.key) })}>
                   <Trash2 className="size-4" />
                 </IconButton>
               </div>
               <div className="grid gap-4 sm:grid-cols-2">
                 <Field label="Name">
-                  <Input value={p.name} onChange={(e) => setPerson(p.key, { name: e.target.value })} />
+                  <Input value={p.name} autoFocus={p.key === added} onChange={(e) => setPerson(p.key, { name: e.target.value })} />
                 </Field>
                 <Field label="Sign-in address" error={p.email && !isEmail(p.email) ? "Enter an email address." : undefined}>
                   <Input type="email" value={p.email} onChange={(e) => setPerson(p.key, { email: e.target.value })} />
@@ -314,11 +396,13 @@ export function PeopleStep({ plan, update }: StepProps) {
             </Card>
           );
         })}
-        <div>
-          <Button onClick={() => update({ people: [...plan.people, newPerson()] })}>
-            <Plus className="size-4" aria-hidden /> Add a person
-          </Button>
-        </div>
+        {plan.people.length > 0 && (
+          <div>
+            <Button onClick={addPerson}>
+              <Plus className="size-4" aria-hidden /> Add another person
+            </Button>
+          </div>
+        )}
       </div>
     </>
   );
