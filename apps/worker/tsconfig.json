@@ -11,6 +11,8 @@
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
     "skipLibCheck": true,
+    // drizzle-kit writes the Mailbox object's migration index as JavaScript.
+    "allowJs": true,
     "noEmit": true
   },
   "include": ["src", "worker-configuration.d.ts"]

@@ -8,7 +8,7 @@ export default defineConfig({
       wrangler: { configPath: "../../wrangler.jsonc" },
       miniflare: {
         bindings: {
-          TEST_MIGRATIONS: await readD1Migrations(path.join(import.meta.dirname, "migrations")),
+          TEST_MIGRATIONS: await readD1Migrations(path.join(import.meta.dirname, "migrations/directory")),
           // `localhost` is the web hostname, signed in as the owner without Access (dev only).
           WEB_HOSTNAME: "localhost",
           OWNER_EMAIL: "owner@example.com",

@@ -122,8 +122,8 @@ const domain = (name: string): DomainRow => ({
   zone_name: null,
   status: "pending",
   catch_all_mailbox_id: null,
-  setup: "[]",
-  warnings: "[]",
+  setup: [],
+  warnings: [],
   sending_subdomain_id: null,
   created_at: Date.now(),
 });

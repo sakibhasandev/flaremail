@@ -2,6 +2,7 @@
 // in a MailImport object, and single messages uploaded from export files.
 
 import { Hono } from "hono";
+import { and, desc, eq, inArray } from "drizzle-orm";
 import {
   IMPORT_PROVIDERS,
   MAX_MESSAGE_BYTES,
@@ -12,6 +13,8 @@ import {
 } from "@flaremail/api";
 import { mailboxStub, type AppEnv } from "../../env";
 import { requireMailbox } from "../../auth/context";
+import { db } from "../../directory/db";
+import { imports } from "../../directory/schema";
 import { randomId, sha256Hex } from "../../lib/crypto";
 import { ApiError, badRequest, conflict, notFound } from "../../lib/errors";
 import { filePlacement, toCrlf } from "../../import/file";
@@ -31,12 +34,9 @@ const IPV4 = /^(25[0-5]|2[0-4]\d|1?\d?\d)(\.(25[0-5]|2[0-4]\d|1?\d?\d)){3}$/;
 /** Providers whose app passwords never contain spaces; they show them in groups with spaces. */
 const SPACELESS_PASSWORDS = new Set(["gmail", "yahoo", "aol", "icloud", "fastmail"]);
 
-interface ImportRow {
-  id: string;
-  status: string;
-  job: string;
-  updated_at: number;
-}
+/** What the API reads of an import's row. */
+const IMPORT_ROW = { id: imports.id, status: imports.status, job: imports.job, updated_at: imports.updated_at };
+type ImportRow = Pick<typeof imports.$inferSelect, keyof typeof IMPORT_ROW>;
 
 async function open(c: Ctx) {
   const mailboxId = c.req.param("mailbox")!;
@@ -48,25 +48,28 @@ async function toJobs(env: AppEnv, rows: ImportRow[]): Promise<ImportJob[]> {
   const now = Date.now();
   const stale = rows.filter((r) => (r.status === "running" || r.status === "waiting") && now - r.updated_at > STALE_MS);
   await Promise.all(stale.map((r) => env.IMPORTS.getByName(r.id).ensureScheduled()));
-  return rows.map((r) => JSON.parse(r.job) as ImportJob);
+  return rows.map((r) => r.job);
 }
 
 async function getRow(c: Ctx, mailboxId: string): Promise<ImportRow> {
-  const row = await c.env.DB.prepare("SELECT id, status, job, updated_at FROM imports WHERE id = ? AND mailbox_id = ?")
-    .bind(c.req.param("id")!, mailboxId)
-    .first<ImportRow>();
+  const row = await db(c.env)
+    .select(IMPORT_ROW)
+    .from(imports)
+    .where(and(eq(imports.id, c.req.param("id")!), eq(imports.mailbox_id, mailboxId)))
+    .get();
   if (!row) throw notFound("Import");
   return row;
 }
 
 importRoutes.get("/mailboxes/:mailbox/imports", async (c) => {
   const mailbox = await open(c);
-  const rows = await c.env.DB.prepare(
-    "SELECT id, status, job, updated_at FROM imports WHERE mailbox_id = ? ORDER BY created_at DESC LIMIT 50",
-  )
-    .bind(mailbox.id)
-    .all<ImportRow>();
-  return c.json({ items: await toJobs(c.env, rows.results), next_cursor: null });
+  const rows = await db(c.env)
+    .select(IMPORT_ROW)
+    .from(imports)
+    .where(eq(imports.mailbox_id, mailbox.id))
+    .orderBy(desc(imports.created_at))
+    .limit(50);
+  return c.json({ items: await toJobs(c.env, rows), next_cursor: null });
 });
 
 importRoutes.post("/mailboxes/:mailbox/imports", async (c) => {
@@ -89,15 +92,14 @@ importRoutes.post("/mailboxes/:mailbox/imports", async (c) => {
     throw badRequest("include_trash_and_junk must be true or false.");
   }
 
-  const active = await c.env.DB.prepare(
-    "SELECT account, host FROM imports WHERE mailbox_id = ? AND status IN ('running', 'waiting')",
-  )
-    .bind(mailbox.id)
-    .all<{ account: string; host: string }>();
-  if (active.results.some((r) => r.account === username.toLowerCase() && r.host === host)) {
+  const active = await db(c.env)
+    .select({ account: imports.account, host: imports.host })
+    .from(imports)
+    .where(and(eq(imports.mailbox_id, mailbox.id), inArray(imports.status, ["running", "waiting"])));
+  if (active.some((r) => r.account === username.toLowerCase() && r.host === host)) {
     throw conflict(`${username} is already being imported into this mailbox.`);
   }
-  if (active.results.length >= MAX_ACTIVE) throw conflict(`At most ${MAX_ACTIVE} imports can run at once in one mailbox.`);
+  if (active.length >= MAX_ACTIVE) throw conflict(`At most ${MAX_ACTIVE} imports can run at once in one mailbox.`);
 
   const id = randomId("imp");
   const job = await c.env.IMPORTS.getByName(id).start({
@@ -127,7 +129,7 @@ importRoutes.delete("/mailboxes/:mailbox/imports/:id", async (c) => {
   const mailbox = await open(c);
   const row = await getRow(c, mailbox.id);
   await c.env.IMPORTS.getByName(row.id).cancel();
-  await c.env.DB.prepare("DELETE FROM imports WHERE id = ?").bind(row.id).run();
+  await db(c.env).delete(imports).where(eq(imports.id, row.id));
   return c.body(null, 204);
 });
 

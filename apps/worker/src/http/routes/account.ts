@@ -1,6 +1,7 @@
 // /v1/me, /v1/sessions (app password login for the proxy), /v1/setup and /v1/defaults.
 
 import { Hono } from "hono";
+import { eq } from "drizzle-orm";
 import {
   CATEGORIES,
   type Category,
@@ -23,12 +24,15 @@ import { getConfig, saveSettings, SETTING } from "../../config";
 import {
   allDomainNames,
   findAppPasswordByHash,
+  firstOwner,
   isThrottled,
   listMailboxes,
   recordFailure,
   resolveRecipient,
   toUsers,
 } from "../../directory/directory";
+import { db } from "../../directory/db";
+import { appPasswords, domains, mailboxes, users } from "../../directory/schema";
 import { accountId } from "../../cloudflare/api";
 import { normalizeAddress } from "../../lib/address";
 import { normalizeAppPassword, sha256Hex } from "../../lib/crypto";
@@ -47,8 +51,8 @@ accountRoutes.get("/me", async (c) => {
   const config = await getConfig(c.env);
   const me: Me = {
     credential: auth.kind,
-    user: auth.kind === "access" ? (await toUsers(c.env.DB, [auth.user!], await allDomainNames(c.env.DB)))[0]! : null,
-    mailboxes: await listMailboxes(c.env.DB, ids),
+    user: auth.kind === "access" ? (await toUsers(db(c.env), [auth.user!], await allDomainNames(db(c.env))))[0]! : null,
+    mailboxes: await listMailboxes(db(c.env), ids),
     can_admin: isOwner(auth) || admin.length > 0,
     is_owner: isOwner(auth),
     admin_domain_ids: admin,
@@ -76,35 +80,35 @@ accountRoutes.post("/sessions", async (c) => {
     [`login:addr:${addrKey}`, 100],
     [`login:conn:${connectingIp}`, 1000],
   ];
-  if (await isThrottled(c.env.DB, keys, LOGIN_WINDOW)) {
+  if (await isThrottled(db(c.env), keys, LOGIN_WINDOW)) {
     throw new ApiError(429, "rate_limited", "Too many failed logins. Try again later.");
   }
 
   const fail = async () => {
     await recordFailure(
-      c.env.DB,
+      db(c.env),
       keys.map(([k]) => k),
       LOGIN_WINDOW,
     );
     return unauthorized("Invalid address or app password.");
   };
   if (!address) throw await fail();
-  const row = await findAppPasswordByHash(c.env.DB, await sha256Hex(password));
+  const row = await findAppPasswordByHash(db(c.env), await sha256Hex(password));
   if (!row) throw await fail();
   const [local, domain] = [address.slice(0, address.lastIndexOf("@")), address.slice(address.lastIndexOf("@") + 1)];
-  const recipient = await resolveRecipient(c.env.DB, local, domain);
+  const recipient = await resolveRecipient(db(c.env), local, domain);
   // The login address must be an address of the app password's mailbox (not a catch-all).
   const mailbox = recipient?.address ? recipient.mailboxes.find((m) => m.id === row.mailbox_id) : undefined;
   if (!mailbox || mailbox.status !== "active") throw await fail();
 
   if (!row.last_used_at || Date.now() - row.last_used_at > 5 * 60 * 1000) {
-    await c.env.DB.prepare("UPDATE app_passwords SET last_used_at = ? WHERE id = ?").bind(Date.now(), row.id).run();
+    await db(c.env).update(appPasswords).set({ last_used_at: Date.now() }).where(eq(appPasswords.id, row.id));
   }
-  const { token, expires_at } = await issueProxyToken(c.env.DB, { m: mailbox.id, p: row.id, u: row.user_id });
+  const { token, expires_at } = await issueProxyToken(db(c.env), { m: mailbox.id, p: row.id, u: row.user_id });
   const res: SessionResponse = {
     token,
     expires_at,
-    mailbox: (await listMailboxes(c.env.DB, [mailbox.id]))[0]!,
+    mailbox: (await listMailboxes(db(c.env), [mailbox.id]))[0]!,
     address,
   };
   return c.json(res);
@@ -114,17 +118,14 @@ accountRoutes.get("/setup", async (c) => {
   requireOwner(c.get("auth"));
   const env = c.env;
   const config = await getConfig(env);
-  const count = async (table: string) =>
-    (await env.DB.prepare(`SELECT COUNT(*) AS n FROM ${table}`).first<{ n: number }>())?.n ?? 0;
+  const d = db(env);
   let account: string | null = null;
   try {
     account = await accountId(env);
   } catch {
     account = null;
   }
-  const owner = await env.DB.prepare("SELECT email FROM users WHERE role = 'owner' ORDER BY created_at LIMIT 1").first<{
-    email: string;
-  }>();
+  const owner = await firstOwner(d);
   const status: SetupStatus = {
     web_hostname: config.webHostname,
     access: {
@@ -136,9 +137,9 @@ accountRoutes.get("/setup", async (c) => {
     cloudflare_api: { token_set: Boolean(config.apiToken), account_id: account },
     raw_send_mode: config.apiToken && account ? "rest" : "binding",
     mail_server: config.proxyHostname,
-    domain_count: await count("domains"),
-    mailbox_count: await count("mailboxes"),
-    user_count: await count("users"),
+    domain_count: await d.$count(domains),
+    mailbox_count: await d.$count(mailboxes),
+    user_count: await d.$count(users),
   };
   return c.json(status);
 });

@@ -84,7 +84,7 @@ The one-click deploy creates the Worker and its storage. The owner then gives th
 
 ### 4.2 Directory (D1)
 
-The directory is a single D1 database. It is small, and it is read far more often than it is written.
+The directory is a single D1 database. It is small, and it is read far more often than it is written. The Worker reads and writes it with [Drizzle ORM](https://orm.drizzle.team), from the schema in `apps/worker/src/directory/schema.ts`; drizzle-kit writes its migrations to `apps/worker/migrations/directory`, and the deploy script applies them with Wrangler.
 
 | Table             | Main columns                                                          | Notes                                                                              |
 | ----------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -122,7 +122,7 @@ Cloudflare's [agentic-inbox](https://github.com/cloudflare/agentic-inbox) refere
 | `outbound`   | Messages sent from this mailbox: Cloudflare's message ID, recipients, delivery status.                                                                        |
 | `deliveries` | Keys of incoming messages already stored, so a retried delivery is not stored twice.                                                                          |
 | `imported`   | Keys of imported messages (account, folder and UID; Gmail's message ID; or a hash of a file's message), kept for good, so an import run again copies only what is new. |
-| `meta`       | Schema version, the mailbox's change counter, storage used, sends counted today.                                                                              |
+| `meta`       | The mailbox's change counter, storage used, sends counted today.                                                                                              |
 
 **Message IDs.** Every message has an ID such as `msg_3k9…`, random, like mailbox and domain IDs. It is what the API, the web inbox's addresses and webhooks use, and it stays the same when the message moves between folders. A conversation's `thread_id` is the ID of the message that started it.
 
@@ -132,7 +132,7 @@ Cloudflare's [agentic-inbox](https://github.com/cloudflare/agentic-inbox) refere
 
 **Headers and structure in the index.** The header block and the MIME structure of each message are extracted once, when the message is stored, and kept in the index. Listing or syncing a folder therefore never reads R2. R2 is read only when a client asks for a body or an attachment.
 
-**Schema changes.** Each object records its schema version and upgrades itself the first time it runs after a new deploy.
+**Schema changes.** The object uses Drizzle ORM too, with the schema in `apps/worker/src/mailbox/schema.ts`. drizzle-kit writes its migrations to `apps/worker/migrations/mailbox`, which the Worker bundles. Each object records the migrations it has applied and applies the rest the first time it runs after a new deploy. Drizzle cannot declare the FTS5 `search` table, so a hand-written migration creates it.
 
 ### 4.4 Message store (R2)
 
@@ -453,7 +453,7 @@ flaremail needs the Workers Paid plan. On the Free plan, Email Sending delivers 
 
 ### 10.4 Updates
 
-- **Worker.** A new commit on the owner's copy of the repository makes Workers Builds deploy it. D1 migrations run in the deploy script, and each mailbox object upgrades its own schema when it next runs.
+- **Worker.** A new commit on the owner's copy of the repository makes Workers Builds deploy it. D1 migrations run in the deploy script, and each mailbox object applies its own migrations when it next runs.
 - **Getting the commit.** The button's copy is not a fork and carries none of flaremail's history, so GitHub's Sync fork and `git pull` cannot bring changes into it. The repository therefore carries a workflow, `.github/workflows/update.yml`, which the button copies with everything else. Once a day, or when the owner runs it, it fetches flaremail and runs flaremail's latest `scripts/update-from-upstream.sh`, so fixes to the script reach copies without changing the workflow. The script finds a merge base itself: the flaremail commit the last update took, recorded in that commit's `Flaremail-Upstream` trailer; the merge base, if the histories are shared; or, on a button copy's first update, the flaremail commit whose files differ least from the copy's first commit. A three-way merge from there keeps the owner's own changes, such as anything the button wrote into `wrangler.jsonc`, and the script pushes the result as one commit on top of the copy. When both sides changed the same lines it stops and names the files, and the owner runs the same script from a clone, which leaves the conflicts in the working tree to resolve. A workflow's token cannot change workflow files, so in GitHub Actions the script leaves `.github/workflows` as the copy has it, and warns when flaremail's differs. Copies on GitLab, and copies made before the workflow existed, run the script from a clone.
 - **`main` is a release.** Every commit on flaremail's `main` reaches deployments within a day, so `main` must always deploy, and a migration must work on the data any earlier version left.
 - **Proxy.** After a deploy that changed the proxy's source, **Update proxy** under Admin → Mail apps has the updater on the proxy's server rebuild it ([section 7.2](#72-setting-it-up)).

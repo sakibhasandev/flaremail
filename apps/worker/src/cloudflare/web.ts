@@ -8,6 +8,7 @@
 import type { AppEnv } from "../env";
 import { getConfig, saveSettings, SETTING } from "../config";
 import { listUserRows } from "../directory/directory";
+import { db } from "../directory/db";
 import { ApiError, badRequest, notConfigured } from "../lib/errors";
 import { accountId, cf, CloudflareApiError, findZone, withWorkerName, workerName, type Zone } from "./api";
 
@@ -193,7 +194,7 @@ export async function attachWebHostname(env: AppEnv, hostname: string): Promise<
 // ---------------------------------------------------------------- Access
 
 async function policyBody(env: AppEnv) {
-  const emails = (await listUserRows(env.DB)).map((u) => u.email);
+  const emails = (await listUserRows(db(env))).map((u) => u.email);
   if (emails.length === 0) throw badRequest("Add the owner before setting up sign-in.");
   return {
     name: POLICY_NAME,

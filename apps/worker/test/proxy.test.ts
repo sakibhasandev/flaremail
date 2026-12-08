@@ -7,7 +7,12 @@
 import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import type { Me, ProxyHostnameCheck, ProxySettings, ProxyUpdateStatus } from "@flaremail/api";
+import { inArray } from "drizzle-orm";
 import type { AppEnv } from "../src/env";
+import { SETTING } from "../src/config";
+import { db } from "../src/directory/db";
+import { getSetting } from "../src/directory/directory";
+import { settings } from "../src/directory/schema";
 import type { ServerAddress, Transport } from "../src/import/imap";
 import { testProxy } from "../src/proxy/test";
 import { updaterScript } from "../src/proxy/install";
@@ -202,8 +207,7 @@ async function checkIn(query = "?request=&result="): Promise<{ hostname: string 
 const status = () => json<ProxyUpdateStatus>(call("/v1/proxy/update"));
 const askForUpdate = () => json<ProxyUpdateStatus>(call("/v1/proxy/update", { method: "POST" }));
 const answersVersion = (version: string) => () => Response.json({ version });
-const checkedAt = async () =>
-  (await env.DB.prepare("SELECT value FROM settings WHERE key = 'proxy_updater_checked_at'").first<{ value: string }>())?.value;
+const checkedAt = async () => (await getSetting(db(env), SETTING.proxyUpdaterCheckedAt)) ?? undefined;
 
 describe("updating the proxy", () => {
   let latest: string;
@@ -212,7 +216,9 @@ describe("updating the proxy", () => {
     latest = (await latestProxyVersion(withToken))!;
   });
   beforeEach(async () => {
-    await env.DB.prepare("DELETE FROM settings WHERE key IN ('proxy_update_request', 'proxy_update_result', 'proxy_updater_checked_at')").run();
+    await db(env)
+      .delete(settings)
+      .where(inArray(settings.key, [SETTING.proxyUpdateRequest, SETTING.proxyUpdateResult, SETTING.proxyUpdaterCheckedAt]));
     port80 = null;
   });
 

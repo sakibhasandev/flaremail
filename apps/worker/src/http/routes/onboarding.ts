@@ -10,6 +10,7 @@
 // workers.dev address goes back to serving only the API.
 
 import { Hono } from "hono";
+import { eq } from "drizzle-orm";
 import type {
   AccessSetupRequest,
   CreateTeamRequest,
@@ -27,7 +28,9 @@ import type { AppEnv } from "../../env";
 import { getConfig, saveSettings, SETTING } from "../../config";
 import { endSetupSession, hasSetupSession, startSetupSession } from "../../auth/setup-session";
 import { normalizeTeamDomain } from "../../auth/access";
-import { allDomainNames, getDomain, getUserByEmail, toUsers, type UserRow } from "../../directory/directory";
+import { allDomainNames, firstOwner, getDomain, getUserByEmail, toUsers, type UserRow } from "../../directory/directory";
+import { db } from "../../directory/db";
+import { users } from "../../directory/schema";
 import { accountId, cf, workerExists, type Account } from "../../cloudflare/api";
 import { checkDomain } from "../../cloudflare/setup";
 import {
@@ -54,12 +57,8 @@ function requireSetup(auth: HonoEnv["Variables"]["auth"] | undefined): void {
   if (auth?.kind !== "setup") throw forbidden("Open this page from the start to continue setting up.");
 }
 
-async function firstOwner(env: AppEnv): Promise<UserRow | null> {
-  return env.DB.prepare("SELECT * FROM users WHERE role = 'owner' ORDER BY created_at LIMIT 1").first<UserRow>();
-}
-
 async function userResponse(env: AppEnv, row: UserRow): Promise<User> {
-  return (await toUsers(env.DB, [row], await allDomainNames(env.DB)))[0]!;
+  return (await toUsers(db(env), [row], await allDomainNames(db(env))))[0]!;
 }
 
 /** Each read the setup needs, with the permission that a failure points to. */
@@ -150,7 +149,7 @@ async function setupDetails(env: AppEnv, hostname: string): Promise<OnboardingSe
   const [checks, org, owner, name] = await Promise.all([
     tokenChecks(env, account),
     account ? zeroTrustOrg(env, account).catch(() => null) : Promise.resolve(null),
-    firstOwner(env),
+    firstOwner(db(env)),
     account ? accountName(env, account) : Promise.resolve(""),
   ]);
   return {
@@ -231,28 +230,27 @@ onboardingRoutes.put("/onboarding/owner", async (c) => {
   const body = await readJson<{ email: string }>(c);
   const email = requireString(body.email, "email", 320).toLowerCase();
   if (!splitAddress(email)) throw badRequest("Invalid email address.");
-  const owner = await firstOwner(c.env);
-  const taken = await getUserByEmail(c.env.DB, email);
+  const d = db(c.env);
+  const owner = await firstOwner(d);
+  const taken = await getUserByEmail(db(c.env), email);
   if (owner && owner.email === email) return c.json(await userResponse(c.env, owner));
   if (taken) {
     // Someone added under People becomes the owner instead.
-    await c.env.DB.prepare("UPDATE users SET role = 'owner' WHERE id = ?").bind(taken.id).run();
-    if (owner) await c.env.DB.prepare("DELETE FROM users WHERE id = ?").bind(owner.id).run();
+    await d.update(users).set({ role: "owner" }).where(eq(users.id, taken.id));
+    if (owner) await d.delete(users).where(eq(users.id, owner.id));
   } else if (owner) {
-    await c.env.DB.prepare("UPDATE users SET email = ? WHERE id = ?").bind(email, owner.id).run();
+    await d.update(users).set({ email }).where(eq(users.id, owner.id));
   } else {
-    await c.env.DB.prepare("INSERT INTO users (id, email, role, created_at) VALUES (?, ?, 'owner', ?)")
-      .bind(randomId("usr"), email, Date.now())
-      .run();
+    await d.insert(users).values({ id: randomId("usr"), email, role: "owner", created_at: Date.now() });
   }
-  return c.json(await userResponse(c.env, (await getUserByEmail(c.env.DB, email))!));
+  return c.json(await userResponse(c.env, (await getUserByEmail(db(c.env), email))!));
 });
 
 onboardingRoutes.get("/onboarding/domain-check", async (c) => {
   requireSetup(c.get("auth"));
   const name = normalizeDomain(requireString(c.req.query("name"), "name", 253));
   if (!isValidDomain(name)) throw badRequest("Invalid domain name.");
-  const result: DomainCheck = { ...(await checkDomain(c.env, name)), added: Boolean(await getDomain(c.env.DB, name)) };
+  const result: DomainCheck = { ...(await checkDomain(c.env, name)), added: Boolean(await getDomain(db(c.env), name)) };
   return c.json(result);
 });
 
@@ -320,7 +318,7 @@ onboardingRoutes.post("/onboarding/access", async (c) => {
 onboardingRoutes.post("/onboarding/finish", async (c) => {
   requireSetup(c.get("auth"));
   const config = await getConfig(c.env);
-  if (!(await firstOwner(c.env))) throw badRequest("Say who the owner is first.");
+  if (!(await firstOwner(db(c.env)))) throw badRequest("Say who the owner is first.");
   if (!config.webHostname) throw badRequest("Choose the web inbox's address first.");
   if (!config.accessTeamDomain || !config.accessAud) throw badRequest("Set up sign-in first.");
   // People added after sign-in was set up.

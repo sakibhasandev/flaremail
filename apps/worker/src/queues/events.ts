@@ -2,7 +2,8 @@
 
 import type { WebhookEvent } from "@flaremail/api";
 import type { AppEnv } from "../env";
-import { matchingWebhooks, type WebhookRow } from "../directory/directory";
+import { db } from "../directory/db";
+import { getWebhook, matchingWebhooks, type WebhookRow } from "../directory/directory";
 import { hmacSha256Hex } from "../lib/crypto";
 
 export type EventsMessage =
@@ -58,7 +59,7 @@ export async function handleEventsBatch(batch: MessageBatch<EventsMessage>, env:
     const body = msg.body;
     try {
       if (body.kind === "event") {
-        const hooks = await matchingWebhooks(env.DB, body.event.type, body.event.mailbox_id, body.domain_ids);
+        const hooks = await matchingWebhooks(db(env), body.event.type, body.event.mailbox_id, body.domain_ids);
         if (hooks.length) {
           await env.EVENTS.sendBatch(
             hooks.map((h) => ({ body: { kind: "deliver", webhook_id: h.id, event: body.event } as EventsMessage })),
@@ -66,7 +67,7 @@ export async function handleEventsBatch(batch: MessageBatch<EventsMessage>, env:
         }
         msg.ack();
       } else if (body.kind === "deliver") {
-        const hook = await env.DB.prepare("SELECT * FROM webhooks WHERE id = ?").bind(body.webhook_id).first<WebhookRow>();
+        const hook = await getWebhook(db(env), body.webhook_id);
         if (!hook) {
           msg.ack();
           continue;

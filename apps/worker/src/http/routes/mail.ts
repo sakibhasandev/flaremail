@@ -17,6 +17,7 @@ import { CATEGORIES, MAX_MESSAGE_BYTES, UNSUBSCRIBED_KEYWORD, type Category, typ
 import { mailboxStub } from "../../env";
 import { requireMailbox, type MailboxNeed } from "../../auth/context";
 import { mailboxAddresses } from "../../directory/directory";
+import { db } from "../../directory/db";
 import { normalizeAddress, splitAddress } from "../../lib/address";
 import { base64Decode } from "../../lib/crypto";
 import { ApiError, badRequest, notFound } from "../../lib/errors";
@@ -238,7 +239,7 @@ mailRoutes.post("/mailboxes/:mailbox/messages/:id/unsubscribe", async (c) => {
   const mailto = !result && info.mailto ? parseMailto(info.mailto) : null;
   if (mailto) {
     // From the address the list sends to, so the list knows whom to drop.
-    const own = (await mailboxAddresses(c.env.DB, [mailbox.id])).get(mailbox.id) ?? [];
+    const own = (await mailboxAddresses(db(c.env), [mailbox.id])).get(mailbox.id) ?? [];
     const received = [...entry.to, ...entry.cc].map((a) => normalizeAddress(a.address)).find((a) => a && own.includes(a));
     const from = received ?? own[0];
     if (!from) throw new ApiError(409, "conflict", "This mailbox has no address to send from.");
@@ -334,7 +335,7 @@ function addressList(list: (string | EmailAddress)[] | undefined): EmailAddress[
 mailRoutes.post("/mailboxes/:mailbox/drafts", async (c) => {
   const body = await readJson<SaveDraftRequest>(c);
   const { mailbox, stub } = await open(c, "write");
-  const addresses = (await mailboxAddresses(c.env.DB, [mailbox.id])).get(mailbox.id) ?? [];
+  const addresses = (await mailboxAddresses(db(c.env), [mailbox.id])).get(mailbox.id) ?? [];
   const fromInput = body.from ? addressList([body.from])[0]! : { name: mailbox.display_name, address: addresses[0] ?? "" };
   const fromAddress = normalizeAddress(fromInput.address);
   if (!fromAddress || !addresses.includes(fromAddress)) throw badRequest("from must be an address of this mailbox.");

@@ -11,6 +11,8 @@
 import { DEFAULT_DEPLOYMENT_DEFAULTS, type DeploymentDefaults } from "@flaremail/api";
 import type { AppEnv } from "./env";
 import { normalizeTeamDomain } from "./auth/access";
+import { db } from "./directory/db";
+import { getSettings, putSetting, removeSetting } from "./directory/directory";
 
 export const SETTING = {
   webHostname: "web_hostname",
@@ -89,10 +91,7 @@ const value = (v: string | undefined | null) => (v && v.trim() ? v.trim() : null
  */
 export async function getConfig(env: AppEnv): Promise<Config> {
   if (cached && cached.config.setupComplete && Date.now() - cached.at < CACHE_MS) return cached.config;
-  const rows = await env.DB.prepare(`SELECT key, value FROM settings WHERE key IN (${CONFIG_KEYS.map(() => "?").join(",")})`)
-    .bind(...CONFIG_KEYS)
-    .all<{ key: string; value: string }>();
-  const stored = new Map(rows.results.map((r) => [r.key, r.value]));
+  const stored = await getSettings(db(env), CONFIG_KEYS);
   const get = (key: string) => value(stored.get(key));
 
   const varsWeb = value(env.WEB_HOSTNAME);
@@ -123,14 +122,9 @@ export async function getConfig(env: AppEnv): Promise<Config> {
 
 /** Stores settings, removing those set to null, and forgets the cached configuration. */
 export async function saveSettings(env: AppEnv, values: Record<string, string | null>): Promise<void> {
-  const statements = Object.entries(values).map(([key, v]) =>
-    v === null
-      ? env.DB.prepare("DELETE FROM settings WHERE key = ?").bind(key)
-      : env.DB.prepare(
-          "INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value",
-        ).bind(key, v),
-  );
-  if (statements.length) await env.DB.batch(statements);
+  const d = db(env);
+  const [first, ...rest] = Object.entries(values).map(([key, v]) => (v === null ? removeSetting(d, key) : putSetting(d, key, v)));
+  if (first) await d.batch([first, ...rest]);
   invalidateConfig();
 }
 

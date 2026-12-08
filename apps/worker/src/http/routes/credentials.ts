@@ -1,6 +1,7 @@
 // App passwords, API keys and webhooks.
 
 import { Hono } from "hono";
+import { and, desc, eq } from "drizzle-orm";
 import type {
   CreateApiKeyRequest,
   CreateApiKeyResponse,
@@ -26,6 +27,7 @@ import {
 import {
   getDomain,
   getMailbox,
+  getWebhook,
   toApiKey,
   toAppPassword,
   toWebhook,
@@ -33,6 +35,8 @@ import {
   type AppPasswordRow,
   type WebhookRow,
 } from "../../directory/directory";
+import { db } from "../../directory/db";
+import { apiKeys, appPasswords, webhooks } from "../../directory/schema";
 import { generateAppPassword, normalizeAppPassword, randomId, randomToken, sha256Hex } from "../../lib/crypto";
 import { badRequest, forbidden, notFound } from "../../lib/errors";
 import { readJson, requireString, type HonoEnv } from "../util";
@@ -56,12 +60,12 @@ async function checkScope(env: AppEnv, auth: AuthContext, scopeType: ScopeType, 
   }
   if (!scopeId) throw badRequest("scope_id is required.");
   if (scopeType === "domain") {
-    const domain = await getDomain(env.DB, scopeId);
+    const domain = await getDomain(db(env), scopeId);
     if (!domain) throw badRequest("The domain does not exist.");
     if (!(await adminDomainIds(env, auth)).includes(domain.id)) throw forbidden("You do not administer this domain.");
     return;
   }
-  if (!(await getMailbox(env.DB, scopeId))) throw badRequest("The mailbox does not exist.");
+  if (!(await getMailbox(db(env), scopeId))) throw badRequest("The mailbox does not exist.");
   const can = (await openableMailboxIds(env, auth)).includes(scopeId) || (await canManageMailbox(env, auth, scopeId));
   if (!can) throw forbidden("You cannot open this mailbox.");
 }
@@ -70,10 +74,12 @@ async function checkScope(env: AppEnv, auth: AuthContext, scopeType: ScopeType, 
 
 credentialRoutes.get("/app-passwords", async (c) => {
   const user = requireUser(c.get("auth"));
-  const rows = await c.env.DB.prepare("SELECT * FROM app_passwords WHERE user_id = ? ORDER BY created_at DESC")
-    .bind(user.id)
-    .all<AppPasswordRow>();
-  return c.json({ items: rows.results.map(toAppPassword), next_cursor: null });
+  const rows = await db(c.env)
+    .select()
+    .from(appPasswords)
+    .where(eq(appPasswords.user_id, user.id))
+    .orderBy(desc(appPasswords.created_at));
+  return c.json({ items: rows.map(toAppPassword), next_cursor: null });
 });
 
 credentialRoutes.post("/app-passwords", async (c) => {
@@ -93,11 +99,7 @@ credentialRoutes.post("/app-passwords", async (c) => {
     created_at: Date.now(),
     last_used_at: null,
   };
-  await c.env.DB.prepare(
-    "INSERT INTO app_passwords (id, user_id, mailbox_id, label, secret_hash, created_at) VALUES (?, ?, ?, ?, ?, ?)",
-  )
-    .bind(row.id, row.user_id, row.mailbox_id, row.label, row.secret_hash, row.created_at)
-    .run();
+  await db(c.env).insert(appPasswords).values(row);
   const res: CreateAppPasswordResponse = { app_password: toAppPassword(row), password };
   return c.json(res, 201);
 });
@@ -105,9 +107,12 @@ credentialRoutes.post("/app-passwords", async (c) => {
 credentialRoutes.delete("/app-passwords/:id", async (c) => {
   const auth = c.get("auth");
   const user = requireUser(auth);
-  const row = await c.env.DB.prepare("SELECT * FROM app_passwords WHERE id = ?").bind(c.req.param("id")).first<AppPasswordRow>();
-  if (!row || (row.user_id !== user.id && !isOwner(auth))) throw notFound("App password");
-  await c.env.DB.prepare("DELETE FROM app_passwords WHERE id = ?").bind(row.id).run();
+  // People delete their own app passwords; owners delete anyone's.
+  const gone = await db(c.env)
+    .delete(appPasswords)
+    .where(and(eq(appPasswords.id, c.req.param("id")), isOwner(auth) ? undefined : eq(appPasswords.user_id, user.id)))
+    .returning({ id: appPasswords.id });
+  if (gone.length === 0) throw notFound("App password");
   return c.body(null, 204);
 });
 
@@ -116,11 +121,12 @@ credentialRoutes.delete("/app-passwords/:id", async (c) => {
 credentialRoutes.get("/api-keys", async (c) => {
   const auth = c.get("auth");
   const user = requireUser(auth);
-  const stmt = isOwner(auth)
-    ? c.env.DB.prepare("SELECT * FROM api_keys ORDER BY created_at DESC")
-    : c.env.DB.prepare("SELECT * FROM api_keys WHERE created_by = ? ORDER BY created_at DESC").bind(user.id);
-  const rows = await stmt.all<ApiKeyRow>();
-  return c.json({ items: rows.results.map(toApiKey), next_cursor: null });
+  const rows = await db(c.env)
+    .select()
+    .from(apiKeys)
+    .where(isOwner(auth) ? undefined : eq(apiKeys.created_by, user.id))
+    .orderBy(desc(apiKeys.created_at));
+  return c.json({ items: rows.map(toApiKey), next_cursor: null });
 });
 
 credentialRoutes.post("/api-keys", async (c) => {
@@ -133,7 +139,7 @@ credentialRoutes.post("/api-keys", async (c) => {
     throw badRequest("permissions must be a non-empty list of read, send and manage.");
   }
   let scopeId = body.scope_id ?? null;
-  if (body.scope_type === "domain" && scopeId) scopeId = (await getDomain(c.env.DB, scopeId))?.id ?? scopeId;
+  if (body.scope_type === "domain" && scopeId) scopeId = (await getDomain(db(c.env), scopeId))?.id ?? scopeId;
   await checkScope(c.env, auth, body.scope_type, scopeId);
   const key = `${API_KEY_PREFIX}${randomToken(32)}`;
   const row: ApiKeyRow = {
@@ -142,16 +148,12 @@ credentialRoutes.post("/api-keys", async (c) => {
     secret_hash: await sha256Hex(key),
     scope_type: body.scope_type,
     scope_id: scopeId,
-    permissions: JSON.stringify(permissions),
+    permissions,
     created_by: user.id,
     created_at: Date.now(),
     last_used_at: null,
   };
-  await c.env.DB.prepare(
-    "INSERT INTO api_keys (id, label, secret_hash, scope_type, scope_id, permissions, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-  )
-    .bind(row.id, row.label, row.secret_hash, row.scope_type, row.scope_id, row.permissions, row.created_by, row.created_at)
-    .run();
+  await db(c.env).insert(apiKeys).values(row);
   const res: CreateApiKeyResponse = { api_key: toApiKey(row), key };
   return c.json(res, 201);
 });
@@ -159,9 +161,12 @@ credentialRoutes.post("/api-keys", async (c) => {
 credentialRoutes.delete("/api-keys/:id", async (c) => {
   const auth = c.get("auth");
   const user = requireUser(auth);
-  const row = await c.env.DB.prepare("SELECT * FROM api_keys WHERE id = ?").bind(c.req.param("id")).first<ApiKeyRow>();
-  if (!row || (row.created_by !== user.id && !isOwner(auth))) throw notFound("API key");
-  await c.env.DB.prepare("DELETE FROM api_keys WHERE id = ?").bind(row.id).run();
+  // People delete the keys they made; owners delete any.
+  const gone = await db(c.env)
+    .delete(apiKeys)
+    .where(and(eq(apiKeys.id, c.req.param("id")), isOwner(auth) ? undefined : eq(apiKeys.created_by, user.id)))
+    .returning({ id: apiKeys.id });
+  if (gone.length === 0) throw notFound("API key");
   return c.body(null, 204);
 });
 
@@ -189,8 +194,8 @@ function requireWebhookManager(auth: AuthContext): void {
 credentialRoutes.get("/webhooks", async (c) => {
   const auth = c.get("auth");
   requireWebhookManager(auth);
-  const rows = await c.env.DB.prepare("SELECT * FROM webhooks ORDER BY created_at DESC").all<WebhookRow>();
-  return c.json({ items: rows.results.filter((r) => canSeeWebhook(auth, r)).map(toWebhook), next_cursor: null });
+  const rows = await db(c.env).select().from(webhooks).orderBy(desc(webhooks.created_at));
+  return c.json({ items: rows.filter((r) => canSeeWebhook(auth, r)).map(toWebhook), next_cursor: null });
 });
 
 credentialRoutes.post("/webhooks", async (c) => {
@@ -211,7 +216,7 @@ credentialRoutes.post("/webhooks", async (c) => {
     throw badRequest(`events must be a non-empty list of: ${WEBHOOK_EVENT_TYPES.join(", ")}.`);
   }
   let scopeId = body.scope_id ?? null;
-  if (body.scope_type === "domain" && scopeId) scopeId = (await getDomain(c.env.DB, scopeId))?.id ?? scopeId;
+  if (body.scope_type === "domain" && scopeId) scopeId = (await getDomain(db(c.env), scopeId))?.id ?? scopeId;
   if (auth.kind === "api_key") {
     // An API key registers webhooks only within its own scope.
     const inScope =
@@ -229,15 +234,11 @@ credentialRoutes.post("/webhooks", async (c) => {
     scope_id: scopeId,
     url,
     signing_secret: secret,
-    events: JSON.stringify(events),
+    events,
     created_by: creatorId(auth),
     created_at: Date.now(),
   };
-  await c.env.DB.prepare(
-    "INSERT INTO webhooks (id, scope_type, scope_id, url, signing_secret, events, created_by, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-  )
-    .bind(row.id, row.scope_type, row.scope_id, row.url, row.signing_secret, row.events, row.created_by, row.created_at)
-    .run();
+  await db(c.env).insert(webhooks).values(row);
   const res: CreateWebhookResponse = { webhook: toWebhook(row), signing_secret: secret };
   return c.json(res, 201);
 });
@@ -245,8 +246,9 @@ credentialRoutes.post("/webhooks", async (c) => {
 credentialRoutes.delete("/webhooks/:id", async (c) => {
   const auth = c.get("auth");
   requireWebhookManager(auth);
-  const row = await c.env.DB.prepare("SELECT * FROM webhooks WHERE id = ?").bind(c.req.param("id")).first<WebhookRow>();
+  const d = db(c.env);
+  const row = await getWebhook(d, c.req.param("id"));
   if (!row || !canSeeWebhook(auth, row)) throw notFound("Webhook");
-  await c.env.DB.prepare("DELETE FROM webhooks WHERE id = ?").bind(row.id).run();
+  await d.delete(webhooks).where(eq(webhooks.id, row.id));
   return c.body(null, 204);
 });

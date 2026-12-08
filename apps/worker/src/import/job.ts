@@ -11,9 +11,12 @@
 // stored, so the password is kept no longer than needed.
 
 import { DurableObject } from "cloudflare:workers";
+import { eq } from "drizzle-orm";
 import type { ImportErrorCode, ImportJob, ImportProviderId } from "@flaremail/api";
 import { mailboxStub, type AppEnv } from "../env";
+import { db } from "../directory/db";
 import { getMailbox } from "../directory/directory";
+import { imports } from "../directory/schema";
 import { ApiError } from "../lib/errors";
 import { putRaw } from "../mail/ingest";
 import { ImapError, connectAndLogin, quoteMessage, type ImapClient } from "./imap";
@@ -69,9 +72,10 @@ export class MailImport extends DurableObject<AppEnv> {
   }
 
   private async publish(job: ImportJob): Promise<void> {
-    await this.env.DB.prepare("UPDATE imports SET status = ?, job = ?, updated_at = ? WHERE id = ?")
-      .bind(job.status, JSON.stringify(job), job.updated_at, job.id)
-      .run();
+    await db(this.env)
+      .update(imports)
+      .set({ status: job.status, job, updated_at: job.updated_at })
+      .where(eq(imports.id, job.id));
   }
 
   private async save(state: ImportState): Promise<void> {
@@ -122,11 +126,18 @@ export class MailImport extends DurableObject<AppEnv> {
     };
     const state: ImportState = { job, config: input.config, folders: null, failures: 0, crashes: 0, running_since: null };
     await this.ctx.storage.put("state", state);
-    await this.env.DB.prepare(
-      "INSERT INTO imports (id, mailbox_id, account, host, status, job, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
-    )
-      .bind(job.id, job.mailbox_id, job.account.toLowerCase(), job.host.toLowerCase(), job.status, JSON.stringify(job), now, now)
-      .run();
+    await db(this.env)
+      .insert(imports)
+      .values({
+        id: job.id,
+        mailbox_id: job.mailbox_id,
+        account: job.account.toLowerCase(),
+        host: job.host.toLowerCase(),
+        status: job.status,
+        job,
+        created_at: now,
+        updated_at: now,
+      });
     await this.ctx.storage.setAlarm(now);
     return job;
   }
@@ -148,7 +159,7 @@ export class MailImport extends DurableObject<AppEnv> {
   override async alarm(): Promise<void> {
     const state = await this.load();
     if (!state || (state.job.status !== "running" && state.job.status !== "waiting")) return;
-    const mailbox = await getMailbox(this.env.DB, state.job.mailbox_id);
+    const mailbox = await getMailbox(db(this.env), state.job.mailbox_id);
     if (!mailbox) {
       // The mailbox was deleted, and its imports with it.
       await this.cancel();

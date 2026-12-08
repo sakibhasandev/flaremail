@@ -26,12 +26,17 @@
     {
       "binding": "DB",
       "database_name": "flaremail",
-      "migrations_dir": "apps/worker/migrations"
+      // Written by drizzle-kit from apps/worker/src/directory/schema.ts.
+      "migrations_dir": "apps/worker/migrations/directory"
     }
   ],
 
   // Raw messages, under mailboxes/<mailbox_id>/<object_id>.
   "r2_buckets": [{ "binding": "MESSAGES", "bucket_name": "flaremail-messages" }],
+
+  // Each Mailbox object applies its own migrations (apps/worker/migrations/mailbox),
+  // which the Worker bundles as text.
+  "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
 
   // One Mailbox object per mailbox: folders, message index, search index.
   // One MailImport object per import from another provider over IMAP.

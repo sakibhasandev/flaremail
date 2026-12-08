@@ -142,6 +142,7 @@ Messages sent locally are written as `.eml` files under `.wrangler/tmp/`.
 | `pnpm test` | Worker tests in the Workers runtime (`apps/worker/test`). |
 | `pnpm check-types` | Type-checks every package. |
 | `pnpm build` | Builds the web inbox into `apps/web/dist`, which the Worker serves. |
+| `pnpm --filter @flaremail/worker db:generate` | Writes migrations after a change to a schema (below). |
 | `cd apps/proxy && go test ./...` | Proxy tests. |
 
 ### Layout
@@ -149,6 +150,8 @@ Messages sent locally are written as `.eml` files under `.wrangler/tmp/`.
 ```text
 apps/
   worker/   the Worker: email handler, HTTP API, mailbox Durable Object, queue consumers
+    migrations/directory/   D1 migrations, from src/directory/schema.ts
+    migrations/mailbox/     each mailbox object's migrations, from src/mailbox/schema.ts
   web/      the web inbox: React, TanStack Router and TanStack Query, built by Vite
   proxy/    IMAP, POP3 and SMTP proxy in Go, shipped as a container
 packages/

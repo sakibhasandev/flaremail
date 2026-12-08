@@ -5,6 +5,7 @@ import type { AppendResult, EmailAddress, SendRequest, SendResult } from "@flare
 import { MAX_MESSAGE_BYTES, MAX_RECIPIENTS } from "@flaremail/api";
 import { mailboxStub, type AppEnv } from "../env";
 import type { MailboxRow } from "../directory/directory";
+import { db } from "../directory/db";
 import { mailboxAddresses } from "../directory/directory";
 import { accountId, CloudflareApiError, hasApiToken, sendRawRest } from "../cloudflare/api";
 import { normalizeAddress, splitAddress } from "../lib/address";
@@ -59,7 +60,7 @@ interface Prepared {
 async function checkFrom(env: AppEnv, mailbox: MailboxRow, from: string): Promise<string> {
   const normalized = normalizeAddress(from);
   if (!normalized) throw badRequest(`Invalid From address ${JSON.stringify(from)}.`);
-  const addresses = (await mailboxAddresses(env.DB, [mailbox.id])).get(mailbox.id) ?? [];
+  const addresses = (await mailboxAddresses(db(env), [mailbox.id])).get(mailbox.id) ?? [];
   if (!addresses.includes(normalized)) {
     throw new ApiError(403, "sender_not_allowed", `${normalized} is not an address of this mailbox.`);
   }

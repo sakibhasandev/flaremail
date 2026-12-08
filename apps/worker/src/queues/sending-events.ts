@@ -4,6 +4,7 @@
 import type { WebhookEvent, WebhookEventType } from "@flaremail/api";
 import { mailboxStub, type AppEnv } from "../env";
 import { domainIdsOfMailbox, resolveRecipient } from "../directory/directory";
+import { db } from "../directory/db";
 import { deliveryAddress } from "../lib/address";
 import { randomId } from "../lib/crypto";
 import { composeFailureNotice } from "../mail/compose";
@@ -57,7 +58,7 @@ export async function processSendingEvent(env: AppEnv, event: SendingEvent): Pro
   const p = event.payload;
   const sender = deliveryAddress(p.sender);
   if (!sender) return;
-  const recipient = await resolveRecipient(env.DB, sender.local, sender.domain);
+  const recipient = await resolveRecipient(db(env), sender.local, sender.domain);
   // A shared address feeds several mailboxes; the one that recorded the message ID sent it.
   for (const mailbox of recipient?.mailboxes ?? []) {
     const stub = mailboxStub(env, mailbox.id);
@@ -104,7 +105,7 @@ export async function processSendingEvent(env: AppEnv, event: SendingEvent): Pro
       const msg: EventsMessage = {
         kind: "event",
         event: webhookEvent,
-        domain_ids: await domainIdsOfMailbox(env.DB, mailbox.id),
+        domain_ids: await domainIdsOfMailbox(db(env), mailbox.id),
       };
       await env.EVENTS.send(msg);
     }

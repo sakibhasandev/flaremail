@@ -3,6 +3,7 @@
 import type { WebhookEvent } from "@flaremail/api";
 import { mailboxStub, type AppEnv } from "../env";
 import { resolveRecipient } from "../directory/directory";
+import { db } from "../directory/db";
 import { deliveryAddress } from "../lib/address";
 import { randomId, sha256Hex } from "../lib/crypto";
 import type { EventsMessage } from "../queues/events";
@@ -15,7 +16,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
     message.setReject("Bad recipient address");
     return;
   }
-  const recipient = await resolveRecipient(env.DB, rcpt.local, rcpt.domain);
+  const recipient = await resolveRecipient(db(env), rcpt.local, rcpt.domain);
   if (!recipient || recipient.mailboxes.length === 0) {
     message.setReject("No such user here");
     return;

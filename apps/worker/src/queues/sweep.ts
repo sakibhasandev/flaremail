@@ -2,19 +2,18 @@
 // are left behind when a delivery fails after the object was written.
 
 import { mailboxStub, type AppEnv } from "../env";
-import { getSetting, pruneThrottle, setSetting } from "../directory/directory";
+import { db } from "../directory/db";
+import { allMailboxIds, getSetting, pruneThrottle, setSetting } from "../directory/directory";
 
 const MIN_AGE = 24 * 60 * 60 * 1000;
 const PAGES_PER_RUN = 10;
 
 export async function sweep(env: AppEnv): Promise<{ checked: number; deleted: number }> {
-  await pruneThrottle(env.DB, 24 * 60 * 60 * 1000);
-  let cursor = (await getSetting(env.DB, "sweep_cursor")) || undefined;
+  await pruneThrottle(db(env), 24 * 60 * 60 * 1000);
+  let cursor = (await getSetting(db(env), "sweep_cursor")) || undefined;
   let checked = 0;
   let deleted = 0;
-  const known = new Set(
-    (await env.DB.prepare("SELECT id FROM mailboxes").all<{ id: string }>()).results.map((r) => r.id),
-  );
+  const known = new Set(await allMailboxIds(db(env)));
   for (let page = 0; page < PAGES_PER_RUN; page++) {
     const list = await env.MESSAGES.list({ prefix: "mailboxes/", cursor, limit: 1000 });
     const byMailbox = new Map<string, string[]>();
@@ -39,6 +38,6 @@ export async function sweep(env: AppEnv): Promise<{ checked: number; deleted: nu
     cursor = list.truncated ? list.cursor : undefined;
     if (!cursor) break;
   }
-  await setSetting(env.DB, "sweep_cursor", cursor ?? "");
+  await setSetting(db(env), "sweep_cursor", cursor ?? "");
   return { checked, deleted };
 }

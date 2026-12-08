@@ -12,6 +12,8 @@
 import type { ProxyUpdateState, ProxyUpdateStatus } from "@flaremail/api";
 import type { AppEnv } from "../env";
 import { SETTING } from "../config";
+import { db } from "../directory/db";
+import { getSettings, putSetting } from "../directory/directory";
 
 /** Where the proxy says which version it runs (apps/proxy/cmd/flaremail-proxy). */
 export const VERSION_PATH = "/flaremail-proxy/version";
@@ -88,10 +90,8 @@ const millis = (v: string | null | undefined) => {
 };
 
 async function readStored(env: AppEnv): Promise<Stored> {
-  const rows = await env.DB.prepare("SELECT key, value FROM settings WHERE key IN (?, ?, ?)")
-    .bind(SETTING.proxyUpdateRequest, SETTING.proxyUpdateResult, SETTING.proxyUpdaterCheckedAt)
-    .all<{ key: string; value: string }>();
-  const get = (key: string) => rows.results.find((r) => r.key === key)?.value;
+  const stored = await getSettings(db(env), [SETTING.proxyUpdateRequest, SETTING.proxyUpdateResult, SETTING.proxyUpdaterCheckedAt]);
+  const get = (key: string) => stored.get(key);
   const [resultRequest, outcome] = (get(SETTING.proxyUpdateResult) ?? "").split(" ");
   const request = millis(resultRequest);
   return {
@@ -101,15 +101,9 @@ async function readStored(env: AppEnv): Promise<Stored> {
   };
 }
 
-const put = (env: AppEnv, key: string, value: string) =>
-  env.DB.prepare("INSERT INTO settings (key, value) VALUES (?, ?) ON CONFLICT (key) DO UPDATE SET value = excluded.value").bind(
-    key,
-    value,
-  );
-
 /** The owner asks for an update, which the updater picks up within a minute. */
 export async function requestProxyUpdate(env: AppEnv): Promise<void> {
-  await put(env, SETTING.proxyUpdateRequest, String(Date.now())).run();
+  await putSetting(db(env), SETTING.proxyUpdateRequest, String(Date.now()));
 }
 
 /**
@@ -120,20 +114,22 @@ export async function requestProxyUpdate(env: AppEnv): Promise<void> {
 export async function updaterCheckIn(env: AppEnv, hostname: string | null, url: URL): Promise<Response> {
   const now = Date.now();
   const stored = await readStored(env);
-  const writes: D1PreparedStatement[] = [];
+  const d = db(env);
+  const writes: ReturnType<typeof putSetting>[] = [];
   const firstSinceRequest = stored.request !== null && (stored.checkedAt ?? 0) < stored.request;
   if (firstSinceRequest || stored.checkedAt === null || now - stored.checkedAt >= CHECK_IN_WRITE_MS) {
-    writes.push(put(env, SETTING.proxyUpdaterCheckedAt, String(now)));
+    writes.push(putSetting(d, SETTING.proxyUpdaterCheckedAt, String(now)));
   }
   const handled = url.searchParams.get("request");
   const result = url.searchParams.get("result");
   if (stored.request !== null && handled === String(stored.request) && (result === "ok" || result === "failed")) {
     const ok = result === "ok";
     if (stored.result?.request !== stored.request || stored.result.ok !== ok) {
-      writes.push(put(env, SETTING.proxyUpdateResult, `${stored.request} ${result}`));
+      writes.push(putSetting(d, SETTING.proxyUpdateResult, `${stored.request} ${result}`));
     }
   }
-  if (writes.length) await env.DB.batch(writes);
+  const [first, ...rest] = writes;
+  if (first) await d.batch([first, ...rest]);
   return new Response(`hostname=${hostname ?? ""}\nrequest=${stored.request ?? ""}\n`, {
     headers: { "Content-Type": "text/plain; charset=utf-8", "Cache-Control": "no-store" },
   });

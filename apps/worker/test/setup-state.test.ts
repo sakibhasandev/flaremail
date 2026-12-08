@@ -6,13 +6,19 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import type { OnboardingStatus } from "@flaremail/api";
 import { api, json, web } from "./helpers";
-import { invalidateConfig } from "../src/config";
+import { invalidateConfig, SETTING } from "../src/config";
+import { db } from "../src/directory/db";
+import { removeSetting } from "../src/directory/directory";
+import { users } from "../src/directory/schema";
 
 describe("setup state", () => {
   it("never asks for the token on the web hostname, and the owner's sign-in closes setup", async () => {
     // An owner from before onboarding, without the setting that says setup is done.
-    await env.DB.prepare("DELETE FROM settings WHERE key = 'setup_completed_at'").run();
-    await env.DB.prepare("INSERT OR IGNORE INTO users (id, email, role, created_at) VALUES ('usr_old', 'owner@example.com', 'owner', 1)").run();
+    await removeSetting(db(env), SETTING.setupCompletedAt);
+    await db(env)
+      .insert(users)
+      .values({ id: "usr_old", email: "owner@example.com", role: "owner", created_at: 1 })
+      .onConflictDoNothing();
     invalidateConfig();
 
     const onWeb = await json<OnboardingStatus>(web("/v1/onboarding"));
