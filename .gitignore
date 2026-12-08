@@ -39,3 +39,6 @@ yarn-error.log*
 *.pem
 .playwright-mcp
 .wrangler
+
+# Tutorial video files (published on YouTube, linked from the README)
+/videos/
