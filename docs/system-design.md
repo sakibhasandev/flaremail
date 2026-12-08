@@ -418,7 +418,7 @@ A webhook is registered for the whole deployment, one domain or one mailbox. The
 
 ### 10.1 One-click deploy
 
-The repository carries a Deploy to Cloudflare button. Clicking it copies the repository into the owner's GitHub or GitLab account, builds it with Workers Builds, and creates the resources named in the Worker's configuration: the D1 database, the R2 bucket, the Durable Object classes and the queues. The deploy script applies D1 migrations before it deploys. The button asks for one secret, the Cloudflare API token, and does not create Custom Domains or the Access application, because both depend on the owner's own domain. Setup does, with that token ([section 10.2](#102-first-run-setup)).
+The repository carries a Deploy to Cloudflare button. Clicking it copies the repository into the owner's GitHub or GitLab account, as a new repository rather than a fork ([section 10.4](#104-updates)), builds it with Workers Builds, and creates the resources named in the Worker's configuration: the D1 database, the R2 bucket, the Durable Object classes and the queues. The deploy script applies D1 migrations before it deploys. The button asks for one secret, the Cloudflare API token, and does not create Custom Domains or the Access application, because both depend on the owner's own domain. Setup does, with that token ([section 10.2](#102-first-run-setup)).
 
 The button has two constraints that affect the repository:
 
@@ -452,8 +452,10 @@ flaremail needs the Workers Paid plan. On the Free plan, Email Sending delivers 
 
 ### 10.4 Updates
 
-- **Worker.** The owner updates their copy of the repository and Workers Builds redeploys. D1 migrations run in the deploy script, and each mailbox object upgrades its own schema when it next runs.
-- **Proxy.** The owner pulls the new image.
+- **Worker.** A new commit on the owner's copy of the repository makes Workers Builds deploy it. D1 migrations run in the deploy script, and each mailbox object upgrades its own schema when it next runs.
+- **Getting the commit.** The button's copy is not a fork and carries none of flaremail's history, so GitHub's Sync fork and `git pull` cannot bring changes into it. The repository therefore carries a workflow, `.github/workflows/update.yml`, which the button copies with everything else. Once a day, or when the owner runs it, it fetches flaremail and runs flaremail's latest `scripts/update-from-upstream.sh`, so fixes to the script reach copies without changing the workflow. The script finds a merge base itself: the flaremail commit the last update took, recorded in that commit's `Flaremail-Upstream` trailer; the merge base, if the histories are shared; or, on a button copy's first update, the flaremail commit whose files differ least from the copy's first commit. A three-way merge from there keeps the owner's own changes, such as anything the button wrote into `wrangler.jsonc`, and the script pushes the result as one commit on top of the copy. When both sides changed the same lines it stops and names the files, and the owner runs the same script from a clone, which leaves the conflicts in the working tree to resolve. A workflow's token cannot change workflow files, so in GitHub Actions the script leaves `.github/workflows` as the copy has it, and warns when flaremail's differs. Copies on GitLab, and copies made before the workflow existed, run the script from a clone.
+- **`main` is a release.** Every commit on flaremail's `main` reaches deployments within a day, so `main` must always deploy, and a migration must work on the data any earlier version left.
+- **Proxy.** After a deploy that changed the proxy's source, **Update proxy** under Admin → Mail apps has the updater on the proxy's server rebuild it ([section 7.2](#72-setting-it-up)).
 
 ### 10.5 Backup and export
 
@@ -499,7 +501,7 @@ The design rests on these, and the documentation does not settle them.
 3. **Raw sending.** For a raw MIME message, the documentation does not say whether the binding accepts several recipients in one call, whether the message's own `Message-ID` is kept, or whether the header allowlist that applies to SMTP also applies. If the binding takes one recipient at a time, Cloudflare's `send_raw` REST endpoint, which takes a list, is the fallback. Mail apps add many headers of their own, such as Outlook's `Thread-Index`, so the Worker may have to remove some. *As built:* the Worker sends raw MIME through `send_raw` when it has an API token and an account ID, and otherwise through the binding with one call per recipient. It keeps a short list of standard headers plus `X-*`, `Content-*` and threading headers, and drops the rest, including `Bcc`. Wrangler's local simulator gave the message a new `Message-ID`; what production does is still to be tested.
 4. **Delivery events and bounces.** One sentence in the event documentation says that events are published for mail to verified destination addresses, while its examples show other recipients. Another page says that a hard bounce sends a notification to the sender address. Find out what a mailbox user actually receives.
 5. **API token permissions.** The permission needed to turn Email Routing on for a domain is not named. `Email Routing Rules Write` and `Email Sending Write` are named for rules and for sending.
-6. **Deploy button and setup.** Confirm that the button handles this repository's layout, the `send_email` binding and queue consumers, and that it asks for the `FLAREMAIL_CF_API_TOKEN` secret listed in `.dev.vars.example`. Run setup against a real account: whether creating a Zero Trust organization through the API works on an account that has never opened Zero Trust (the dashboard asks for a plan and payment details first), and whether the token page fills in the permissions the setup link asks for. Its documentation describes Wrangler projects and does not mention Cloudflare's newer `cf` CLI, so the Worker should use a Wrangler configuration unless that is confirmed.
+6. **Deploy button and setup.** Confirm that the button handles this repository's layout, the `send_email` binding and queue consumers, and that it asks for the `FLAREMAIL_CF_API_TOKEN` secret listed in `.dev.vars.example`. Run setup against a real account: whether creating a Zero Trust organization through the API works on an account that has never opened Zero Trust (the dashboard asks for a plan and payment details first), and whether the token page fills in the permissions the setup link asks for. Its documentation describes Wrangler projects and does not mention Cloudflare's newer `cf` CLI, so the Worker should use a Wrangler configuration unless that is confirmed. For updates ([section 10.4](#104-updates)), confirm that the copy indeed shares no history with flaremail, see what the button changes in it, and check that a push made with the update workflow's token starts a Workers Build.
 7. **Access in front of the web hostname.** Cloudflare's documentation recommends an Access application on a hostname for Workers that use WebSockets, but does not say outright that upgrades pass through one. Test the web inbox's live updates through it. Also test whether the Worker's `ctx.access` is filled in for such an application. If it is, the Worker can read the person's identity from it instead of verifying the token itself.
 
 ### To decide
@@ -529,6 +531,9 @@ packages/
 docs/
   system-design.md
   api.md
+scripts/    pnpm dev:setup, and update-from-upstream.sh, which updates a copy of
+            flaremail
+.github/workflows/update.yml   runs the update script in a copy once a day
 wrangler.jsonc   the Worker's configuration
 ```
 

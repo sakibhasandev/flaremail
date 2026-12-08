@@ -82,6 +82,28 @@ Set it up on setup's **Mail apps** page, or later under **Admin → Mail apps**:
 
 Each person then creates an app password in the web inbox under **Settings → Mail apps**, and sets up their mail app with their full address as the username and the proxy's name as the server: IMAP on 993 (SSL/TLS) or POP3 on 995, and SMTP on 465 (SSL/TLS) or 587 (STARTTLS).
 
+## Updating
+
+**A copy made with the Deploy button** updates itself. Once a day, its **Update flaremail** workflow merges in what changed in flaremail and commits it, and Workers Builds deploys the commit. The deploy applies any new D1 migrations, and each mailbox upgrades its own data when it next runs. If the update changed the proxy, **Admin → Mail apps** then offers **Update proxy**.
+
+- To update right away, open your copy on GitHub, go to **Actions → Update flaremail** and click **Run workflow**. To stop automatic updates, disable the workflow there.
+- Changes you made in your copy are kept. If flaremail changed the same lines, the workflow stops, names the files, and changes nothing; update by hand, below, to merge them.
+- The workflow cannot change its own file. When flaremail changes `.github/workflows/update.yml`, the run says so; copy the new one into your copy.
+
+The button's copy is not a fork, so GitHub's **Sync fork** and `git pull` don't work on it.
+
+**By hand**, for a copy on GitLab, a copy made before the workflow existed (it has no `.github/workflows/update.yml`), or after the workflow stopped on a conflict:
+
+```sh
+git clone <your copy's URL> flaremail && cd flaremail
+git fetch https://github.com/sakibhasandev/flaremail.git main
+git show FETCH_HEAD:scripts/update-from-upstream.sh | bash
+```
+
+It pushes the update to your copy, and Workers Builds deploys it. On a GitHub copy without the workflow, this also adds the workflow. If flaremail and your copy changed the same lines, it leaves the update in your working tree with conflict markers in those files, and prints the command that commits and pushes it once you have fixed them.
+
+**Deployed from your machine** from a clone of this repository: `git pull && pnpm install && pnpm run deploy`.
+
 ## Develop
 
 Requirements: Node.js 22+, pnpm, and Go 1.25+ for the proxy.
@@ -125,6 +147,9 @@ packages/
 docs/
   system-design.md   how and why
   api.md             HTTP API reference
+scripts/
+  dev-setup.mjs, dev-cloudflare.mjs   pnpm dev:setup and its stand-in Cloudflare API
+  update-from-upstream.sh             updates a copy of flaremail; .github/workflows/update.yml runs it daily
 wrangler.jsonc       the Worker's configuration, at the root so the Deploy button can build the whole workspace
 ```
 
