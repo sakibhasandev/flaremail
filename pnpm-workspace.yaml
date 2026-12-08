@@ -8,4 +8,10 @@ minimumReleaseAgeExclude:
   - "@cloudflare/vitest-plugin@1.10.4"
 allowBuilds:
   esbuild: true
+  vue-demi: false
   workerd: true
+permissions:
+  "@tanstack/react-router":
+    skills: false
+  "@tanstack/router-plugin":
+    skills: false
