@@ -24,13 +24,22 @@ How it fits together, and why, is in [docs/system-design.md](docs/system-design.
 
 1. **Create an API token.** flaremail sets itself up in your account with it. [Open Cloudflare's token page with flaremail's permissions ticked](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22zone_settings%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22email_routing_rule%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22email_sending%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22queues%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access_acct%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=flaremail) and create the token. Keep a copy of it.
 
-   | Permission | Used to |
-   | --- | --- |
-   | Zone Read, DNS Edit | Find your domains, check their records, and point the mail server's name at your server. |
-   | Zone Settings Edit, Email Routing Rules Edit, Email Sending Edit | Turn on Email Routing and Email Sending for each domain. |
-   | Workers Scripts Edit, Workers Routes Edit | Serve the web inbox on a hostname of yours. |
-   | Queues Edit | Receive delivery events from Email Sending. |
-   | Access: Apps and Policies Edit; Access: Organizations, Identity Providers, and Groups Edit | Put Cloudflare Access in front of the web inbox, keep its list of people in step with flaremail's, and turn on one-time PIN sign-in. |
+   To make the token by hand instead, choose **Create Custom Token** and add these ten permissions:
+
+   | Type | Permission | Access | Used to |
+   | --- | --- | --- | --- |
+   | Account | Workers Scripts | Edit | Serve the web inbox on a hostname of yours (a Workers Custom Domain), check that the Worker mail is routed to exists, and find its workers.dev address. |
+   | Account | Queues | Edit | Find flaremail's events queue and subscribe it to Email Sending's delivery events. |
+   | Account | Access: Apps and Policies | Edit | Put Cloudflare Access in front of the web inbox and keep its list of people in step with flaremail's. |
+   | Account | Access: Organizations, Identity Providers, and Groups | Edit | Set up your Zero Trust organization and turn on one-time PIN sign-in. |
+   | Account | Email Sending | Edit | Turn on Email Sending for each domain, and send mail. |
+   | Zone | Zone | Read | Find your domains. |
+   | Zone | DNS | Edit | Check each domain's records, and point the mail server's name at your server. |
+   | Zone | Zone Settings | Edit | Turn on Email Routing for each domain. |
+   | Zone | Email Routing Rules | Edit | Route each domain's mail to flaremail: the catch-all rule and per-address rules. |
+   | Zone | Workers Routes | Edit | Serve the web inbox on a hostname of yours. |
+
+   Under **Account Resources**, include the account you deploy to. Under **Zone Resources**, include **All zones from an account** (that account), or only the zones whose domains you will use with flaremail.
 
 2. **Deploy.** Click **Deploy to Cloudflare**. It copies the repository into your GitHub or GitLab account, creates the D1 database, R2 bucket, Durable Objects and queues, builds the web inbox and deploys the Worker. When it asks for `FLAREMAIL_CF_API_TOKEN`, paste the token. For `CF_ACCOUNT_ID`, give the ID of the account you deploy to: the 32 characters after `dash.cloudflare.com/` in the address bar when you are in that account. Setup asks for everything else.
 
