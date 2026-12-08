@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   IMPORT_PROVIDERS,
   type CreateImportRequest,
@@ -13,7 +13,8 @@ import { Download, ExternalLink, FileArchive, FolderInput } from "../../componen
 import { api } from "../../lib/api";
 import { importFiles, type FileImportProgress } from "../../lib/fileImport";
 import { formatBytes, relativeTime } from "../../lib/format";
-import { importsQuery, keys, mbPath, meQuery } from "../../lib/queries";
+import { importsQuery, keys, mbPath } from "../../lib/queries";
+import { MailboxPage, mailboxSearch } from "../../components/MailboxPage";
 import {
   Badge,
   Button,
@@ -26,10 +27,9 @@ import {
   Form,
   IconTile,
   Input,
-  Loading,
   Notice,
-  PageHeader,
   PlainButton,
+  QueryList,
   Section,
   Select,
   cx,
@@ -38,47 +38,30 @@ import {
 } from "../../components/ui";
 
 export const Route = createFileRoute("/settings/import")({
-  validateSearch: (s: Record<string, unknown>): { mailbox?: string } => ({
-    mailbox: typeof s.mailbox === "string" ? s.mailbox : undefined,
-  }),
+  validateSearch: mailboxSearch,
   component: ImportMail,
 });
 
 const count = (n: number) => n.toLocaleString();
 
 function ImportMail() {
-  const { data: me } = useSuspenseQuery(meQuery);
   const search = Route.useSearch();
   const navigate = useNavigate();
-  const mailboxId = me.mailboxes.find((m) => m.id === search.mailbox)?.id ?? me.mailboxes[0]?.id;
-  if (!mailboxId) {
-    return (
-      <>
-        <PageHeader title="Import mail" />
-        <EmptyState title="No mailboxes">Mail is imported into a mailbox, and you have none yet.</EmptyState>
-      </>
-    );
-  }
   return (
-    <>
-      <PageHeader
-        title="Import mail"
-        description="Bring your existing mail into flaremail from Gmail, Yahoo, iCloud or another provider. Folders and labels, dates, and read and starred state come along. Importing the same mail again skips what is already here."
-        actions={
-          me.mailboxes.length > 1 && (
-            <Select
-              aria-label="Mailbox"
-              className="w-56"
-              value={mailboxId}
-              onValueChange={(v) => void navigate({ to: "/settings/import", search: { mailbox: v } })}
-              items={me.mailboxes.map((m) => ({ value: m.id, label: m.display_name }))}
-            />
-          )
-        }
-      />
-      <AccountImports key={`a-${mailboxId}`} mailboxId={mailboxId} />
-      <FileImport key={`f-${mailboxId}`} mailboxId={mailboxId} />
-    </>
+    <MailboxPage
+      title="Import mail"
+      description="Bring your existing mail into flaremail from Gmail, Yahoo, iCloud or another provider. Folders and labels, dates, and read and starred state come along. Importing the same mail again skips what is already here."
+      none="Mail is imported into a mailbox, and you have none yet."
+      mailbox={search.mailbox}
+      onPick={(v) => void navigate({ to: "/settings/import", search: { mailbox: v } })}
+    >
+      {(mailboxId) => (
+        <>
+          <AccountImports key={`a-${mailboxId}`} mailboxId={mailboxId} />
+          <FileImport key={`f-${mailboxId}`} mailboxId={mailboxId} />
+        </>
+      )}
+    </MailboxPage>
   );
 }
 
@@ -97,25 +80,25 @@ function AccountImports({ mailboxId }: { mailboxId: string }) {
         </Button>
       }
     >
-      {list.isPending ? (
-        <Loading />
-      ) : list.isError ? (
-        <ErrorBox error={list.error} onRetry={() => void list.refetch()} />
-      ) : list.data.length === 0 ? (
-        <Card>
+      <QueryList
+        query={list}
+        empty={
           <EmptyState icon={<FolderInput className="size-8" />} title="No imports yet">
             Connect a Gmail, Yahoo, iCloud or other account, and its mail is copied into this mailbox.
           </EmptyState>
-        </Card>
-      ) : (
-        <Card className="overflow-hidden">
-          <ul aria-label="Imports" className="divide-y divide-line">
-            {list.data.map((job) => (
-              <ImportRow key={job.id} job={job} mailboxId={mailboxId} />
-            ))}
-          </ul>
-        </Card>
-      )}
+        }
+        retry
+      >
+        {(items) => (
+          <Card className="overflow-hidden">
+            <ul aria-label="Imports" className="divide-y divide-line">
+              {items.map((job) => (
+                <ImportRow key={job.id} job={job} mailboxId={mailboxId} />
+              ))}
+            </ul>
+          </Card>
+        )}
+      </QueryList>
       <p className="mt-3 max-w-2xl text-[13px] text-muted">
         Outlook.com and Microsoft 365 can't be imported this way, because Microsoft doesn't let other services sign in to
         them with a password. Instead, add both accounts to a mail app such as Thunderbird (see Mail apps) and drag the

@@ -18,6 +18,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import type { UseQueryResult } from "@tanstack/react-query";
 import { AlertDialog } from "@base-ui/react/alert-dialog";
 import { Button as BaseButton } from "@base-ui/react/button";
 import { Checkbox as BaseCheckbox } from "@base-ui/react/checkbox";
@@ -428,6 +429,27 @@ export function EmptyState({ icon, title, children }: { icon?: ReactNode; title:
       {children && <div className="max-w-sm text-sm text-muted">{children}</div>}
     </div>
   );
+}
+
+/**
+ * A list that a query loads: a spinner, then its error, or `empty` in a card when there is
+ * nothing, or else `children` given the items. With `retry`, the error offers to try again.
+ */
+export function QueryList<T>({
+  query,
+  empty,
+  retry,
+  children,
+}: {
+  query: UseQueryResult<T[]>;
+  empty: ReactNode;
+  retry?: boolean;
+  children: (items: T[]) => ReactNode;
+}) {
+  if (query.isPending) return <Loading />;
+  if (query.isError) return <ErrorBox error={query.error} onRetry={retry ? () => void query.refetch() : undefined} />;
+  if (query.data.length === 0) return <Card>{empty}</Card>;
+  return children(query.data);
 }
 
 export function Badge({ tone = "neutral", children }: { tone?: "neutral" | "ok" | "warn" | "danger" | "accent"; children: ReactNode }) {

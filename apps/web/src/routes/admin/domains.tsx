@@ -18,6 +18,7 @@ import {
   Loading,
   Notice,
   PageHeader,
+  QueryList,
   Select,
   cx,
   useConfirm,
@@ -45,23 +46,22 @@ function Domains() {
           )
         }
       />
-      {list.isPending ? (
-        <Loading />
-      ) : list.isError ? (
-        <ErrorBox error={list.error} />
-      ) : list.data.length === 0 ? (
-        <Card>
+      <QueryList
+        query={list}
+        empty={
           <EmptyState icon={<Globe className="size-8" />} title="No domains yet">
             {me.is_owner ? "Add a domain to start receiving mail." : "You do not administer any domains."}
           </EmptyState>
-        </Card>
-      ) : (
-        <div className="flex flex-col gap-4">
-          {list.data.map((d) => (
-            <DomainCard key={d.id} domain={d} owner={me.is_owner} />
-          ))}
-        </div>
-      )}
+        }
+      >
+        {(items) => (
+          <div className="flex flex-col gap-4">
+            {items.map((d) => (
+              <DomainCard key={d.id} domain={d} owner={me.is_owner} />
+            ))}
+          </div>
+        )}
+      </QueryList>
       {me.is_owner && <AddDomainDialog open={adding} onClose={() => setAdding(false)} />}
     </>
   );

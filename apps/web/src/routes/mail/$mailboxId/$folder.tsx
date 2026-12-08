@@ -23,7 +23,7 @@ import {
 } from "../../../components/icons";
 import { CATEGORIES, UNSUBSCRIBED_KEYWORD, type AttachmentPreview, type Category, type ConversationSummary, type Folder, type FolderRole, type MessageSummary } from "@flaremail/api";
 import { foldersQuery, listParams, meQuery, messagesQuery, tabPreviewQuery } from "../../../lib/queries";
-import { useMessageActions } from "../../../lib/actions";
+import { useMessageActions, type MessageActions } from "../../../lib/actions";
 import { listCounts, rowIds, rowStarred, rowUnread } from "../../../lib/conversations";
 import { displayName, findFolder, folderLabel, folderPathLabel, folderSlug, formatBytes, hasFlag, listDate, STARRED } from "../../../lib/format";
 import { useHotkeys } from "../../../lib/hotkeys";
@@ -244,6 +244,118 @@ function SplitControl() {
   );
 }
 
+/** How the list is laid out: inbox tabs, or the inbox split into Unread first or Starred first sections. */
+function useListView(folder: Folder, q: string | undefined, category: Category | undefined) {
+  const type = inboxTypePref.use();
+  const { tabs: tabPrefs, chips } = categoryPrefs.use();
+  const isInbox = folder.role === "inbox" && !q;
+  return {
+    type,
+    chips,
+    isInbox,
+    starredView: folder.id === STARRED.id,
+    // Starred and search results hold messages from any folder, so the list's own folder says nothing about a row's.
+    mixesFolders: folder.id === STARRED.id || Boolean(q),
+    // Tabs show only with the default inbox type, as in Gmail.
+    tabs: isInbox && type === "default" ? TAB_CATEGORIES.filter((c) => tabPrefs.includes(c)) : [],
+    // Unread first and Starred first split the inbox into two sections.
+    sectioned: isInbox && type !== "default" && !category,
+  };
+}
+
+type ListView = ReturnType<typeof useListView>;
+
+/** The list's messages, page by page: one list, or a sectioned inbox's two. */
+function useMessagePages(mailboxId: string, folder: Folder, q: string | undefined, category: Category | undefined, view: ListView) {
+  const [firstIs, restIs] = view.type === "starred" ? (["starred", "unstarred"] as const) : (["unread", "read"] as const);
+  const list = listParams(folder, { q, category, tabs: view.tabs });
+  const query = useInfiniteQuery(messagesQuery(mailboxId, view.sectioned ? { ...list, is: firstIs } : list));
+  const rest = useInfiniteQuery({ ...messagesQuery(mailboxId, { ...list, is: restIs }), enabled: view.sectioned });
+  const firstItems = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
+  const restItems = useMemo(() => (view.sectioned ? (rest.data?.pages.flatMap((p) => p.items) ?? []) : []), [view.sectioned, rest.data]);
+  const messages = useMemo(() => [...firstItems, ...restItems], [firstItems, restItems]);
+  // The list that grows as the page scrolls: the last one shown.
+  const scrolling = view.sectioned ? rest : query;
+  return { query, rest, firstItems, restItems, messages, scrolling };
+}
+
+type MessagePages = ReturnType<typeof useMessagePages>;
+
+/** A ref for an element at the end of the list: when it scrolls into view, the next page loads. */
+function useInfiniteScroll(scrolling: MessagePages["scrolling"]) {
+  const sentinel = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    const el = sentinel.current;
+    if (!el) return;
+    const io = new IntersectionObserver((entries) => {
+      if (entries[0]?.isIntersecting && scrolling.hasNextPage && !scrolling.isFetchingNextPage) void scrolling.fetchNextPage();
+    });
+    io.observe(el);
+    return () => io.disconnect();
+  }, [scrolling]);
+  return sentinel;
+}
+
+/** The rows ticked in the list. Rows that leave the list drop out of it. */
+function useSelection(messages: MessageSummary[]) {
+  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const rows = messages.filter((m) => selected.has(m.id));
+  const all = messages.length > 0 && rows.length === messages.length;
+  return {
+    rows,
+    all,
+    has: (id: string) => selected.has(id),
+    toggle: (id: string, on = !selected.has(id)) => {
+      const next = new Set(selected);
+      if (on) next.add(id);
+      else next.delete(id);
+      setSelected(next);
+    },
+    toggleAll: () => setSelected(all ? new Set() : new Set(messages.map((m) => m.id))),
+    pick: (test: (m: MessageSummary) => boolean) => setSelected(new Set(messages.filter(test).map((m) => m.id))),
+    clear: () => setSelected(new Set()),
+    drop: (ids: string[]) => setSelected((s) => new Set([...s].filter((id) => !ids.includes(id)))),
+  };
+}
+
+type Selection = ReturnType<typeof useSelection>;
+
+/** Moves to Trash, or after asking deletes for good when `from` is Trash. Resolves false when not confirmed. */
+function useRemoveMessages(actions: MessageActions) {
+  const confirm = useConfirm();
+  return async (ids: string[], from: Folder | undefined) => {
+    if (from?.role === "trash") {
+      const ok = await confirm({
+        title: ids.length === 1 ? "Delete this message forever?" : `Delete ${ids.length} messages forever?`,
+        description: "This cannot be undone.",
+        confirmLabel: "Delete forever",
+        danger: true,
+      });
+      if (!ok) return false;
+    }
+    await actions.remove(ids, from);
+    return true;
+  };
+}
+
+type RemoveMessages = ReturnType<typeof useRemoveMessages>;
+
+/** The mailbox's addresses, lowercased, which show as "me". */
+function useOwnAddresses(mailboxId: string): Set<string> {
+  const { data: me } = useSuspenseQuery(meQuery);
+  return useMemo(() => new Set(me.mailboxes.find((x) => x.id === mailboxId)?.addresses.map((a) => a.toLowerCase())), [me, mailboxId]);
+}
+
+/**
+ * The folder some rows came from, for Undo: the list's own when given, or else the one they
+ * share, as in Starred or search results, which mix folders. Undefined when they share none.
+ */
+function sourceFolder(rows: MessageSummary[], folders: Folder[], listFolder: Folder | undefined): Folder | undefined {
+  if (listFolder) return listFolder;
+  const ids = new Set(rows.map((m) => m.folder_id));
+  return ids.size === 1 ? folders.find((f) => ids.has(f.id)) : undefined;
+}
+
 function MessageList({
   mailboxId,
   folder,
@@ -261,41 +373,17 @@ function MessageList({
   splitAvailable: boolean;
 }) {
   const navigate = useNavigate();
-  const params = useParams({ strict: false });
-  const openId = params.messageId;
+  const openId = useParams({ strict: false }).messageId;
   const density = densityPref.use();
-  const type = inboxTypePref.use();
-  const { tabs: tabPrefs, chips } = categoryPrefs.use();
-  const isInbox = folder.role === "inbox" && !q;
-  const starredView = folder.id === STARRED.id;
-  // Tabs show only with the default inbox type, as in Gmail.
-  const tabs = isInbox && type === "default" ? TAB_CATEGORIES.filter((c) => tabPrefs.includes(c)) : [];
-  // Unread first and Starred first split the inbox into two sections.
-  const sectioned = isInbox && type !== "default" && !category;
-  const [firstIs, restIs] = type === "starred" ? (["starred", "unstarred"] as const) : (["unread", "read"] as const);
-  const list = listParams(folder, { q, category, tabs });
-  const query = useInfiniteQuery(messagesQuery(mailboxId, sectioned ? { ...list, is: firstIs } : list));
-  const rest = useInfiniteQuery({ ...messagesQuery(mailboxId, { ...list, is: restIs }), enabled: sectioned });
-  const firstItems = useMemo(() => query.data?.pages.flatMap((p) => p.items) ?? [], [query.data]);
-  const restItems = useMemo(() => (sectioned ? (rest.data?.pages.flatMap((p) => p.items) ?? []) : []), [sectioned, rest.data]);
-  const messages = useMemo(() => [...firstItems, ...restItems], [firstItems, restItems]);
-  // The list that grows as the page scrolls: the last one shown.
-  const scrolling = sectioned ? rest : query;
-  const [selected, setSelected] = useState<Set<string>>(new Set());
+  const view = useListView(folder, q, category);
+  const pages = useMessagePages(mailboxId, folder, q, category, view);
+  const { query, messages } = pages;
+  const selection = useSelection(messages);
   const actions = useMessageActions(mailboxId, folders);
+  const removeMessages = useRemoveMessages(actions);
   const unsubscribe = useUnsubscribe(mailboxId);
-  const confirm = useConfirm();
-  const sentLike = folder.role === "sent" || folder.role === "drafts";
-  const { data: me } = useSuspenseQuery(meQuery);
-  const ownAddresses = useMemo(
-    () => new Set(me.mailboxes.find((x) => x.id === mailboxId)?.addresses.map((a) => a.toLowerCase())),
-    [me, mailboxId],
-  );
-
-
-  // Keep the selection to messages still in the list.
-  const visibleSelected = messages.filter((m) => selected.has(m.id)).map((m) => m.id);
-  const allSelected = messages.length > 0 && visibleSelected.length === messages.length;
+  const ownAddresses = useOwnAddresses(mailboxId);
+  const sentinel = useInfiniteScroll(pages.scrolling);
 
   const open = (m: MessageSummary) => {
     if (findFolder(folders, "drafts")?.id === m.folder_id) {
@@ -309,18 +397,6 @@ function MessageList({
     });
   };
 
-  // Infinite scroll.
-  const sentinel = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    const el = sentinel.current;
-    if (!el) return;
-    const io = new IntersectionObserver((entries) => {
-      if (entries[0]?.isIntersecting && scrolling.hasNextPage && !scrolling.isFetchingNextPage) void scrolling.fetchNextPage();
-    });
-    io.observe(el);
-    return () => io.disconnect();
-  }, [scrolling]);
-
   const openIndex = messages.findIndex((m) => m.id === openId);
   useHotkeys({
     j: () => {
@@ -333,40 +409,84 @@ function MessageList({
     },
     c: () => void navigate({ to: "/mail/$mailboxId/compose", params: { mailboxId } }),
     x: () => {
-      if (openId === undefined) return;
-      const next = new Set(selected);
-      if (next.has(openId)) next.delete(openId);
-      else next.add(openId);
-      setSelected(next);
+      if (openId !== undefined) selection.toggle(openId);
     },
   });
 
-  const bulk = visibleSelected;
-  // Each selected row brings its whole conversation.
-  const bulkIds = messages.filter((m) => selected.has(m.id)).flatMap(rowIds);
-  // Where the selection came from, for Undo. Starred mixes folders: Undo needs them all in one.
-  const bulkFolders = new Set(messages.filter((m) => selected.has(m.id)).map((m) => m.folder_id));
-  const bulkFrom = !starredView ? folder : bulkFolders.size === 1 ? folders.find((f) => bulkFolders.has(f.id)) : undefined;
-  const clear = () => setSelected(new Set());
-  const pick = (test: (m: MessageSummary) => boolean) => setSelected(new Set(messages.filter(test).map((m) => m.id)));
-  /** Moves to Trash, or after asking deletes for good when `from` is Trash. Resolves false when not confirmed. */
-  const removeMessages = async (ids: string[], from: Folder | undefined) => {
-    if (from?.role === "trash") {
-      const ok = await confirm({
-        title: ids.length === 1 ? "Delete this message forever?" : `Delete ${ids.length} messages forever?`,
-        description: "This cannot be undone.",
-        confirmLabel: "Delete forever",
-        danger: true,
-      });
-      if (!ok) return false;
-    }
-    await actions.remove(ids, from);
-    return true;
-  };
-  const anyUnread = messages.some((m) => selected.has(m.id) && rowUnread(m));
-  const title = q ? "Search results" : folderPathLabel(folder);
+  const renderRow = rowRenderer({
+    mailboxId, folder, folders, q, category, view, density, openId, selection, actions, removeMessages, unsubscribe, ownAddresses, open,
+  });
 
-  const renderRow = (m: MessageSummary) => {
+  return (
+    <>
+      <header className="border-b border-line px-2">
+        <div className="flex min-h-12 flex-wrap items-center gap-1">
+          <SelectMenu selection={selection} />
+          {selection.rows.length === 0 ? (
+            <ListStatus query={query} count={view.sectioned ? null : rangeLabel(pages, folder, q, category, view)} />
+          ) : (
+            <BulkActions
+              folder={folder}
+              folders={folders}
+              rows={selection.rows}
+              from={sourceFolder(selection.rows, folders, view.starredView ? undefined : folder)}
+              actions={actions}
+              removeMessages={removeMessages}
+              clear={selection.clear}
+            />
+          )}
+          {splitAvailable && <SplitControl />}
+        </div>
+        <ListHeading
+          mailboxId={mailboxId}
+          folder={folder}
+          tabs={view.tabs}
+          category={category}
+          title={q ? "Search results" : folderPathLabel(folder)}
+          onDropOn={(to, ids) => {
+            void actions.categorize(ids, to);
+            selection.drop(ids);
+          }}
+        />
+      </header>
+
+      <HighlightSearch q={q}>
+      <div className="scroll-pane flex min-h-0 flex-1 flex-col">
+        <ListBody folder={folder} q={q} category={category} view={view} pages={pages} renderRow={renderRow} />
+        <div ref={sentinel} className="h-px shrink-0" />
+        {pages.scrolling.isFetchingNextPage && (
+          <div className="flex justify-center p-4">
+            <Spinner />
+          </div>
+        )}
+        <ListFooter mailboxId={mailboxId} folders={folders} />
+      </div>
+      </HighlightSearch>
+    </>
+  );
+}
+
+/** What each row of the list needs from the list. */
+interface RowEnv {
+  mailboxId: string;
+  folder: Folder;
+  folders: Folder[];
+  q?: string;
+  category?: Category;
+  view: ListView;
+  density: Density;
+  openId?: string;
+  selection: Selection;
+  actions: MessageActions;
+  removeMessages: RemoveMessages;
+  unsubscribe: ReturnType<typeof useUnsubscribe>;
+  ownAddresses: Set<string>;
+  open: (m: MessageSummary) => void;
+}
+
+function rowRenderer({ mailboxId, folder, folders, q, category, view, density, openId, selection, actions, removeMessages, unsubscribe, ownAddresses, open }: RowEnv) {
+  const sentLike = folder.role === "sent" || folder.role === "drafts";
+  return (m: MessageSummary) => {
     const own = folders.find((f) => f.id === m.folder_id) ?? folder;
     const unread = rowUnread(m);
     const starred = rowStarred(m);
@@ -379,19 +499,14 @@ function MessageList({
         starred={starred}
         ownAddresses={ownAddresses}
         folders={folders}
-        showFolder={Boolean(q) || starredView}
+        showFolder={view.mixesFolders}
         sentLike={sentLike}
         density={density}
         // A category named on the row, unless the list is that category's own.
-        chip={m.category && chips.includes(m.category) && m.category !== category ? m.category : undefined}
+        chip={m.category && view.chips.includes(m.category) && m.category !== category ? m.category : undefined}
         active={m.id === openId}
-        selected={selected.has(m.id)}
-        onSelect={(on) => {
-          const next = new Set(selected);
-          if (on) next.add(m.id);
-          else next.delete(m.id);
-          setSelected(next);
-        }}
+        selected={selection.has(m.id)}
+        onSelect={(on) => selection.toggle(m.id, on)}
         onOpen={() => open(m)}
         // As in Gmail: a star goes on the newest message, and comes off them all.
         onStar={() => actions.setFlagged(starred ? ids : [m.id], !starred)}
@@ -407,172 +522,231 @@ function MessageList({
         unsubscribing={unsubscribe.pendingId === m.id}
         onDragStart={(e) => {
           // A selected row brings the whole selection, as in Gmail; any other row goes alone.
-          const rows = selected.has(m.id) ? messages.filter((x) => selected.has(x.id)) : [m];
-          const sources = new Set(rows.map((x) => x.folder_id));
-          const from = !starredView && !q ? folder : sources.size === 1 ? folders.find((f) => sources.has(f.id)) : undefined;
+          const rows = selection.has(m.id) ? selection.rows : [m];
+          const from = sourceFolder(rows, folders, view.mixesFolders ? undefined : folder);
           startMessageDrag(e, { mailboxId, ids: rows.flatMap(rowIds), from });
         }}
       />
     );
   };
+}
 
+/** The Select all box, and its menu of which rows to tick. */
+function SelectMenu({ selection }: { selection: Selection }) {
+  return (
+    <div className="mr-1 flex items-center rounded-md hover:bg-hover has-data-popup-open:bg-hover">
+      <span className="grid size-8 place-items-center">
+        <CheckboxControl
+          aria-label="Select all"
+          checked={selection.all}
+          indeterminate={selection.rows.length > 0 && !selection.all}
+          onCheckedChange={() => selection.toggleAll()}
+        />
+      </span>
+      <Menu
+        trigger={
+          <IconButton round label="Select" className="-ml-1.5 w-5 hover:bg-transparent" render={<MenuTrigger />}>
+            <ChevronDown className="size-3.5" />
+          </IconButton>
+        }
+      >
+        <MenuItem onClick={() => selection.pick(() => true)}>All</MenuItem>
+        <MenuItem onClick={selection.clear}>None</MenuItem>
+        <MenuItem onClick={() => selection.pick((m) => !rowUnread(m))}>Read</MenuItem>
+        <MenuItem onClick={() => selection.pick(rowUnread)}>Unread</MenuItem>
+        <MenuItem onClick={() => selection.pick(rowStarred)}>Starred</MenuItem>
+        <MenuItem onClick={() => selection.pick((m) => !rowStarred(m))}>Unstarred</MenuItem>
+      </Menu>
+    </div>
+  );
+}
+
+/** With nothing selected: Refresh, and how many rows the list shows of how many (`count`, when known). */
+function ListStatus({ query, count }: { query: MessagePages["query"]; count: string | null }) {
   return (
     <>
-      <header className="border-b border-line px-2">
-        <div className="flex min-h-12 flex-wrap items-center gap-1">
-          <div className="mr-1 flex items-center rounded-md hover:bg-hover has-data-popup-open:bg-hover">
-            <span className="grid size-8 place-items-center">
-              <CheckboxControl
-                aria-label="Select all"
-                checked={allSelected}
-                indeterminate={bulk.length > 0 && !allSelected}
-                onCheckedChange={() => setSelected(allSelected ? new Set() : new Set(messages.map((m) => m.id)))}
-              />
-            </span>
-            <Menu
-              trigger={
-                <IconButton round label="Select" className="-ml-1.5 w-5 hover:bg-transparent" render={<MenuTrigger />}>
-                  <ChevronDown className="size-3.5" />
-                </IconButton>
-              }
-            >
-              <MenuItem onClick={() => pick(() => true)}>All</MenuItem>
-              <MenuItem onClick={clear}>None</MenuItem>
-              <MenuItem onClick={() => pick((m) => !rowUnread(m))}>Read</MenuItem>
-              <MenuItem onClick={() => pick(rowUnread)}>Unread</MenuItem>
-              <MenuItem onClick={() => pick(rowStarred)}>Starred</MenuItem>
-              <MenuItem onClick={() => pick((m) => !rowStarred(m))}>Unstarred</MenuItem>
-            </Menu>
-          </div>
-          {bulk.length === 0 ? (
-            <>
-              {query.isFetching && !query.isFetchingNextPage ? (
-                <Spinner className="mx-2" />
-              ) : (
-                <IconButton round label="Refresh" onClick={() => void query.refetch()}>
-                  <RefreshCw className="size-5" />
-                </IconButton>
-              )}
-              {!sectioned && !query.isPending && !query.isError && messages.length > 0 && (
-                <span className="ml-auto px-2 text-xs tabular-nums text-muted">
-                  {q
-                    ? `${messages.length}${query.hasNextPage ? "+" : ""} ${messages.length === 1 && !query.hasNextPage ? "result" : "results"}`
-                    : starredView
-                      ? `1–${messages.length} of ${messages.length}${query.hasNextPage ? "+" : ""}`
-                      : `1–${messages.length} of ${Math.max(listTotal(folder, category, tabs), messages.length)}`}
-                </span>
-              )}
-            </>
-          ) : (
-            <>
-              <span className="pr-1 text-sm text-muted">{bulk.length} selected</span>
-              <div className="flex flex-1 items-center justify-end">
-                {folder.role !== "archive" && (
-                  <IconButton round label="Archive" onClick={() => void actions.archive(bulkIds, bulkFrom).then(clear)}>
-                    <Archive className="size-5" />
-                  </IconButton>
-                )}
-                {folder.role === "junk" ? (
-                  <IconButton round label="Not junk" onClick={() => void actions.notJunk(bulkIds).then(clear)}>
-                    <Inbox className="size-5" />
-                  </IconButton>
-                ) : (
-                  <IconButton round label="Move to Junk" onClick={() => void actions.junk(bulkIds, bulkFrom).then(clear)}>
-                    <ShieldAlert className="size-5" />
-                  </IconButton>
-                )}
-                <IconButton round
-                  label={folder.role === "trash" ? "Delete forever" : "Delete"}
-                  onClick={() => void removeMessages(bulkIds, bulkFrom).then((done) => done && clear())}
-                >
-                  <Trash2 className="size-5" />
-                </IconButton>
-                <IconButton round
-                  label={anyUnread ? "Mark as read" : "Mark as unread"}
-                  onClick={() => {
-                    actions.setRead(bulkIds, anyUnread);
-                    clear();
-                  }}
-                >
-                  {anyUnread ? <MailOpen className="size-5" /> : <Mail className="size-5" />}
-                </IconButton>
-                <MoveMenu
-                  folders={folders}
-                  exclude={folder.id}
-                  onPick={(f) => void actions.move(bulkIds, f, { undoFrom: bulkFrom }).then(clear)}
-                />
-                <IconButton round label="Clear selection" onClick={clear}>
-                  <X className="size-5" />
-                </IconButton>
-              </div>
-            </>
-          )}
-          {splitAvailable && <SplitControl />}
-        </div>
-        {tabs.length > 0 && (!category || tabs.includes(category)) ? (
-          <CategoryTabs
-            mailboxId={mailboxId}
-            folder={folder}
-            tabs={tabs}
-            current={category ?? "primary"}
-            onDropOn={(to, ids) => {
-              void actions.categorize(ids, to);
-              setSelected((s) => new Set([...s].filter((id) => !ids.includes(id))));
-            }}
-          />
-        ) : (
-          // Gmail shows no title over the list: the sidebar and the search box name the view.
-          <h1 className="sr-only">{category ? CATEGORY_META[category].label : title}</h1>
-        )}
-      </header>
+      {query.isFetching && !query.isFetchingNextPage ? (
+        <Spinner className="mx-2" />
+      ) : (
+        <IconButton round label="Refresh" onClick={() => void query.refetch()}>
+          <RefreshCw className="size-5" />
+        </IconButton>
+      )}
+      {count !== null && <span className="ml-auto px-2 text-xs tabular-nums text-muted">{count}</span>}
+    </>
+  );
+}
 
-      <HighlightSearch q={q}>
-      <div className="scroll-pane flex min-h-0 flex-1 flex-col">
-        {sectioned ? (
-          <>
-            <ListSection
-              title={type === "starred" ? "Starred" : "Unread"}
-              count={type === "starred" ? `${firstItems.length}${query.hasNextPage ? "+" : ""}` : String(listCounts(folder).unseen)}
-              query={query}
-              empty={type === "starred" ? "No starred messages. Star a message to keep it up here." : "You've read everything in your inbox."}
-            >
-              {firstItems.map(renderRow)}
-            </ListSection>
-            <ListSection
-              title="Everything else"
-              count={type === "starred" ? undefined : String(Math.max(listCounts(folder).total - listCounts(folder).unseen, 0))}
-              query={rest}
-              empty="Nothing else here."
-            >
-              {restItems.map(renderRow)}
-            </ListSection>
-          </>
-        ) : query.isPending ? (
-          <ListSkeleton />
-        ) : query.isError ? (
-          <div className="p-3">
-            <ErrorBox error={query.error} onRetry={() => void query.refetch()} />
-          </div>
-        ) : messages.length === 0 ? (
-          <FolderEmpty
-            role={q ? "search" : starredView ? "starred" : folder.role}
-            // An inbox tab, or a category's own list, says which.
-            tab={isInbox && (category || tabs.length > 0) ? { name: CATEGORY_META[category ?? "primary"].label, isTab: !category || tabs.includes(category) } : undefined}
-          />
+/** Like "1–50 of 120", or "50+ results" for a search. Null while there is nothing to count. */
+function rangeLabel(pages: MessagePages, folder: Folder, q: string | undefined, category: Category | undefined, view: ListView): string | null {
+  const { query, messages } = pages;
+  if (query.isPending || query.isError || messages.length === 0) return null;
+  const shown = messages.length;
+  const more = query.hasNextPage ? "+" : "";
+  if (q) return `${shown}${more} ${shown === 1 && !query.hasNextPage ? "result" : "results"}`;
+  if (view.starredView) return `1–${shown} of ${shown}${more}`;
+  return `1–${shown} of ${Math.max(listTotal(folder, category, view.tabs), shown)}`;
+}
+
+/** What to do with the selected rows, each bringing its whole conversation. */
+function BulkActions({
+  folder,
+  folders,
+  rows,
+  from,
+  actions,
+  removeMessages,
+  clear,
+}: {
+  folder: Folder;
+  folders: Folder[];
+  rows: MessageSummary[];
+  /** The folder the rows came from, or undefined when they came from several. */
+  from: Folder | undefined;
+  actions: MessageActions;
+  removeMessages: RemoveMessages;
+  clear: () => void;
+}) {
+  const ids = rows.flatMap(rowIds);
+  const anyUnread = rows.some(rowUnread);
+  return (
+    <>
+      <span className="pr-1 text-sm text-muted">{rows.length} selected</span>
+      <div className="flex flex-1 items-center justify-end">
+        {folder.role !== "archive" && (
+          <IconButton round label="Archive" onClick={() => void actions.archive(ids, from).then(clear)}>
+            <Archive className="size-5" />
+          </IconButton>
+        )}
+        {folder.role === "junk" ? (
+          <IconButton round label="Not junk" onClick={() => void actions.notJunk(ids).then(clear)}>
+            <Inbox className="size-5" />
+          </IconButton>
         ) : (
-          <div role="list" aria-label="Messages">
-            {messages.map(renderRow)}
-          </div>
+          <IconButton round label="Move to Junk" onClick={() => void actions.junk(ids, from).then(clear)}>
+            <ShieldAlert className="size-5" />
+          </IconButton>
         )}
-        <div ref={sentinel} className="h-px shrink-0" />
-        {scrolling.isFetchingNextPage && (
-          <div className="flex justify-center p-4">
-            <Spinner />
-          </div>
-        )}
-        <ListFooter mailboxId={mailboxId} folders={folders} />
+        <IconButton round
+          label={folder.role === "trash" ? "Delete forever" : "Delete"}
+          onClick={() => void removeMessages(ids, from).then((done) => done && clear())}
+        >
+          <Trash2 className="size-5" />
+        </IconButton>
+        <IconButton round
+          label={anyUnread ? "Mark as read" : "Mark as unread"}
+          onClick={() => {
+            actions.setRead(ids, anyUnread);
+            clear();
+          }}
+        >
+          {anyUnread ? <MailOpen className="size-5" /> : <Mail className="size-5" />}
+        </IconButton>
+        <MoveMenu folders={folders} exclude={folder.id} onPick={(f) => void actions.move(ids, f, { undoFrom: from }).then(clear)} />
+        <IconButton round label="Clear selection" onClick={clear}>
+          <X className="size-5" />
+        </IconButton>
       </div>
-      </HighlightSearch>
+    </>
+  );
+}
+
+/** Under the toolbar: the inbox's tabs, or else a heading only screen readers announce. */
+function ListHeading({
+  mailboxId,
+  folder,
+  tabs,
+  category,
+  title,
+  onDropOn,
+}: {
+  mailboxId: string;
+  folder: Folder;
+  tabs: Category[];
+  category: Category | undefined;
+  title: string;
+  onDropOn: (category: Category | "primary", ids: string[]) => void;
+}) {
+  if (tabs.length > 0 && (!category || tabs.includes(category))) {
+    return <CategoryTabs mailboxId={mailboxId} folder={folder} tabs={tabs} current={category ?? "primary"} onDropOn={onDropOn} />;
+  }
+  // Gmail shows no title over the list: the sidebar and the search box name the view.
+  return <h1 className="sr-only">{category ? CATEGORY_META[category].label : title}</h1>;
+}
+
+/** The rows, or why there are none yet. */
+function ListBody({
+  folder,
+  q,
+  category,
+  view,
+  pages,
+  renderRow,
+}: {
+  folder: Folder;
+  q: string | undefined;
+  category: Category | undefined;
+  view: ListView;
+  pages: MessagePages;
+  renderRow: (m: MessageSummary) => ReactNode;
+}) {
+  const { query, messages } = pages;
+  if (view.sectioned) return <InboxSections folder={folder} type={view.type} pages={pages} renderRow={renderRow} />;
+  if (query.isPending) return <ListSkeleton />;
+  if (query.isError) {
+    return (
+      <div className="p-3">
+        <ErrorBox error={query.error} onRetry={() => void query.refetch()} />
+      </div>
+    );
+  }
+  if (messages.length > 0) {
+    return (
+      <div role="list" aria-label="Messages">
+        {messages.map(renderRow)}
+      </div>
+    );
+  }
+  // An inbox tab, or a category's own list, says which.
+  const tab =
+    view.isInbox && (category || view.tabs.length > 0)
+      ? { name: CATEGORY_META[category ?? "primary"].label, isTab: !category || view.tabs.includes(category) }
+      : undefined;
+  return <FolderEmpty role={q ? "search" : view.starredView ? "starred" : folder.role} tab={tab} />;
+}
+
+/** An Unread first or Starred first inbox: those messages, then everything else. */
+function InboxSections({
+  folder,
+  type,
+  pages,
+  renderRow,
+}: {
+  folder: Folder;
+  type: ListView["type"];
+  pages: MessagePages;
+  renderRow: (m: MessageSummary) => ReactNode;
+}) {
+  const starred = type === "starred";
+  const counts = listCounts(folder);
+  return (
+    <>
+      <ListSection
+        title={starred ? "Starred" : "Unread"}
+        count={starred ? `${pages.firstItems.length}${pages.query.hasNextPage ? "+" : ""}` : String(counts.unseen)}
+        query={pages.query}
+        empty={starred ? "No starred messages. Star a message to keep it up here." : "You've read everything in your inbox."}
+      >
+        {pages.firstItems.map(renderRow)}
+      </ListSection>
+      <ListSection
+        title="Everything else"
+        count={starred ? undefined : String(Math.max(counts.total - counts.unseen, 0))}
+        query={pages.rest}
+        empty="Nothing else here."
+      >
+        {pages.restItems.map(renderRow)}
+      </ListSection>
     </>
   );
 }
@@ -630,98 +804,198 @@ function MessageRow({
   const own = folders.find((f) => f.id === m.folder_id);
   // In search results each message shows what its own folder would show.
   const outgoing = showFolder ? own?.role === "sent" || own?.role === "drafts" : sentLike;
-  const conversation = m.conversation;
-  const who = outgoing ? (
-    m.to.length ? <>To: <Marked text={m.to.map((a) => displayName(a)).join(", ")} part="recipients" /></> : "To: (no recipients)"
-  ) : conversation && conversation.senders.length > 1 ? (
-    <SenderNames senders={conversation.senders} ownAddresses={ownAddresses} />
-  ) : (
-    <Marked text={displayName(m.from)} part="sender" />
-  );
-  const folder = showFolder ? own : undefined;
   // Only the default density shows attachments under the message.
   const files = density === "default" ? (m.attachment_preview ?? []) : [];
   const compact = density === "compact";
-  // On devices that hover, the row's actions take the date's place while the
-  // pointer is over the row or keyboard focus is in it.
-  const revealActions = "sm:group-hover:flex sm:group-has-[:focus-visible]:flex";
-  const hideForActions = "sm:group-hover:invisible sm:group-has-[:focus-visible]:invisible";
   return (
     <div
       role="listitem"
       className={cx(
         "mail-row group relative flex cursor-pointer items-center gap-3 border-b border-line/70 px-4 hover:z-10 hover:bg-row-hover",
         compact ? "py-1 sm:min-h-8" : "py-2 sm:min-h-10",
-        active || selected ? "bg-selected" : unread ? "bg-surface" : "bg-read-row",
+        rowBackground(active || selected, unread),
       )}
       onClick={onOpen}
       draggable
       onDragStart={onDragStart}
       onDragEnd={endMessageDrag}
     >
-      <div className={cx("flex shrink-0 flex-col items-center gap-1 sm:flex-row sm:gap-2", files.length > 0 && "self-start")} onClick={(e) => e.stopPropagation()}>
-        <CheckboxControl aria-label={`Select ${m.subject || "message"}`} checked={selected} onCheckedChange={onSelect} />
-        <Toggle aria-label="Star" pressed={flagged} onPressedChange={onStar} className="rounded-full p-1 hover:bg-hover">
-          <Star filled={flagged} className={cx("size-[18px]", flagged ? "text-amber-400" : "text-faint")} />
-        </Toggle>
-      </div>
+      <RowMarks m={m} selected={selected} onSelect={onSelect} flagged={flagged} onStar={onStar} top={files.length > 0} />
       <PlainButton onClick={(e) => { e.stopPropagation(); onOpen(); }}
         className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 text-left @2xl:grid-cols-[12.5rem_minmax(0,1fr)_auto]">
-        <span className={cx("truncate", unread ? "font-semibold text-fg" : "text-read-fg")}>
-          {who}
-          {conversation && conversation.count > 1 && (
-            <span className="ml-1.5 text-xs font-normal text-muted tabular-nums">{conversation.count}</span>
-          )}
-        </span>
-        <span className="col-span-2 row-start-2 flex min-w-0 items-baseline gap-1.5 @2xl:col-span-1 @2xl:col-start-2 @2xl:row-start-1">
-          {hasFlag(m.flags, "\\Draft") && !outgoing && <span className="text-xs text-danger">Draft</span>}
-          {folder && <span className="truncate rounded bg-hover px-1.5 text-xs">{folderLabel(folder)}</span>}
-          {chip && <span className="shrink-0 rounded bg-hover px-1.5 text-xs text-fg">{CATEGORY_META[chip].label}</span>}
-          <span className={cx("truncate", unread ? "font-semibold text-fg" : "text-read-fg")}>{m.subject ? <Marked text={m.subject} part="subject" /> : "(no subject)"}</span>
-          {m.snippet && <span className="hidden min-w-0 flex-1 truncate text-muted sm:block">– <Marked text={m.snippet} part="body" /></span>}
-        </span>
-        <span className={cx("col-start-2 row-start-1 flex items-center gap-2 @2xl:col-start-3", hideForActions)}>
-          {m.has_attachments && files.length === 0 && <Paperclip className="size-3.5 text-muted" aria-label="Has attachments" />}
-          <time className={cx("text-xs", unread ? "font-semibold" : "text-muted")} dateTime={new Date(m.received_at).toISOString()}>
-            {listDate(m.date ?? m.received_at)}
-          </time>
-        </span>
-        {files.length > 0 && (
-          <span className="col-span-2 row-start-3 flex min-w-0 items-center gap-2 overflow-hidden pt-1.5 pb-0.5 @2xl:col-span-1 @2xl:col-start-2 @2xl:row-start-2" aria-label={`Attachments: ${files.map((f) => f.filename).join(", ")}`}>
-            {/* Two chips fit a phone's width, three a wider screen's. */}
-            {files.slice(0, 3).map((f, i) => <AttachmentChip key={i} file={f} hideOnPhone={i === 2} />)}
-            {files.length > 2 && <span className={cx("shrink-0 text-xs text-muted", files.length === 3 && "sm:hidden")}>
-              <span className="sm:hidden">+{files.length - 2}</span>
-              <span className="hidden sm:inline">+{files.length - 3}</span>
-            </span>}
-          </span>
-        )}
+        <RowFrom m={m} outgoing={outgoing} ownAddresses={ownAddresses} unread={unread} />
+        <RowSubject m={m} outgoing={outgoing} folder={showFolder ? own : undefined} chip={chip} unread={unread} />
+        <RowDate m={m} unread={unread} paperclip={m.has_attachments && files.length === 0} />
+        {files.length > 0 && <RowAttachments files={files} />}
       </PlainButton>
-      <div
-        className={cx("absolute top-0 right-2 hidden items-center gap-0.5 bg-inherit pl-2", compact ? "h-8" : "h-10", revealActions)}
-        onClick={(e) => e.stopPropagation()}
-      >
-        {onUnsubscribe && (
-          <PlainButton
-            onClick={onUnsubscribe}
-            disabled={unsubscribing}
-            className="mr-1.5 h-7 shrink-0 rounded-md border border-line-strong px-2.5 text-[13px] font-medium hover:bg-hover disabled:opacity-60"
-          >
-            {unsubscribing ? "Unsubscribing…" : "Unsubscribe"}
-          </PlainButton>
-        )}
-        {onArchive && (
-          <IconButton label="Archive" round onClick={onArchive}>
-            <Archive className="size-5" />
-          </IconButton>
-        )}
-        <IconButton label={deleteLabel} round onClick={onDelete}>
-          <Trash2 className="size-5" />
+      <RowActions
+        compact={compact}
+        unread={unread}
+        onArchive={onArchive}
+        deleteLabel={deleteLabel}
+        onDelete={onDelete}
+        onToggleRead={onToggleRead}
+        onUnsubscribe={onUnsubscribe}
+        unsubscribing={unsubscribing}
+      />
+    </div>
+  );
+}
+
+function rowBackground(highlighted: boolean, unread: boolean): string {
+  if (highlighted) return "bg-selected";
+  return unread ? "bg-surface" : "bg-read-row";
+}
+
+/** The row's tick box and star, which act on the row without opening it. */
+function RowMarks({
+  m,
+  selected,
+  onSelect,
+  flagged,
+  onStar,
+  top,
+}: {
+  m: MessageSummary;
+  selected: boolean;
+  onSelect: (on: boolean) => void;
+  flagged: boolean;
+  onStar: () => void;
+  /** At the top of a row tall with attachments, rather than in the middle. */
+  top: boolean;
+}) {
+  return (
+    <div className={cx("flex shrink-0 flex-col items-center gap-1 sm:flex-row sm:gap-2", top && "self-start")} onClick={(e) => e.stopPropagation()}>
+      <CheckboxControl aria-label={`Select ${m.subject || "message"}`} checked={selected} onCheckedChange={onSelect} />
+      <Toggle aria-label="Star" pressed={flagged} onPressedChange={onStar} className="rounded-full p-1 hover:bg-hover">
+        <Star filled={flagged} className={cx("size-[18px]", flagged ? "text-amber-400" : "text-faint")} />
+      </Toggle>
+    </div>
+  );
+}
+
+/** Who the row is from, and how many messages its conversation has. */
+function RowFrom({ m, outgoing, ownAddresses, unread }: { m: MessageSummary; outgoing: boolean; ownAddresses: Set<string>; unread: boolean }) {
+  const count = m.conversation?.count ?? 1;
+  return (
+    <span className={cx("truncate", unread ? "font-semibold text-fg" : "text-read-fg")}>
+      <RowCorrespondents m={m} outgoing={outgoing} ownAddresses={ownAddresses} />
+      {count > 1 && <span className="ml-1.5 text-xs font-normal text-muted tabular-nums">{count}</span>}
+    </span>
+  );
+}
+
+// On devices that hover, the row's actions take the date's place while the
+// pointer is over the row or keyboard focus is in it.
+const REVEAL_ACTIONS = "sm:group-hover:flex sm:group-has-[:focus-visible]:flex";
+const HIDE_FOR_ACTIONS = "sm:group-hover:invisible sm:group-has-[:focus-visible]:invisible";
+
+/** Who the row is from, or for mail sent from here, who it went to. */
+function RowCorrespondents({ m, outgoing, ownAddresses }: { m: MessageSummary; outgoing: boolean; ownAddresses: Set<string> }) {
+  if (outgoing) {
+    return m.to.length ? <>To: <Marked text={m.to.map((a) => displayName(a)).join(", ")} part="recipients" /></> : "To: (no recipients)";
+  }
+  if (m.conversation && m.conversation.senders.length > 1) {
+    return <SenderNames senders={m.conversation.senders} ownAddresses={ownAddresses} />;
+  }
+  return <Marked text={displayName(m.from)} part="sender" />;
+}
+
+/** The subject and the start of the text, after any Draft mark, folder and category. */
+function RowSubject({
+  m,
+  outgoing,
+  folder,
+  chip,
+  unread,
+}: {
+  m: MessageSummary;
+  outgoing: boolean;
+  /** The row's folder, where the list mixes folders. */
+  folder: Folder | undefined;
+  chip: Category | undefined;
+  unread: boolean;
+}) {
+  return (
+    <span className="col-span-2 row-start-2 flex min-w-0 items-baseline gap-1.5 @2xl:col-span-1 @2xl:col-start-2 @2xl:row-start-1">
+      {hasFlag(m.flags, "\\Draft") && !outgoing && <span className="text-xs text-danger">Draft</span>}
+      {folder && <span className="truncate rounded bg-hover px-1.5 text-xs">{folderLabel(folder)}</span>}
+      {chip && <span className="shrink-0 rounded bg-hover px-1.5 text-xs text-fg">{CATEGORY_META[chip].label}</span>}
+      <span className={cx("truncate", unread ? "font-semibold text-fg" : "text-read-fg")}>{m.subject ? <Marked text={m.subject} part="subject" /> : "(no subject)"}</span>
+      {m.snippet && <span className="hidden min-w-0 flex-1 truncate text-muted sm:block">– <Marked text={m.snippet} part="body" /></span>}
+    </span>
+  );
+}
+
+function RowDate({ m, unread, paperclip }: { m: MessageSummary; unread: boolean; paperclip: boolean }) {
+  return (
+    <span className={cx("col-start-2 row-start-1 flex items-center gap-2 @2xl:col-start-3", HIDE_FOR_ACTIONS)}>
+      {paperclip && <Paperclip className="size-3.5 text-muted" aria-label="Has attachments" />}
+      <time className={cx("text-xs", unread ? "font-semibold" : "text-muted")} dateTime={new Date(m.received_at).toISOString()}>
+        {listDate(m.date ?? m.received_at)}
+      </time>
+    </span>
+  );
+}
+
+function RowAttachments({ files }: { files: AttachmentPreview[] }) {
+  return (
+    <span className="col-span-2 row-start-3 flex min-w-0 items-center gap-2 overflow-hidden pt-1.5 pb-0.5 @2xl:col-span-1 @2xl:col-start-2 @2xl:row-start-2" aria-label={`Attachments: ${files.map((f) => f.filename).join(", ")}`}>
+      {/* Two chips fit a phone's width, three a wider screen's. */}
+      {files.slice(0, 3).map((f, i) => <AttachmentChip key={i} file={f} hideOnPhone={i === 2} />)}
+      {files.length > 2 && <span className={cx("shrink-0 text-xs text-muted", files.length === 3 && "sm:hidden")}>
+        <span className="sm:hidden">+{files.length - 2}</span>
+        <span className="hidden sm:inline">+{files.length - 3}</span>
+      </span>}
+    </span>
+  );
+}
+
+/** The row's own actions, shown in place of its date while it is hovered or focused. */
+function RowActions({
+  compact,
+  unread,
+  onArchive,
+  deleteLabel,
+  onDelete,
+  onToggleRead,
+  onUnsubscribe,
+  unsubscribing,
+}: {
+  compact: boolean;
+  unread: boolean;
+  onArchive?: () => void;
+  deleteLabel: string;
+  onDelete: () => void;
+  onToggleRead: () => void;
+  onUnsubscribe?: () => void;
+  unsubscribing?: boolean;
+}) {
+  return (
+    <div
+      className={cx("absolute top-0 right-2 hidden items-center gap-0.5 bg-inherit pl-2", compact ? "h-8" : "h-10", REVEAL_ACTIONS)}
+      onClick={(e) => e.stopPropagation()}
+    >
+      {onUnsubscribe && (
+        <PlainButton
+          onClick={onUnsubscribe}
+          disabled={unsubscribing}
+          className="mr-1.5 h-7 shrink-0 rounded-md border border-line-strong px-2.5 text-[13px] font-medium hover:bg-hover disabled:opacity-60"
+        >
+          {unsubscribing ? "Unsubscribing…" : "Unsubscribe"}
+        </PlainButton>
+      )}
+      {onArchive && (
+        <IconButton label="Archive" round onClick={onArchive}>
+          <Archive className="size-5" />
         </IconButton>
-        <IconButton label={unread ? "Mark as read" : "Mark as unread"} round onClick={onToggleRead}>
-          {unread ? <MailOpen className="size-5" /> : <Mail className="size-5" />}
-        </IconButton>
-      </div>
+      )}
+      <IconButton label={deleteLabel} round onClick={onDelete}>
+        <Trash2 className="size-5" />
+      </IconButton>
+      <IconButton label={unread ? "Mark as read" : "Mark as unread"} round onClick={onToggleRead}>
+        {unread ? <MailOpen className="size-5" /> : <Mail className="size-5" />}
+      </IconButton>
     </div>
   );
 }

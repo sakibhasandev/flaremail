@@ -1,16 +1,15 @@
 import { useState } from "react";
 import { createFileRoute, redirect } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { AlertTriangle, Users } from "../../components/icons";
 import type { CreateUserRequest, Role, UpdateUserRequest, User } from "@flaremail/api";
 import { api } from "../../lib/api";
-import { adminMailboxesQuery, domainsQuery, keys, meQuery, setupQuery, usersQuery } from "../../lib/queries";
+import { adminMailboxesQuery, domainsQuery, meQuery, setupQuery, useRefreshAdmin, usersQuery } from "../../lib/queries";
 import { relativeTime } from "../../lib/format";
 import {
   Avatar,
   Badge,
   Button,
-  Card,
   CheckboxList,
   Dialog,
   EmptyState,
@@ -19,9 +18,9 @@ import {
   Input,
   Item,
   ItemList,
-  Loading,
   Notice,
   PageHeader,
+  QueryList,
   Select,
   Tip,
   useConfirm,
@@ -68,44 +67,43 @@ function People() {
           </Button>
         }
       />
-      {list.isPending ? (
-        <Loading />
-      ) : list.isError ? (
-        <ErrorBox error={list.error} />
-      ) : list.data.length === 0 ? (
-        <Card>
+      <QueryList
+        query={list}
+        empty={
           <EmptyState icon={<Users className="size-8" />} title="No people" />
-        </Card>
-      ) : (
-        <ItemList label="People">
-          {list.data.map((u) => (
-            <Item
-              key={u.id}
-              onOpen={() => setEditing(u)}
-              openLabel={`Edit ${u.email}`}
-              leading={<Avatar name={u.email} />}
-              title={
-                <>
-                  <span className="break-all">{u.email}</span>
-                  {u.id === me.user?.id && <span className="font-normal text-muted">(you)</span>}
-                  <Badge tone={u.role === "owner" ? "accent" : u.role === "domain_admin" ? "warn" : "neutral"}>{ROLE_LABELS[u.role]}</Badge>
-                  {u.sign_in_address_on_own_domain && (
-                    <Tip label="Signs in with an address on one of this flaremail's domains. Open to see why that matters.">
-                      <span className="inline-flex text-warn">
-                        <AlertTriangle className="size-4" aria-label="Signs in with an address on one of these domains" />
-                      </span>
-                    </Tip>
-                  )}
-                </>
-              }
-              details={[
-                u.mailbox_ids.length ? u.mailbox_ids.map(mailboxName).join(", ") : "No mailboxes",
-                u.last_sign_in_at ? `Signed in ${relativeTime(u.last_sign_in_at)}` : "Never signed in",
-              ]}
-            />
-          ))}
-        </ItemList>
-      )}
+        }
+      >
+        {(items) => (
+          <ItemList label="People">
+            {items.map((u) => (
+              <Item
+                key={u.id}
+                onOpen={() => setEditing(u)}
+                openLabel={`Edit ${u.email}`}
+                leading={<Avatar name={u.email} />}
+                title={
+                  <>
+                    <span className="break-all">{u.email}</span>
+                    {u.id === me.user?.id && <span className="font-normal text-muted">(you)</span>}
+                    <Badge tone={u.role === "owner" ? "accent" : u.role === "domain_admin" ? "warn" : "neutral"}>{ROLE_LABELS[u.role]}</Badge>
+                    {u.sign_in_address_on_own_domain && (
+                      <Tip label="Signs in with an address on one of this flaremail's domains. Open to see why that matters.">
+                        <span className="inline-flex text-warn">
+                          <AlertTriangle className="size-4" aria-label="Signs in with an address on one of these domains" />
+                        </span>
+                      </Tip>
+                    )}
+                  </>
+                }
+                details={[
+                  u.mailbox_ids.length ? u.mailbox_ids.map(mailboxName).join(", ") : "No mailboxes",
+                  u.last_sign_in_at ? `Signed in ${relativeTime(u.last_sign_in_at)}` : "Never signed in",
+                ]}
+              />
+            ))}
+          </ItemList>
+        )}
+      </QueryList>
       {editing && <UserDialog user={editing === "new" ? null : editing} onClose={() => setEditing(null)} />}
     </>
   );
@@ -119,12 +117,11 @@ function UserDialog({ user, onClose }: { user: User | null; onClose: () => void 
   const [role, setRole] = useState<Role>(user?.role ?? "member");
   const [mailboxIds, setMailboxIds] = useState<string[]>(user?.mailbox_ids ?? []);
   const [domainIds, setDomainIds] = useState<string[]>(user?.domain_ids ?? []);
-  const qc = useQueryClient();
+  const refresh = useRefreshAdmin();
   const toast = useToast();
   const confirm = useConfirm();
   const done = (text: string) => {
-    void qc.invalidateQueries({ queryKey: keys.admin });
-    void qc.invalidateQueries({ queryKey: keys.me });
+    refresh();
     toast.info(text);
     onClose();
   };

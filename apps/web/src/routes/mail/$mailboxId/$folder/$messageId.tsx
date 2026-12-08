@@ -39,7 +39,7 @@ import {
 import { foldersQuery, listParams, meQuery, messagesQuery, mbPath, messageQuery, sendersQuery, threadQuery } from "../../../../lib/queries";
 import { listCounts } from "../../../../lib/conversations";
 import { categoryPrefs, inboxType as inboxTypePref, TAB_CATEGORIES } from "../../../../lib/display";
-import { useMessageActions } from "../../../../lib/actions";
+import { useMessageActions, type MessageActions } from "../../../../lib/actions";
 import { api } from "../../../../lib/api";
 import { displayName, findFolder, formatBytes, fullDate, hasFlag, listDate, folderLabel, folderSlug } from "../../../../lib/format";
 import { showImagesByDefault, trustedImageSenders } from "../../../../lib/prefs";
@@ -80,31 +80,10 @@ function Reader() {
   const navigate = useNavigate();
   const search = Route.useSearch();
   const { data: folders } = useSuspenseQuery(foldersQuery(mailboxId));
-  const listFolder = findFolder(folders, slug);
-  // The same list the page behind shows, so Newer and Older follow it.
-  const prefs = categoryPrefs.use();
-  const tabs = inboxTypePref.use() === "default" ? TAB_CATEGORIES.filter((c) => prefs.tabs.includes(c)) : [];
-  const params = listFolder ? listParams(listFolder, { q: search.q, category: search.category, tabs }) : { folder: "inbox" };
-  const list = useInfiniteQuery(messagesQuery(mailboxId, params));
-  const items = useMemo(() => list.data?.pages.flatMap((page) => page.items) ?? [], [list.data]);
-  const position = items.findIndex((item) => item.id === id);
-  const adjacent = async (step: number) => {
-    let next = items[position + step];
-    if (!next && step > 0 && list.hasNextPage) {
-      const page = await list.fetchNextPage();
-      next = page.data?.pages.flatMap((part) => part.items)[position + step];
-    }
-    if (!next) return;
-    if (folders.some((f) => f.id === next.folder_id && f.role === "drafts")) {
-      void navigate({ to: "/mail/$mailboxId/compose", params: { mailboxId }, search: { draft: next.id } });
-    } else {
-      void navigate({ to: "/mail/$mailboxId/$folder/$messageId", params: { mailboxId, folder: slug, messageId: next.id }, search });
-    }
-  };
+  const pager = useListPager(mailboxId, slug, id, folders);
   const message = useQuery(messageQuery(mailboxId, id));
   const thread = useQuery({ ...threadQuery(mailboxId, message.data?.thread_id ?? ""), enabled: message.data !== undefined });
   const actions = useMessageActions(mailboxId, folders);
-  const confirm = useConfirm();
 
   const close = () =>
     void navigate({ to: "/mail/$mailboxId/$folder", params: { mailboxId, folder: slug }, search });
@@ -114,17 +93,9 @@ function Reader() {
   // What Archive, Delete and Move act on: the conversation's messages in this message's folder, as in Gmail.
   const inFolder = useMemo(() => (m ? (thread.data ?? []).filter((t) => t.folder_id === m.folder_id) : []), [m, thread.data]);
   const ids = m ? [m.id, ...inFolder.map((t) => t.id).filter((x) => x !== m.id)] : [];
+  useMarkRead(m, inFolder, actions);
 
-  // Opening a conversation marks it read.
-  const seen = m ? hasFlag(m.flags, "\\Seen") : true;
-  const unreadIds = inFolder.filter((t) => t.id !== m?.id && !hasFlag(t.flags, "\\Seen")).map((t) => t.id);
-  useEffect(() => {
-    if (!m) return;
-    const read = [...(seen ? [] : [m.id]), ...unreadIds];
-    if (read.length) actions.setRead(read, true);
-  }, [m?.id, seen, unreadIds.join(",")]);
-
-  const compose = (mode: "reply" | "all" | "forward") => {
+  const compose = (mode: ComposeMode) => {
     if (!m) return;
     void navigate({
       to: "/mail/$mailboxId/compose",
@@ -132,15 +103,14 @@ function Reader() {
       search: mode === "forward" ? { forward: m.id } : { reply: m.id, all: mode === "all" ? true : undefined },
     });
   };
-  const afterRemove = () => close();
 
   useHotkeys({
     Escape: close,
     r: () => compose("reply"),
     a: () => compose("all"),
     f: () => compose("forward"),
-    e: () => m && folder?.role !== "archive" && void actions.archive(ids, folder).then(afterRemove),
-    "#": () => m && void actions.remove(ids, folder).then(afterRemove),
+    e: () => m && folder?.role !== "archive" && void actions.archive(ids, folder).then(close),
+    "#": () => m && void actions.remove(ids, folder).then(close),
     s: () => m && actions.setFlagged([m.id], !hasFlag(m.flags, "\\Flagged")),
     u: () => {
       if (!m) return;
@@ -160,57 +130,9 @@ function Reader() {
 
   return (
     <div className="flex h-full flex-col">
-      <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-0.5 px-2 py-1">
-        <IconButton round label="Back to list" onClick={close}>
-          <ArrowLeft className="size-5" />
-        </IconButton>
-        {folder?.role !== "archive" && (
-          <IconButton round label="Archive (e)" onClick={() => void actions.archive(ids, folder).then(afterRemove)}>
-            <Archive className="size-5" />
-          </IconButton>
-        )}
-        {folder?.role === "junk" ? (
-          <NotJunkButton mailboxId={mailboxId} message={m} onDone={() => void actions.notJunk(ids).then(afterRemove)} />
-        ) : (
-          <IconButton round label="Move to Junk" onClick={() => void actions.junk(ids, folder).then(afterRemove)}>
-            <ShieldAlert className="size-5" />
-          </IconButton>
-        )}
-        <IconButton round
-          label={folder?.role === "trash" ? "Delete forever" : "Delete (#)"}
-          onClick={async () => {
-            if (folder?.role === "trash") {
-              const ok = await confirm({
-                title: ids.length === 1 ? "Delete this message forever?" : `Delete these ${ids.length} messages forever?`,
-                description: "This cannot be undone.",
-                confirmLabel: "Delete forever",
-                danger: true,
-              });
-              if (!ok) return;
-            }
-            void actions.remove(ids, folder).then(afterRemove);
-          }}
-        >
-          <Trash2 className="size-5" />
-        </IconButton>
-        <MoveMenu folders={folders} exclude={m.folder_id} onPick={(f) => void actions.move(ids, f, { undoFrom: folder }).then(afterRemove)} />
-        <Separator />
-        <IconButton round
-          label="Mark as unread (u)"
-          onClick={() => {
-            actions.setRead([m.id], false);
-            close();
-          }}
-        >
-          <Mail className="size-5" />
-        </IconButton>
-        <MoreMenu mailboxId={mailboxId} message={m} />
-        {position >= 0 && <div className="ml-auto flex items-center text-xs tabular-nums text-muted">
-          <span className="hidden pr-2 sm:inline">{position + 1} of {params.q || params.is || params.category ? `${items.length}${list.hasNextPage ? "+" : ""}` : params.group ? listCounts(listFolder).total : (listFolder?.total ?? items.length)}</span>
-          <IconButton round label="Previous message" disabled={!position} onClick={() => void adjacent(-1)}><ChevronLeft className="size-5" /></IconButton>
-          <IconButton round label="Next message" disabled={list.isFetchingNextPage || (!items[position + 1] && !list.hasNextPage)} onClick={() => void adjacent(1)}><ChevronRight className="size-5" /></IconButton>
-        </div>}
-      </div>
+      <ReaderToolbar mailboxId={mailboxId} message={m} folder={folder} folders={folders} ids={ids} actions={actions} close={close}>
+        <ListPager pager={pager} />
+      </ReaderToolbar>
 
       <div className="reader-paper flex min-h-0 flex-1 flex-col">
         <div key={m.id} className="reader-content scroll-pane min-h-0 flex-1 px-3 pb-5 sm:px-5">
@@ -219,14 +141,154 @@ function Reader() {
             <Conversation mailboxId={mailboxId} message={m} folder={folder} thread={thread.data ?? []} folders={folders} />
           </HighlightSearch>
         </div>
-        <div className="flex shrink-0 flex-wrap gap-2 border-t border-line px-3 py-3 sm:pl-[72px] print:hidden">
-            <ComposeButton icon={<Reply className="size-4" />} label="Reply" onClick={() => compose("reply")} />
-            {m.to.length + m.cc.length > 1 && (
-              <ComposeButton icon={<ReplyAll className="size-4" />} label="Reply all" onClick={() => compose("all")} />
-            )}
-            <ComposeButton icon={<Forward className="size-4" />} label="Forward" onClick={() => compose("forward")} />
-        </div>
+        <ReplyBar message={m} compose={compose} />
       </div>
+    </div>
+  );
+}
+
+type ComposeMode = "reply" | "all" | "forward";
+
+/** Opening a conversation marks it read: the message, and its unread messages in the same folder. */
+function useMarkRead(m: MessageDetail | undefined, inFolder: MessageSummary[], actions: MessageActions) {
+  const seen = m ? hasFlag(m.flags, "\\Seen") : true;
+  const unreadIds = inFolder.filter((t) => t.id !== m?.id && !hasFlag(t.flags, "\\Seen")).map((t) => t.id);
+  useEffect(() => {
+    if (!m) return;
+    const read = [...(seen ? [] : [m.id]), ...unreadIds];
+    if (read.length) actions.setRead(read, true);
+  }, [m?.id, seen, unreadIds.join(",")]);
+}
+
+/**
+ * Where the open message is in the list behind it, and opening the newer or older one. It is the
+ * same list the page behind shows, so they follow it.
+ */
+function useListPager(mailboxId: string, slug: string, id: string, folders: Folder[]) {
+  const navigate = useNavigate();
+  const search = Route.useSearch();
+  const listFolder = findFolder(folders, slug);
+  const prefs = categoryPrefs.use();
+  const tabs = inboxTypePref.use() === "default" ? TAB_CATEGORIES.filter((c) => prefs.tabs.includes(c)) : [];
+  const params = listFolder ? listParams(listFolder, { q: search.q, category: search.category, tabs }) : { folder: "inbox" };
+  const list = useInfiniteQuery(messagesQuery(mailboxId, params));
+  const items = useMemo(() => list.data?.pages.flatMap((page) => page.items) ?? [], [list.data]);
+  const position = items.findIndex((item) => item.id === id);
+  const go = async (step: number) => {
+    let next = items[position + step];
+    if (!next && step > 0 && list.hasNextPage) {
+      const page = await list.fetchNextPage();
+      next = page.data?.pages.flatMap((part) => part.items)[position + step];
+    }
+    if (!next) return;
+    if (folders.some((f) => f.id === next.folder_id && f.role === "drafts")) {
+      void navigate({ to: "/mail/$mailboxId/compose", params: { mailboxId }, search: { draft: next.id } });
+    } else {
+      void navigate({ to: "/mail/$mailboxId/$folder/$messageId", params: { mailboxId, folder: slug, messageId: next.id }, search });
+    }
+  };
+  // A filtered list counts what it has loaded; a whole folder knows its size.
+  const counted = params.q || params.is || params.category;
+  const total = counted
+    ? `${items.length}${list.hasNextPage ? "+" : ""}`
+    : params.group
+      ? listCounts(listFolder).total
+      : (listFolder?.total ?? items.length);
+  const hasNext = !list.isFetchingNextPage && (items[position + 1] !== undefined || list.hasNextPage);
+  return { position, total, go, hasNext };
+}
+
+function ListPager({ pager }: { pager: ReturnType<typeof useListPager> }) {
+  if (pager.position < 0) return null;
+  return (
+    <div className="ml-auto flex items-center text-xs tabular-nums text-muted">
+      <span className="hidden pr-2 sm:inline">{pager.position + 1} of {pager.total}</span>
+      <IconButton round label="Previous message" disabled={!pager.position} onClick={() => void pager.go(-1)}><ChevronLeft className="size-5" /></IconButton>
+      <IconButton round label="Next message" disabled={!pager.hasNext} onClick={() => void pager.go(1)}><ChevronRight className="size-5" /></IconButton>
+    </div>
+  );
+}
+
+/** Above the open message: back to the list, and what to do with the conversation. `children` go at the end. */
+function ReaderToolbar({
+  mailboxId,
+  message: m,
+  folder,
+  folders,
+  ids,
+  actions,
+  close,
+  children,
+}: {
+  mailboxId: string;
+  message: MessageDetail;
+  folder: Folder | undefined;
+  folders: Folder[];
+  /** What the actions act on. */
+  ids: string[];
+  actions: MessageActions;
+  close: () => void;
+  children: ReactNode;
+}) {
+  const confirm = useConfirm();
+  const remove = async () => {
+    if (folder?.role === "trash") {
+      const ok = await confirm({
+        title: ids.length === 1 ? "Delete this message forever?" : `Delete these ${ids.length} messages forever?`,
+        description: "This cannot be undone.",
+        confirmLabel: "Delete forever",
+        danger: true,
+      });
+      if (!ok) return;
+    }
+    void actions.remove(ids, folder).then(close);
+  };
+  return (
+    <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-0.5 px-2 py-1">
+      <IconButton round label="Back to list" onClick={close}>
+        <ArrowLeft className="size-5" />
+      </IconButton>
+      {folder?.role !== "archive" && (
+        <IconButton round label="Archive (e)" onClick={() => void actions.archive(ids, folder).then(close)}>
+          <Archive className="size-5" />
+        </IconButton>
+      )}
+      {folder?.role === "junk" ? (
+        <NotJunkButton mailboxId={mailboxId} message={m} onDone={() => void actions.notJunk(ids).then(close)} />
+      ) : (
+        <IconButton round label="Move to Junk" onClick={() => void actions.junk(ids, folder).then(close)}>
+          <ShieldAlert className="size-5" />
+        </IconButton>
+      )}
+      <IconButton round label={folder?.role === "trash" ? "Delete forever" : "Delete (#)"} onClick={() => void remove()}>
+        <Trash2 className="size-5" />
+      </IconButton>
+      <MoveMenu folders={folders} exclude={m.folder_id} onPick={(f) => void actions.move(ids, f, { undoFrom: folder }).then(close)} />
+      <Separator />
+      <IconButton round
+        label="Mark as unread (u)"
+        onClick={() => {
+          actions.setRead([m.id], false);
+          close();
+        }}
+      >
+        <Mail className="size-5" />
+      </IconButton>
+      <MoreMenu mailboxId={mailboxId} message={m} />
+      {children}
+    </div>
+  );
+}
+
+/** Under the open message: Reply, Reply all when it went to others too, and Forward. */
+function ReplyBar({ message: m, compose }: { message: MessageDetail; compose: (mode: ComposeMode) => void }) {
+  return (
+    <div className="flex shrink-0 flex-wrap gap-2 border-t border-line px-3 py-3 sm:pl-[72px] print:hidden">
+      <ComposeButton icon={<Reply className="size-4" />} label="Reply" onClick={() => compose("reply")} />
+      {m.to.length + m.cc.length > 1 && (
+        <ComposeButton icon={<ReplyAll className="size-4" />} label="Reply all" onClick={() => compose("all")} />
+      )}
+      <ComposeButton icon={<Forward className="size-4" />} label="Forward" onClick={() => compose("forward")} />
     </div>
   );
 }

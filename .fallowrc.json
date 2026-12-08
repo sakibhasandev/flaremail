@@ -1,0 +1,11 @@
+{
+  "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+  // `pnpm dev:setup` (scripts/dev-setup.mjs) starts this with `node`, which fallow cannot follow.
+  "entry": ["scripts/dev-cloudflare.mjs"],
+  // The IMAP/POP proxy is Go, not a pnpm workspace.
+  "ignorePatterns": ["apps/proxy/**"],
+  "duplicates": {
+    // Generated: TanStack Router's route tree and `wrangler types`.
+    "ignore": ["apps/web/src/routeTree.gen.ts", "apps/worker/worker-configuration.d.ts"]
+  }
+}

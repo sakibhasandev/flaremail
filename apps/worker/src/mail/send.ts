@@ -146,12 +146,20 @@ function forBinding(a: EmailAddress): string | { email: string; name: string } {
   return a.name ? { email: a.address, name: a.name } : a.address;
 }
 
-export async function sendFields(
-  env: AppEnv,
-  mailbox: MailboxRow,
-  body: SendRequest,
-  opts: { idempotencyKey: string | null; defaultSaveCopy: boolean },
-): Promise<SendResult> {
+/** A JSON send's addresses, attachments and threading, checked. */
+interface Fields {
+  from: EmailAddress;
+  to: EmailAddress[];
+  cc: EmailAddress[];
+  bcc: EmailAddress[];
+  replyTo: EmailAddress | null;
+  /** Everyone it goes to, once each. */
+  recipients: string[];
+  attachments: ComposeAttachment[];
+  references: string[];
+}
+
+async function readFields(env: AppEnv, mailbox: MailboxRow, body: SendRequest): Promise<Fields> {
   if (typeof body.subject !== "string") throw badRequest("subject is required.");
   const fromInput = toAddressList([body.from])[0];
   if (!fromInput) throw badRequest("from is required.");
@@ -161,7 +169,14 @@ export async function sendFields(
   const bcc = toAddressList(body.bcc);
   const recipients = checkRecipients([...to, ...cc, ...bcc].map((a) => a.address));
   const replyTo = body.reply_to ? toAddressList([body.reply_to])[0]! : null;
-  const attachments: ComposeAttachment[] = (body.attachments ?? []).map((a) => {
+  const attachments = readAttachments(body.attachments);
+  const total = attachments.reduce((n, a) => n + a.content.length, 0) + (body.text?.length ?? 0) + (body.html?.length ?? 0);
+  if (total > MAX_MESSAGE_BYTES) throw new ApiError(413, "payload_too_large", "The message is larger than 25 MiB.");
+  return { from, to, cc, bcc, replyTo, recipients, attachments, references: referencesOf(body) };
+}
+
+function readAttachments(list: SendRequest["attachments"]): ComposeAttachment[] {
+  return (list ?? []).map((a) => {
     if (!a.filename || !a.content_type || typeof a.content !== "string") {
       throw badRequest("Each attachment needs filename, content_type and base64 content.");
     }
@@ -173,16 +188,83 @@ export async function sendFields(
       contentId: a.content_id,
     };
   });
-  const total = attachments.reduce((n, a) => n + a.content.length, 0) + (body.text?.length ?? 0) + (body.html?.length ?? 0);
-  if (total > MAX_MESSAGE_BYTES) throw new ApiError(413, "payload_too_large", "The message is larger than 25 MiB.");
+}
 
-  const domain = splitAddress(from.address)!.domain;
-  const messageId = newMessageId(domain);
-  const references = [...(body.references ?? []), ...(body.in_reply_to && !body.references?.includes(body.in_reply_to) ? [body.in_reply_to] : [])];
+/** The References header: the given list, ending with In-Reply-To when the list leaves it out. */
+function referencesOf(body: SendRequest): string[] {
+  const given = body.references ?? [];
+  return body.in_reply_to && !given.includes(body.in_reply_to) ? [...given, body.in_reply_to] : [...given];
+}
+
+/** The message as the Email Sending binding takes it. */
+function bindingMessage(f: Fields, body: SendRequest): EmailMessageBuilder {
+  const headers: Record<string, string> = {};
+  if (body.in_reply_to) headers["In-Reply-To"] = body.in_reply_to;
+  if (f.references.length) headers["References"] = f.references.join(" ");
+  const text = body.text ?? (body.html === undefined ? " " : undefined);
+  // At least one of to, cc and bcc is set (checkRecipients), which the builder type requires.
+  return {
+    from: forBinding(f.from),
+    ...(f.to.length ? { to: f.to.map(forBinding) } : {}),
+    ...(f.cc.length ? { cc: f.cc.map(forBinding) } : {}),
+    ...(f.bcc.length ? { bcc: f.bcc.map(forBinding) } : {}),
+    ...(f.replyTo ? { replyTo: forBinding(f.replyTo) } : {}),
+    subject: body.subject,
+    ...(text !== undefined ? { text } : {}),
+    ...(body.html !== undefined ? { html: body.html } : {}),
+    ...(Object.keys(headers).length ? { headers } : {}),
+    ...(f.attachments.length ? { attachments: f.attachments.map(bindingAttachment) } : {}),
+  } as EmailMessageBuilder;
+}
+
+function bindingAttachment(a: ComposeAttachment) {
+  return a.disposition === "inline" && a.contentId
+    ? { content: a.content, filename: a.filename, type: a.contentType, disposition: "inline" as const, contentId: a.contentId }
+    : { content: a.content, filename: a.filename, type: a.contentType, disposition: "attachment" as const };
+}
+
+/** Keeps a copy in Sent. The message has already gone, so a failure is logged rather than thrown. */
+async function keepSentCopy(
+  env: AppEnv,
+  mailboxId: string,
+  f: Fields,
+  body: SendRequest,
+  messageId: string,
+): Promise<AppendResult | null> {
+  try {
+    const raw = composeMessage({
+      from: f.from,
+      to: f.to,
+      cc: f.cc,
+      bcc: f.bcc,
+      replyTo: f.replyTo,
+      subject: body.subject,
+      text: body.text,
+      html: body.html,
+      inReplyTo: body.in_reply_to ?? null,
+      references: f.references,
+      attachments: f.attachments,
+      messageId,
+    });
+    return await saveCopy(env, mailboxId, raw);
+  } catch (err) {
+    console.error("Could not save the Sent copy", err);
+    return null;
+  }
+}
+
+export async function sendFields(
+  env: AppEnv,
+  mailbox: MailboxRow,
+  body: SendRequest,
+  opts: { idempotencyKey: string | null; defaultSaveCopy: boolean },
+): Promise<SendResult> {
+  const fields = await readFields(env, mailbox, body);
+  const messageId = newMessageId(splitAddress(fields.from.address)!.domain);
   const prepared: Prepared = {
     mailbox,
-    from,
-    recipients,
+    from: fields.from,
+    recipients: fields.recipients,
     subject: body.subject,
     idempotencyKey: opts.idempotencyKey,
     saveCopy: body.save_copy ?? opts.defaultSaveCopy,
@@ -192,65 +274,19 @@ export async function sendFields(
   if ("replay" in started) return started.replay;
 
   let cloudflareIds: string[];
-  let sentId = messageId;
+  let sentId: string;
   try {
-    const headers: Record<string, string> = {};
-    if (body.in_reply_to) headers["In-Reply-To"] = body.in_reply_to;
-    if (references.length) headers["References"] = references.join(" ");
-    const text = body.text ?? (body.html === undefined ? " " : undefined);
-    // At least one of to, cc and bcc is set (checkRecipients above), which the builder type requires.
-    const builder = {
-      from: forBinding(from),
-      ...(to.length ? { to: to.map(forBinding) } : {}),
-      ...(cc.length ? { cc: cc.map(forBinding) } : {}),
-      ...(bcc.length ? { bcc: bcc.map(forBinding) } : {}),
-      ...(replyTo ? { replyTo: forBinding(replyTo) } : {}),
-      subject: body.subject,
-      ...(text !== undefined ? { text } : {}),
-      ...(body.html !== undefined ? { html: body.html } : {}),
-      ...(Object.keys(headers).length ? { headers } : {}),
-      ...(attachments.length
-        ? {
-            attachments: attachments.map((a) =>
-              a.disposition === "inline" && a.contentId
-                ? { content: a.content, filename: a.filename, type: a.contentType, disposition: "inline" as const, contentId: a.contentId }
-                : { content: a.content, filename: a.filename, type: a.contentType, disposition: "attachment" as const },
-            ),
-          }
-        : {}),
-    } as EmailMessageBuilder;
-    const result = await env.EMAIL.send(builder);
+    const result = await env.EMAIL.send(bindingMessage(fields, body));
     cloudflareIds = [result.messageId];
     // Email Sending writes its own Message-ID. The Sent copy carries the same one, so replies thread with it.
     sentId = parseMessageIds(result.messageId)[0] ?? messageId;
   } catch (err) {
-    await mailboxStub(env, mailbox.id).failSend(started.outboundId, recipients.length);
+    await mailboxStub(env, mailbox.id).failSend(started.outboundId, fields.recipients.length);
     throw sendingError(err);
   }
 
   // The message is sent. Failures below must not turn into an error that makes the client send again.
-  let sentCopy: AppendResult | null = null;
-  if (prepared.saveCopy) {
-    try {
-      const raw = composeMessage({
-        from,
-        to,
-        cc,
-        bcc,
-        replyTo,
-        subject: body.subject,
-        text: body.text,
-        html: body.html,
-        inReplyTo: body.in_reply_to ?? null,
-        references,
-        attachments,
-        messageId: sentId,
-      });
-      sentCopy = await saveCopy(env, mailbox.id, raw);
-    } catch (err) {
-      console.error("Could not save the Sent copy", err);
-    }
-  }
+  const sentCopy = prepared.saveCopy ? await keepSentCopy(env, mailbox.id, fields, body, sentId) : null;
   await afterSend(env, mailbox.id, {
     draftId: body.draft_id,
     replyToMessageId: body.reply_to_message_id,

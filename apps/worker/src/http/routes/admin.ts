@@ -45,7 +45,6 @@ import {
   setMailboxUsers,
   setUserAccess,
   toAddress,
-  toDomain,
   toUsers,
   updateDomain,
   type AddressRow,
@@ -64,7 +63,7 @@ import {
 import { isValidDomain, normalizeDomain, splitAddress } from "../../lib/address";
 import { randomId } from "../../lib/crypto";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
-import { optionalNumber, readJson, requireString, stringArray, type HonoEnv } from "../util";
+import { optionalNumber, readJson, requireString, stringArray, type Ctx, type HonoEnv } from "../util";
 
 export const adminRoutes = new Hono<HonoEnv>();
 
@@ -84,6 +83,41 @@ async function addressOr404(env: AppEnv, idOrAddress: string): Promise<AddressRo
   } else row = await getAddress(env.DB, idOrAddress);
   if (!row) throw notFound("Address");
   return row;
+}
+
+/** The address in the path, when the signed-in person is an admin of its domain. */
+async function managedAddress(c: Ctx): Promise<AddressRow> {
+  const row = await addressOr404(c.env, c.req.param("address")!);
+  await requireDomainAdmin(c.env, c.get("auth"), row.domain_id);
+  return row;
+}
+
+/** The ID of the mailbox in the path, when the signed-in person manages it. Others get a 404. */
+async function managedMailbox(c: Ctx): Promise<string> {
+  const id = c.req.param("mailbox")!;
+  if (!(await getMailbox(c.env.DB, id)) || !(await canManageMailbox(c.env, c.get("auth"), id))) throw notFound("Mailbox");
+  return id;
+}
+
+/** A requested new address, on a domain the signed-in person administers, that no one has yet. */
+async function newAddress(env: AppEnv, auth: AuthContext, value: unknown): Promise<{ local: string; domain: DomainRow }> {
+  const parts = splitAddress(requireString(value, "address", 320));
+  if (!parts) throw badRequest("Invalid address.");
+  validLocalPart(parts.local);
+  const domain = await getDomain(env.DB, parts.domain);
+  if (!domain) throw badRequest(`${parts.domain} is not a flaremail domain. Add it first.`);
+  await requireDomainAdmin(env, auth, domain.id);
+  if (await findAddress(env.DB, parts.local, parts.domain)) throw conflict(`${parts.local}@${parts.domain} already exists.`);
+  return { local: parts.local, domain };
+}
+
+/**
+ * Routes a new address to this Worker, when its domain is below its zone's apex. The zone's
+ * catch-all covers the apex domain's addresses, so those need no rule of their own.
+ */
+async function addressRule(env: AppEnv, domain: DomainRow, local: string): Promise<string | null> {
+  if (!domain.zone_name || domain.zone_name === domain.name) return null;
+  return createAddressRule(env, domain, `${local}@${domain.name}`);
 }
 
 /** Domain admins may point addresses only at mailboxes they already manage, so they cannot take over others. */
@@ -219,13 +253,7 @@ adminRoutes.post("/mailboxes", async (c) => {
   const auth = c.get("auth");
   const body = await readJson<CreateMailboxRequest>(c);
   const displayName = requireString(body.display_name, "display_name", 200);
-  const parts = splitAddress(requireString(body.address, "address", 320));
-  if (!parts) throw badRequest("Invalid address.");
-  validLocalPart(parts.local);
-  const domain = await getDomain(c.env.DB, parts.domain);
-  if (!domain) throw badRequest(`${parts.domain} is not a flaremail domain. Add it first.`);
-  await requireDomainAdmin(c.env, auth, domain.id);
-  if (await findAddress(c.env.DB, parts.local, parts.domain)) throw conflict(`${parts.local}@${parts.domain} already exists.`);
+  const { local, domain } = await newAddress(c.env, auth, body.address);
   // What the request leaves out comes from the deployment's defaults.
   const defaults = (await getConfig(c.env)).defaults;
   const givenQuota = optionalNumber(body.quota_bytes, "quota_bytes");
@@ -236,9 +264,7 @@ adminRoutes.post("/mailboxes", async (c) => {
 
   const mailboxId = randomId("mbx");
   const now = Date.now();
-  const ruleId = domain.zone_name && domain.zone_name !== domain.name
-    ? await createAddressRule(c.env, domain, `${parts.local}@${parts.domain}`)
-    : null;
+  const ruleId = await addressRule(c.env, domain, local);
   await c.env.DB.prepare(
     "INSERT INTO mailboxes (id, display_name, status, quota_bytes, daily_send_limit, created_at) VALUES (?, ?, 'active', ?, ?, ?)",
   )
@@ -246,7 +272,7 @@ adminRoutes.post("/mailboxes", async (c) => {
     .run();
   await insertAddress(
     c.env.DB,
-    { id: randomId("adr"), local_part: parts.local, domain_id: domain.id, routing_rule_id: ruleId, created_at: now },
+    { id: randomId("adr"), local_part: local, domain_id: domain.id, routing_rule_id: ruleId, created_at: now },
     [mailboxId],
   );
   if (userIds.length) await setMailboxUsers(c.env.DB, mailboxId, userIds);
@@ -268,9 +294,7 @@ adminRoutes.get("/mailboxes/:mailbox", async (c) => {
 });
 
 adminRoutes.patch("/mailboxes/:mailbox", async (c) => {
-  const auth = c.get("auth");
-  const id = c.req.param("mailbox");
-  if (!(await getMailbox(c.env.DB, id)) || !(await canManageMailbox(c.env, auth, id))) throw notFound("Mailbox");
+  const id = await managedMailbox(c);
   const body = await readJson<UpdateMailboxRequest>(c);
   const sets: string[] = [];
   const args: (string | number | null)[] = [];
@@ -303,9 +327,7 @@ adminRoutes.patch("/mailboxes/:mailbox", async (c) => {
 });
 
 adminRoutes.delete("/mailboxes/:mailbox", async (c) => {
-  const auth = c.get("auth");
-  const id = c.req.param("mailbox");
-  if (!(await getMailbox(c.env.DB, id)) || !(await canManageMailbox(c.env, auth, id))) throw notFound("Mailbox");
+  const id = await managedMailbox(c);
   // Addresses that pointed only at this mailbox go with it.
   const addresses = await listAddresses(c.env.DB, { mailboxId: id });
   for (const a of addresses) {
@@ -344,23 +366,15 @@ adminRoutes.get("/addresses", async (c) => {
 adminRoutes.post("/addresses", async (c) => {
   const auth = c.get("auth");
   const body = await readJson<CreateAddressRequest>(c);
-  const parts = splitAddress(requireString(body.address, "address", 320));
-  if (!parts) throw badRequest("Invalid address.");
-  validLocalPart(parts.local);
-  const domain = await getDomain(c.env.DB, parts.domain);
-  if (!domain) throw badRequest(`${parts.domain} is not a flaremail domain.`);
-  await requireDomainAdmin(c.env, auth, domain.id);
-  if (await findAddress(c.env.DB, parts.local, parts.domain)) throw conflict(`${parts.local}@${parts.domain} already exists.`);
+  const { local, domain } = await newAddress(c.env, auth, body.address);
   const mailboxIds = [...new Set(stringArray(body.mailbox_ids, "mailbox_ids"))];
   if (mailboxIds.length === 0) throw badRequest("mailbox_ids must name at least one mailbox.");
   await checkTargets(c.env, auth, mailboxIds);
-  const ruleId = domain.zone_name && domain.zone_name !== domain.name
-    ? await createAddressRule(c.env, domain, `${parts.local}@${parts.domain}`)
-    : null;
+  const ruleId = await addressRule(c.env, domain, local);
   const id = randomId("adr");
   await insertAddress(
     c.env.DB,
-    { id, local_part: parts.local, domain_id: domain.id, routing_rule_id: ruleId, created_at: Date.now() },
+    { id, local_part: local, domain_id: domain.id, routing_rule_id: ruleId, created_at: Date.now() },
     mailboxIds,
   );
   const row = (await getAddress(c.env.DB, id))!;
@@ -369,8 +383,7 @@ adminRoutes.post("/addresses", async (c) => {
 
 adminRoutes.patch("/addresses/:address", async (c) => {
   const auth = c.get("auth");
-  const row = await addressOr404(c.env, c.req.param("address"));
-  await requireDomainAdmin(c.env, auth, row.domain_id);
+  const row = await managedAddress(c);
   const body = await readJson<UpdateAddressRequest>(c);
   const mailboxIds = [...new Set(stringArray(body.mailbox_ids, "mailbox_ids"))];
   if (mailboxIds.length === 0) throw badRequest("mailbox_ids must name at least one mailbox.");
@@ -380,9 +393,7 @@ adminRoutes.patch("/addresses/:address", async (c) => {
 });
 
 adminRoutes.delete("/addresses/:address", async (c) => {
-  const auth = c.get("auth");
-  const row = await addressOr404(c.env, c.req.param("address"));
-  await requireDomainAdmin(c.env, auth, row.domain_id);
+  const row = await managedAddress(c);
   const domain = await getDomain(c.env.DB, row.domain_id);
   if (domain && row.routing_rule_id) await deleteAddressRule(c.env, domain, row.routing_rule_id);
   await c.env.DB.prepare("DELETE FROM addresses WHERE id = ?").bind(row.id).run();

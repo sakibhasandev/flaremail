@@ -1,14 +1,13 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Smartphone } from "../../components/icons";
 import type { CreateAppPasswordResponse } from "@flaremail/api";
-import { api } from "../../lib/api";
-import { appPasswordsQuery, keys, meQuery } from "../../lib/queries";
+import { useCreateCredential, useDeleteCredential } from "../../lib/credentials";
+import { appPasswordsQuery, meQuery } from "../../lib/queries";
 import { relativeTime } from "../../lib/format";
 import {
   Button,
-  Card,
   cx,
   Dialog,
   EmptyState,
@@ -19,13 +18,12 @@ import {
   Input,
   Item,
   ItemList,
-  Loading,
   Notice,
   PageHeader,
+  QueryList,
   SecretField,
   Select,
   useConfirm,
-  useToast,
 } from "../../components/ui";
 
 export const Route = createFileRoute("/settings/app-passwords")({
@@ -36,17 +34,8 @@ function AppPasswords() {
   const { data: me } = useSuspenseQuery(meQuery);
   const list = useQuery(appPasswordsQuery);
   const [creating, setCreating] = useState(false);
-  const qc = useQueryClient();
-  const toast = useToast();
   const confirm = useConfirm();
-  const revoke = useMutation({
-    mutationFn: (id: string) => api(`/v1/app-passwords/${id}`, { method: "DELETE" }),
-    onSuccess: () => {
-      toast.info("App password revoked. Apps using it are signed out within minutes.");
-      void qc.invalidateQueries({ queryKey: keys.credentials });
-    },
-    onError: (e) => toast.error(e),
-  });
+  const revoke = useDeleteCredential("app-passwords", "App password revoked. Apps using it are signed out within minutes.");
   const mailboxName = (id: string) => {
     const m = me.mailboxes.find((x) => x.id === id);
     return m ? `${m.display_name} (${m.addresses[0] ?? ""})` : "A mailbox you can no longer open";
@@ -67,52 +56,53 @@ function AppPasswords() {
       />
       {me.credential !== "access" ? (
         <Notice>App passwords belong to people signed in to the web inbox.</Notice>
-      ) : list.isPending ? (
-        <Loading />
-      ) : list.isError ? (
-        <ErrorBox error={list.error} />
-      ) : list.data.length === 0 ? (
-        <Card>
-          <EmptyState icon={<Smartphone className="size-8" />} title="No app passwords">
-            Create one for each app or device, so you can revoke one without affecting the others.
-          </EmptyState>
-        </Card>
       ) : (
-        <ItemList label="App passwords">
-          {list.data.map((p) => (
-            <Item
-              key={p.id}
-              leading={
-                <IconTile>
-                  <Smartphone />
-                </IconTile>
-              }
-              title={p.label}
-              details={[
-                mailboxName(p.mailbox_id),
-                `Created ${relativeTime(p.created_at)}`,
-                p.last_used_at ? `Last used ${relativeTime(p.last_used_at)}` : "Never used",
-              ]}
-              trailing={
-                <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={async () => {
-                      const ok = await confirm({
-                        title: `Revoke “${p.label}”?`,
-                        description: "Apps using it will stop working.",
-                        confirmLabel: "Revoke password",
-                        danger: true,
-                      });
-                      if (ok) revoke.mutate(p.id);
-                    }}
-                  >
-                    Revoke
-                  </Button>
-              }
-            />
-          ))}
-        </ItemList>
+        <QueryList
+          query={list}
+          empty={
+            <EmptyState icon={<Smartphone className="size-8" />} title="No app passwords">
+              Create one for each app or device, so you can revoke one without affecting the others.
+            </EmptyState>
+          }
+        >
+          {(items) => (
+            <ItemList label="App passwords">
+              {items.map((p) => (
+                <Item
+                  key={p.id}
+                  leading={
+                    <IconTile>
+                      <Smartphone />
+                    </IconTile>
+                  }
+                  title={p.label}
+                  details={[
+                    mailboxName(p.mailbox_id),
+                    `Created ${relativeTime(p.created_at)}`,
+                    p.last_used_at ? `Last used ${relativeTime(p.last_used_at)}` : "Never used",
+                  ]}
+                  trailing={
+                    <Button
+                        size="sm"
+                        variant="danger"
+                        onClick={async () => {
+                          const ok = await confirm({
+                            title: `Revoke “${p.label}”?`,
+                            description: "Apps using it will stop working.",
+                            confirmLabel: "Revoke password",
+                            danger: true,
+                          });
+                          if (ok) revoke.mutate(p.id);
+                        }}
+                      >
+                        Revoke
+                      </Button>
+                  }
+                />
+              ))}
+            </ItemList>
+          )}
+        </QueryList>
       )}
       <CreateDialog open={creating} onClose={() => setCreating(false)} />
     </>
@@ -123,12 +113,7 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
   const { data: me } = useSuspenseQuery(meQuery);
   const [mailboxId, setMailboxId] = useState(me.mailboxes[0]?.id ?? "");
   const [label, setLabel] = useState("");
-  const qc = useQueryClient();
-  const create = useMutation({
-    mutationFn: () =>
-      api<CreateAppPasswordResponse>("/v1/app-passwords", { method: "POST", body: { mailbox_id: mailboxId, label: label.trim() } }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.credentials }),
-  });
+  const create = useCreateCredential<CreateAppPasswordResponse>("app-passwords", () => ({ mailbox_id: mailboxId, label: label.trim() }));
   // Cleared once the dialog has closed, so it does not change while fading out.
   const reset = () => {
     create.reset();

@@ -1,15 +1,16 @@
 // Setting a domain up through the Cloudflare API, answered by a stub: what
 // flaremail asks Cloudflare for, for a zone's own domain and for a subdomain.
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import type { AppEnv } from "../src/env";
 import type { DomainRow } from "../src/directory/directory";
 import { invalidateConfig } from "../src/config";
 import { runDomainSetup } from "../src/cloudflare/setup";
+import { cfError, ok, stubCloudflare, type CloudflareCall } from "./helpers";
 
 const withToken = { ...(env as unknown as AppEnv), FLAREMAIL_CF_API_TOKEN: "cf-token", CF_ACCOUNT_ID: "acc_1" };
-const calls: { method: string; path: string; body: unknown }[] = [];
+const calls: CloudflareCall[] = [];
 
 interface Subscription {
   id: string;
@@ -37,22 +38,14 @@ const subscription = (over: Partial<Subscription>): Subscription => ({
   events: ALL_EVENTS,
   ...over,
 });
-const ok = (result: unknown) => Response.json({ success: true, errors: [], result });
 
-function cloudflare(method: string, path: string, body: unknown): Response {
-  if (method === "GET" && path === "/zones?name=example.com") {
-    return ok([{ id: "zone_1", name: "example.com", status: "active", account: { id: "acc_1", name: "Acme" } }]);
-  }
-  if (method === "GET" && path.startsWith("/zones?name=")) return ok([]);
+stubCloudflare(calls, (method, path, body) => {
   if (method === "GET" && path.includes("/dns_records")) return ok([]);
   if (method === "POST" && path === "/zones/zone_1/email/routing/dns") {
     // As Cloudflare answers: `name` may only name a subdomain.
     const name = (body as { name?: string } | undefined)?.name;
     if (name !== undefined && !name.endsWith(".example.com")) {
-      return Response.json(
-        { success: false, errors: [{ code: 2007, message: "Invalid Input: must be a subdomains of example.com" }], result: null },
-        { status: 400 },
-      );
+      return cfError(400, { code: 2007, message: "Invalid Input: must be a subdomains of example.com" });
     }
     return ok([]);
   }
@@ -60,11 +53,11 @@ function cloudflare(method: string, path: string, body: unknown): Response {
     // The account's only Worker is "flaremail".
     const worker = (body as { actions: { value: string[] }[] }).actions[0]!.value[0];
     if (worker === "flaremail") return ok({});
-    return Response.json({ success: false, errors: [{ code: 2020, message: "Invalid rule operation" }], result: null }, { status: 400 });
+    return cfError(400, { code: 2020, message: "Invalid rule operation" });
   }
   if (method === "GET" && path === "/accounts/acc_1/workers/scripts/flaremail/settings") return ok({ bindings: [] });
   if (method === "GET" && path.startsWith("/accounts/acc_1/workers/scripts/")) {
-    return Response.json({ success: false, errors: [{ code: 10007, message: "This Worker does not exist on your account." }], result: null }, { status: 404 });
+    return cfError(404, { code: 10007, message: "This Worker does not exist on your account." });
   }
   if (method === "POST" && path === "/zones/zone_1/email/sending/subdomains") return ok({ id: "sub_1" });
   if (method === "PATCH" && path === "/zones/zone_1/email/sending/subdomains/sub_1") return ok({});
@@ -73,7 +66,7 @@ function cloudflare(method: string, path: string, body: unknown): Response {
   }
   if (method === "GET" && path === "/accounts/acc_1/queues/q_other") return ok({ queue_id: "q_other" });
   if (method === "GET" && path.startsWith("/accounts/acc_1/queues/")) {
-    return Response.json({ success: false, errors: [{ code: 11000, message: "Queue does not exist" }], result: null }, { status: 404 });
+    return cfError(404, { code: 11000, message: "Queue does not exist" });
   }
   if (path.startsWith("/accounts/acc_1/event_subscriptions/subscriptions")) {
     if (method === "GET") return ok(path.includes("page=1&") ? subscriptions : []);
@@ -81,10 +74,7 @@ function cloudflare(method: string, path: string, body: unknown): Response {
       // As Cloudflare answers: one subscription per domain.
       const domain = (body as { source: { domain: string } }).source.domain;
       if (subscriptions.some((s) => s.source.domain === domain)) {
-        return Response.json(
-          { success: false, errors: [{ message: "We currently do not support multiple subscriptions on the same resource." }], result: null },
-          { status: 400 },
-        );
+        return cfError(400, { message: "We currently do not support multiple subscriptions on the same resource." });
       }
       return ok({ id: "sub_new" });
     }
@@ -95,27 +85,7 @@ function cloudflare(method: string, path: string, body: unknown): Response {
     }
     if (method === "PATCH") return ok({});
   }
-  return Response.json({ success: false, errors: [{ code: 7003, message: `stub: no route ${method} ${path}` }], result: null }, { status: 404 });
-}
-
-beforeAll(() => {
-  invalidateConfig();
-  const real = globalThis.fetch;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const req = new Request(input, init);
-    const url = new URL(req.url);
-    if (url.hostname !== "api.cloudflare.com") return real(input, init);
-    const path = url.pathname.replace("/client/v4", "") + url.search;
-    const text = await req.text();
-    const body = text ? JSON.parse(text) : undefined;
-    calls.push({ method: req.method, path, body });
-    return cloudflare(req.method, path, body);
-  });
-});
-
-afterAll(() => {
-  vi.restoreAllMocks();
-  invalidateConfig();
+  return undefined;
 });
 
 const domain = (name: string): DomainRow => ({

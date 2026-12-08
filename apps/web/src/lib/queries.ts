@@ -1,7 +1,7 @@
 // TanStack Query definitions for every API read the web inbox makes, and the
 // keys that live updates and mutations invalidate.
 
-import { infiniteQueryOptions, queryOptions } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions, useQueryClient } from "@tanstack/react-query";
 import type {
   Address,
   ApiKey,
@@ -40,6 +40,15 @@ export const keys = {
   admin: ["admin"] as const,
   credentials: ["credentials"] as const,
 };
+
+/** Refetches what a change to mailboxes, addresses or people touches: the admin lists, and the signed-in person's own mailboxes. */
+export function useRefreshAdmin(): () => void {
+  const qc = useQueryClient();
+  return () => {
+    void qc.invalidateQueries({ queryKey: keys.admin });
+    void qc.invalidateQueries({ queryKey: keys.me });
+  };
+}
 
 const mbPath = (mb: string) => `/v1/mailboxes/${encodeURIComponent(mb)}`;
 

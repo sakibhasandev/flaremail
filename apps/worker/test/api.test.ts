@@ -20,17 +20,13 @@ import type {
   SessionResponse,
   UnsubscribeResult,
 } from "@flaremail/api";
-import { api, deliver, json, mime, textMessage, web } from "./helpers";
+import { aliceMailbox, api, deliver, json, mime, textMessage, web } from "./helpers";
 
 let mailbox: Mailbox;
 let me: Me;
 
 beforeAll(async () => {
-  me = await json<Me>(web("/v1/me"));
-  await json(web("/v1/domains", { method: "POST", body: { name: "example.com", mode: "manual" } }));
-  mailbox = await json<Mailbox>(
-    web("/v1/mailboxes", { method: "POST", body: { display_name: "Alice", address: "alice@example.com", user_ids: [me.user!.id] } }),
-  );
+  ({ me, mailbox } = await aliceMailbox());
 });
 
 const mb = () => `/v1/mailboxes/${mailbox.id}`;

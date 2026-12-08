@@ -9,7 +9,7 @@ import type { AppEnv } from "../env";
 import { getConfig, saveSettings, SETTING } from "../config";
 import { listUserRows } from "../directory/directory";
 import { ApiError, badRequest, notConfigured } from "../lib/errors";
-import { accountId, cf, CloudflareApiError, findZone, withWorkerName, workerName } from "./api";
+import { accountId, cf, CloudflareApiError, findZone, withWorkerName, workerName, type Zone } from "./api";
 
 export const ACCESS_APP_NAME = "flaremail";
 const POLICY_NAME = "flaremail people";
@@ -105,6 +105,42 @@ interface WorkerDomain {
   zone_id: string;
 }
 
+/** What checking a hostname finds out, filled in as it goes. */
+interface HostnameFindings {
+  zone_name: string | null;
+  zone_id: string | null;
+  problems: string[];
+}
+
+/**
+ * The active zone in this account that a hostname is in, noted in `out`, and the Worker the
+ * hostname already serves, if any. Null, with the reason in `out.problems`, when there is no such zone.
+ */
+export async function hostnameZone(
+  env: AppEnv,
+  hostname: string,
+  out: HostnameFindings,
+): Promise<{ zone: Zone; served: WorkerDomain | undefined } | null> {
+  const zone = await findZone(env, hostname);
+  if (!zone) {
+    out.problems.push(`No zone in this Cloudflare account contains ${hostname}.`);
+    return null;
+  }
+  out.zone_name = zone.name;
+  out.zone_id = zone.id;
+  if (zone.status !== "active") {
+    out.problems.push(`The zone ${zone.name} is ${zone.status}, not active.`);
+    return null;
+  }
+  const account = await requireAccount(env);
+  const domains = await cf<WorkerDomain[]>(
+    env,
+    "GET",
+    `/accounts/${account}/workers/domains?hostname=${encodeURIComponent(hostname)}`,
+  );
+  return { zone, served: domains.find((d) => d.hostname === hostname) };
+}
+
 export interface HostnameCheck {
   hostname: string;
   zone_name: string | null;
@@ -121,28 +157,12 @@ export async function checkWebHostname(env: AppEnv, hostname: string): Promise<H
     out.problems.push("Cloudflare Access can only protect a hostname on one of your own domains, not workers.dev.");
     return out;
   }
-  const zone = await findZone(env, hostname);
-  if (!zone) {
-    out.problems.push(`No zone in this Cloudflare account contains ${hostname}.`);
-    return out;
-  }
-  out.zone_name = zone.name;
-  out.zone_id = zone.id;
-  if (zone.status !== "active") {
-    out.problems.push(`The zone ${zone.name} is ${zone.status}, not active.`);
-    return out;
-  }
-  const account = await requireAccount(env);
-  const worker = await workerName(env);
-  const attached = await cf<WorkerDomain[]>(
-    env,
-    "GET",
-    `/accounts/${account}/workers/domains?hostname=${encodeURIComponent(hostname)}`,
-  );
-  const mine = attached.find((d) => d.hostname === hostname);
-  if (mine) {
-    if (mine.service === worker) out.attached = true;
-    else out.problems.push(`${hostname} already serves the ${mine.service} Worker.`);
+  const found = await hostnameZone(env, hostname, out);
+  if (!found) return out;
+  const { zone, served } = found;
+  if (served) {
+    if (served.service === (await workerName(env))) out.attached = true;
+    else out.problems.push(`${hostname} already serves the ${served.service} Worker.`);
     return out;
   }
   const records = await cf<DnsRecord[]>(

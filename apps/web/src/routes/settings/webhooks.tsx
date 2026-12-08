@@ -1,15 +1,14 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { Webhook as WebhookIcon } from "../../components/icons";
 import { WEBHOOK_EVENT_TYPES, type CreateWebhookResponse, type WebhookEventType } from "@flaremail/api";
-import { api } from "../../lib/api";
-import { keys, webhooksQuery } from "../../lib/queries";
+import { useCreateCredential, useDeleteCredential } from "../../lib/credentials";
+import { webhooksQuery } from "../../lib/queries";
 import { relativeTime } from "../../lib/format";
 import { scopeLabel, useScopeOptions } from "../../lib/scopes";
 import {
   Button,
-  Card,
   CheckboxList,
   Dialog,
   EmptyState,
@@ -19,14 +18,13 @@ import {
   Input,
   Item,
   ItemList,
-  Loading,
   Notice,
   PageHeader,
+  QueryList,
   SecretField,
   Select,
   Tip,
   useConfirm,
-  useToast,
 } from "../../components/ui";
 
 export const Route = createFileRoute("/settings/webhooks")({
@@ -45,14 +43,8 @@ function Webhooks() {
   const list = useQuery(webhooksQuery);
   const options = useScopeOptions();
   const [creating, setCreating] = useState(false);
-  const qc = useQueryClient();
-  const toast = useToast();
   const confirm = useConfirm();
-  const remove = useMutation({
-    mutationFn: (id: string) => api(`/v1/webhooks/${id}`, { method: "DELETE" }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.credentials }),
-    onError: (e) => toast.error(e),
-  });
+  const remove = useDeleteCredential("webhooks");
   return (
     <>
       <PageHeader
@@ -64,57 +56,56 @@ function Webhooks() {
           </Button>
         }
       />
-      {list.isPending ? (
-        <Loading />
-      ) : list.isError ? (
-        <ErrorBox error={list.error} />
-      ) : list.data.length === 0 ? (
-        <Card>
+      <QueryList
+        query={list}
+        empty={
           <EmptyState icon={<WebhookIcon className="size-8" />} title="No webhooks">
             Add one to have your own service told about new mail and delivery results as they happen.
           </EmptyState>
-        </Card>
-      ) : (
-        <ItemList label="Webhooks">
-          {list.data.map((w) => (
-            <Item
-              key={w.id}
-              leading={
-                <IconTile>
-                  <WebhookIcon />
-                </IconTile>
-              }
-              title={<span className="font-mono text-[13px] font-normal break-all">{w.url}</span>}
-              details={[
-                scopeLabel(options, w.scope_type, w.scope_id),
-                <Tip label={w.events.map((e) => EVENT_LABELS[e]).join(", ")}>
-                  <span tabIndex={0} className="cursor-default underline decoration-dotted underline-offset-2">
-                    {w.events.length === 1 ? w.events[0] : `${w.events.length} events`}
-                  </span>
-                </Tip>,
-                `Created ${relativeTime(w.created_at)}`,
-              ]}
-              trailing={
-                <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={async () => {
-                      const ok = await confirm({
-                        title: "Delete this webhook?",
-                        description: `flaremail stops calling ${w.url}.`,
-                        confirmLabel: "Delete webhook",
-                        danger: true,
-                      });
-                      if (ok) remove.mutate(w.id);
-                    }}
-                  >
-                    Delete
-                  </Button>
-              }
-            />
-          ))}
-        </ItemList>
-      )}
+        }
+      >
+        {(items) => (
+          <ItemList label="Webhooks">
+            {items.map((w) => (
+              <Item
+                key={w.id}
+                leading={
+                  <IconTile>
+                    <WebhookIcon />
+                  </IconTile>
+                }
+                title={<span className="font-mono text-[13px] font-normal break-all">{w.url}</span>}
+                details={[
+                  scopeLabel(options, w.scope_type, w.scope_id),
+                  <Tip label={w.events.map((e) => EVENT_LABELS[e]).join(", ")}>
+                    <span tabIndex={0} className="cursor-default underline decoration-dotted underline-offset-2">
+                      {w.events.length === 1 ? w.events[0] : `${w.events.length} events`}
+                    </span>
+                  </Tip>,
+                  `Created ${relativeTime(w.created_at)}`,
+                ]}
+                trailing={
+                  <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={async () => {
+                        const ok = await confirm({
+                          title: "Delete this webhook?",
+                          description: `flaremail stops calling ${w.url}.`,
+                          confirmLabel: "Delete webhook",
+                          danger: true,
+                        });
+                        if (ok) remove.mutate(w.id);
+                      }}
+                    >
+                      Delete
+                    </Button>
+                }
+              />
+            ))}
+          </ItemList>
+        )}
+      </QueryList>
       <CreateWebhookDialog open={creating} onClose={() => setCreating(false)} />
     </>
   );
@@ -125,16 +116,13 @@ function CreateWebhookDialog({ open, onClose }: { open: boolean; onClose: () => 
   const [url, setUrl] = useState("");
   const [scope, setScope] = useState("");
   const [events, setEvents] = useState<WebhookEventType[]>(["message.received"]);
-  const qc = useQueryClient();
   const chosen = options.find((o) => o.value === scope) ?? options[0];
-  const create = useMutation({
-    mutationFn: () =>
-      api<CreateWebhookResponse>("/v1/webhooks", {
-        method: "POST",
-        body: { url: url.trim(), scope_type: chosen!.scope_type, scope_id: chosen!.scope_id, events },
-      }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.credentials }),
-  });
+  const create = useCreateCredential<CreateWebhookResponse>("webhooks", () => ({
+    url: url.trim(),
+    scope_type: chosen!.scope_type,
+    scope_id: chosen!.scope_id,
+    events,
+  }));
   // Cleared once the dialog has closed, so it does not change while fading out.
   const reset = () => {
     create.reset();

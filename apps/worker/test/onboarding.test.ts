@@ -2,8 +2,7 @@
 // API answered by a stub. Storage is shared by the tests in this file, so they
 // build on each other: connect, set up, finish.
 
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import type {
   DeploymentDefaults,
@@ -13,14 +12,12 @@ import type {
   OnboardingStepResult,
   User,
 } from "@flaremail/api";
-import { app } from "../src/http/app";
 import type { AppEnv } from "../src/env";
-import { invalidateConfig } from "../src/config";
+import { ACCOUNT, EXAMPLE_ZONE, fetchApp, json, jsonBody, ok, stubCloudflare, type CloudflareCall } from "./helpers";
 
 // Renamed when deployed, as the Deploy button allows.
 const HOST = "https://flaremail-demo.acme.workers.dev";
 const TOKEN = "cf-token-for-tests";
-const ACCOUNT = "acc_1";
 const withToken = { ...(env as unknown as AppEnv), FLAREMAIL_CF_API_TOKEN: TOKEN, WEB_HOSTNAME: "", DEV_AUTH_EMAIL: undefined };
 
 let cookie = "";
@@ -34,47 +31,16 @@ async function call(
   if (c) headers.Cookie = c;
   const origin = init.origin === undefined ? HOST : init.origin;
   if (origin) headers.Origin = origin;
-  let body: BodyInit | undefined;
-  if (init.body !== undefined) {
-    headers["Content-Type"] = "application/json";
-    body = JSON.stringify(init.body);
-  }
-  const ctx = createExecutionContext();
-  const res = await app.fetch(
-    new Request(`${init.host ?? HOST}${path}`, { method: init.method ?? "GET", headers, body, redirect: "manual" }),
-    withToken,
-    ctx,
-  );
-  await waitOnExecutionContext(ctx);
-  return res;
-}
-
-async function json<T>(res: Response | Promise<Response>): Promise<T> {
-  const r = await res;
-  const text = await r.text();
-  if (!r.ok) throw new Error(`${r.status}: ${text}`);
-  return JSON.parse(text) as T;
+  const body = jsonBody(headers, init.body);
+  return fetchApp(new Request(`${init.host ?? HOST}${path}`, { method: init.method ?? "GET", headers, body, redirect: "manual" }), withToken);
 }
 
 // ---------------------------------------------------------------- the Cloudflare API stub
 
-interface Call {
-  method: string;
-  path: string;
-  body: unknown;
-}
-const calls: Call[] = [];
-const ok = (result: unknown) => Response.json({ success: true, errors: [], result });
+const calls: CloudflareCall[] = [];
 
-function cloudflare(method: string, path: string): Response {
-  if (method === "GET" && path.startsWith("/accounts?")) return ok([{ id: ACCOUNT, name: "Acme" }]);
-  if (method === "GET" && path.startsWith("/zones?name=example.com")) {
-    return ok([{ id: "zone_1", name: "example.com", status: "active", account: { id: ACCOUNT, name: "Acme" } }]);
-  }
-  if (method === "GET" && path.startsWith("/zones?name=")) return ok([]);
-  if (method === "GET" && path.startsWith("/zones?")) {
-    return ok([{ id: "zone_1", name: "example.com", status: "active", account: { id: ACCOUNT, name: "Acme" } }]);
-  }
+stubCloudflare(calls, (method, path) => {
+  if (method === "GET" && path.startsWith("/zones?per_page=")) return ok([EXAMPLE_ZONE]);
   if (method === "GET" && path.includes("/dns_records?type=MX")) return ok([{ type: "MX", name: "example.com", content: "mx.other.test" }]);
   if (method === "GET" && path.includes("/dns_records")) return ok([]);
   if (method === "GET" && path === `/accounts/${ACCOUNT}/workers/scripts/flaremail-demo/settings`) return ok({ bindings: [] });
@@ -89,26 +55,7 @@ function cloudflare(method: string, path: string): Response {
   if (method === "POST" && path === `/accounts/${ACCOUNT}/access/apps`) return ok({ id: "app_1", aud: "aud-123" });
   if (method === "GET" && path === `/accounts/${ACCOUNT}/access/identity_providers`) return ok([]);
   if (method === "POST" && path === `/accounts/${ACCOUNT}/access/identity_providers`) return ok({ id: "idp_1" });
-  return Response.json({ success: false, errors: [{ code: 7003, message: `stub: no route ${method} ${path}` }], result: null }, { status: 404 });
-}
-
-beforeAll(() => {
-  invalidateConfig();
-  const real = globalThis.fetch;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const req = new Request(input, init);
-    const url = new URL(req.url);
-    if (url.hostname !== "api.cloudflare.com") return real(input, init);
-    const path = url.pathname.replace("/client/v4", "") + url.search;
-    const text = await req.text();
-    calls.push({ method: req.method, path, body: text ? JSON.parse(text) : undefined });
-    return cloudflare(req.method, path);
-  });
-});
-
-afterAll(() => {
-  vi.restoreAllMocks();
-  invalidateConfig();
+  return undefined;
 });
 
 // ---------------------------------------------------------------- tests

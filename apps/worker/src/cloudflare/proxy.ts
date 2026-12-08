@@ -8,7 +8,7 @@ import type { AppEnv } from "../env";
 import { getConfig, saveSettings, SETTING } from "../config";
 import { badRequest } from "../lib/errors";
 import { cf, findZone, workerName } from "./api";
-import { requireAccount } from "./web";
+import { hostnameZone, requireAccount } from "./web";
 
 interface DnsRecord {
   id: string;
@@ -90,30 +90,15 @@ export async function checkProxyHostname(
     out.problems.push("Use a name on one of your own domains.");
     return out;
   }
-  const zone = await findZone(env, hostname);
-  if (!zone) {
-    out.problems.push(`No zone in this Cloudflare account contains ${hostname}.`);
-    return out;
-  }
-  out.zone_name = zone.name;
-  out.zone_id = zone.id;
-  if (zone.status !== "active") {
-    out.problems.push(`The zone ${zone.name} is ${zone.status}, not active.`);
-    return out;
-  }
-  const account = await requireAccount(env);
-  const workers = await cf<{ hostname: string; service: string }[]>(
-    env,
-    "GET",
-    `/accounts/${account}/workers/domains?hostname=${encodeURIComponent(hostname)}`,
-  );
-  const worker = workers.find((d) => d.hostname === hostname);
-  if (worker) {
-    const mine = worker.service === (await workerName(env));
+  const found = await hostnameZone(env, hostname, out);
+  if (!found) return out;
+  const { zone, served } = found;
+  if (served) {
+    const mine = served.service === (await workerName(env));
     out.problems.push(
       mine
         ? `${hostname} serves this flaremail Worker. Pick another name for the mail server.`
-        : `${hostname} serves the ${worker.service} Worker. Pick another name.`,
+        : `${hostname} serves the ${served.service} Worker. Pick another name.`,
     );
     return out;
   }

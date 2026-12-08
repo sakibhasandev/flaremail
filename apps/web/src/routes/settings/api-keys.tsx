@@ -1,16 +1,15 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import { KeyRound } from "../../components/icons";
 import type { CreateApiKeyResponse, Permission } from "@flaremail/api";
-import { api } from "../../lib/api";
-import { apiKeysQuery, keys } from "../../lib/queries";
+import { useCreateCredential, useDeleteCredential } from "../../lib/credentials";
+import { apiKeysQuery } from "../../lib/queries";
 import { relativeTime } from "../../lib/format";
 import { scopeLabel, useScopeOptions } from "../../lib/scopes";
 import {
   Badge,
   Button,
-  Card,
   CheckboxList,
   Dialog,
   EmptyState,
@@ -20,13 +19,12 @@ import {
   Input,
   Item,
   ItemList,
-  Loading,
   Notice,
   PageHeader,
+  QueryList,
   SecretField,
   Select,
   useConfirm,
-  useToast,
 } from "../../components/ui";
 
 export const Route = createFileRoute("/settings/api-keys")({
@@ -37,17 +35,8 @@ function ApiKeys() {
   const list = useQuery(apiKeysQuery);
   const options = useScopeOptions();
   const [creating, setCreating] = useState(false);
-  const qc = useQueryClient();
-  const toast = useToast();
   const confirm = useConfirm();
-  const revoke = useMutation({
-    mutationFn: (id: string) => api(`/v1/api-keys/${id}`, { method: "DELETE" }),
-    onSuccess: () => {
-      toast.info("API key revoked.");
-      void qc.invalidateQueries({ queryKey: keys.credentials });
-    },
-    onError: (e) => toast.error(e),
-  });
+  const revoke = useDeleteCredential("api-keys", "API key revoked.");
   return (
     <>
       <PageHeader
@@ -59,62 +48,61 @@ function ApiKeys() {
           </Button>
         }
       />
-      {list.isPending ? (
-        <Loading />
-      ) : list.isError ? (
-        <ErrorBox error={list.error} />
-      ) : list.data.length === 0 ? (
-        <Card>
+      <QueryList
+        query={list}
+        empty={
           <EmptyState icon={<KeyRound className="size-8" />} title="No API keys">
             Create a key for each program, with only the permissions it needs.
           </EmptyState>
-        </Card>
-      ) : (
-        <ItemList label="API keys">
-          {list.data.map((k) => (
-            <Item
-              key={k.id}
-              leading={
-                <IconTile tone={k.permissions.includes("manage") ? "warn" : "accent"}>
-                  <KeyRound />
-                </IconTile>
-              }
-              title={
-                <>
-                  {k.label}
-                  {k.permissions.map((p) => (
-                    <Badge key={p} tone={p === "manage" ? "warn" : "neutral"}>
-                      {PERMISSION_LABELS[p]}
-                    </Badge>
-                  ))}
-                </>
-              }
-              details={[
-                scopeLabel(options, k.scope_type, k.scope_id),
-                `Created ${relativeTime(k.created_at)}`,
-                k.last_used_at ? `Last used ${relativeTime(k.last_used_at)}` : "Never used",
-              ]}
-              trailing={
-                <Button
-                    size="sm"
-                    variant="danger"
-                    onClick={async () => {
-                      const ok = await confirm({
-                        title: `Revoke “${k.label}”?`,
-                        description: "Programs using this key can no longer reach the API.",
-                        confirmLabel: "Revoke key",
-                        danger: true,
-                      });
-                      if (ok) revoke.mutate(k.id);
-                    }}
-                  >
-                    Revoke
-                  </Button>
-              }
-            />
-          ))}
-        </ItemList>
-      )}
+        }
+      >
+        {(items) => (
+          <ItemList label="API keys">
+            {items.map((k) => (
+              <Item
+                key={k.id}
+                leading={
+                  <IconTile tone={k.permissions.includes("manage") ? "warn" : "accent"}>
+                    <KeyRound />
+                  </IconTile>
+                }
+                title={
+                  <>
+                    {k.label}
+                    {k.permissions.map((p) => (
+                      <Badge key={p} tone={p === "manage" ? "warn" : "neutral"}>
+                        {PERMISSION_LABELS[p]}
+                      </Badge>
+                    ))}
+                  </>
+                }
+                details={[
+                  scopeLabel(options, k.scope_type, k.scope_id),
+                  `Created ${relativeTime(k.created_at)}`,
+                  k.last_used_at ? `Last used ${relativeTime(k.last_used_at)}` : "Never used",
+                ]}
+                trailing={
+                  <Button
+                      size="sm"
+                      variant="danger"
+                      onClick={async () => {
+                        const ok = await confirm({
+                          title: `Revoke “${k.label}”?`,
+                          description: "Programs using this key can no longer reach the API.",
+                          confirmLabel: "Revoke key",
+                          danger: true,
+                        });
+                        if (ok) revoke.mutate(k.id);
+                      }}
+                    >
+                      Revoke
+                    </Button>
+                }
+              />
+            ))}
+          </ItemList>
+        )}
+      </QueryList>
       <CreateKeyDialog open={creating} onClose={() => setCreating(false)} />
     </>
   );
@@ -133,16 +121,13 @@ function CreateKeyDialog({ open, onClose }: { open: boolean; onClose: () => void
   const [label, setLabel] = useState("");
   const [scope, setScope] = useState("");
   const [perms, setPerms] = useState<Permission[]>(["read"]);
-  const qc = useQueryClient();
   const chosen = options.find((o) => o.value === scope) ?? options[0];
-  const create = useMutation({
-    mutationFn: () =>
-      api<CreateApiKeyResponse>("/v1/api-keys", {
-        method: "POST",
-        body: { label: label.trim(), scope_type: chosen!.scope_type, scope_id: chosen!.scope_id, permissions: perms },
-      }),
-    onSuccess: () => void qc.invalidateQueries({ queryKey: keys.credentials }),
-  });
+  const create = useCreateCredential<CreateApiKeyResponse>("api-keys", () => ({
+    label: label.trim(),
+    scope_type: chosen!.scope_type,
+    scope_id: chosen!.scope_id,
+    permissions: perms,
+  }));
   // Cleared once the dialog has closed, so it does not change while fading out.
   const reset = () => {
     create.reset();

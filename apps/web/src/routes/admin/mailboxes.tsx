@@ -4,13 +4,12 @@ import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tansta
 import { Inbox, X } from "../../components/icons";
 import type { Address, CreateMailboxRequest, Domain, Mailbox, MailboxDetail, UpdateMailboxRequest, User } from "@flaremail/api";
 import { api } from "../../lib/api";
-import { addressesQuery, adminMailboxesQuery, domainsQuery, keys, mailboxDetailQuery, meQuery, usersQuery } from "../../lib/queries";
+import { addressesQuery, adminMailboxesQuery, domainsQuery, keys, mailboxDetailQuery, meQuery, useRefreshAdmin, usersQuery } from "../../lib/queries";
 import { formatBytes } from "../../lib/format";
 import {
   Avatar,
   Badge,
   Button,
-  Card,
   CheckboxList,
   Dialog,
   EmptyState,
@@ -23,6 +22,7 @@ import {
   ItemList,
   Loading,
   PageHeader,
+  QueryList,
   Select,
   useConfirm,
   useToast,
@@ -48,42 +48,41 @@ function Mailboxes() {
           </Button>
         }
       />
-      {list.isPending ? (
-        <Loading />
-      ) : list.isError ? (
-        <ErrorBox error={list.error} />
-      ) : list.data.length === 0 ? (
-        <Card>
+      <QueryList
+        query={list}
+        empty={
           <EmptyState icon={<Inbox className="size-8" />} title="No mailboxes yet">
             {domains.data?.length ? "Create one to start receiving mail." : "Add a domain first."}
           </EmptyState>
-        </Card>
-      ) : (
-        <ItemList label="Mailboxes">
-          {list.data.map((m) => (
-            <Item
-              key={m.id}
-              onOpen={() => setEditing(m)}
-              openLabel={`Edit ${m.display_name}`}
-              leading={<Avatar name={m.display_name} />}
-              title={
-                <>
-                  {m.display_name}
-                  {m.status !== "active" && <Badge tone="danger">Disabled</Badge>}
-                </>
-              }
-              details={[
-                <span className="break-all">
-                  {m.addresses[0]}
-                  {m.addresses.length > 1 && ` and ${m.addresses.length - 1} more`}
-                </span>,
-                `Sends up to ${m.daily_send_limit.toLocaleString()} a day`,
-                m.quota_bytes ? `${formatBytes(m.quota_bytes)} quota` : null,
-              ]}
-            />
-          ))}
-        </ItemList>
-      )}
+        }
+      >
+        {(items) => (
+          <ItemList label="Mailboxes">
+            {items.map((m) => (
+              <Item
+                key={m.id}
+                onOpen={() => setEditing(m)}
+                openLabel={`Edit ${m.display_name}`}
+                leading={<Avatar name={m.display_name} />}
+                title={
+                  <>
+                    {m.display_name}
+                    {m.status !== "active" && <Badge tone="danger">Disabled</Badge>}
+                  </>
+                }
+                details={[
+                  <span className="break-all">
+                    {m.addresses[0]}
+                    {m.addresses.length > 1 && ` and ${m.addresses.length - 1} more`}
+                  </span>,
+                  `Sends up to ${m.daily_send_limit.toLocaleString()} a day`,
+                  m.quota_bytes ? `${formatBytes(m.quota_bytes)} quota` : null,
+                ]}
+              />
+            ))}
+          </ItemList>
+        )}
+      </QueryList>
       {creating && <CreateMailboxDialog domains={domains.data ?? []} onClose={() => setCreating(false)} />}
       {editing && <EditMailboxDialog mailbox={editing} domains={domains.data ?? []} onClose={() => setEditing(null)} />}
     </>
@@ -153,7 +152,7 @@ function CreateMailboxDialog({ domains, onClose }: { domains: Domain[]; onClose:
   const [local, setLocal] = useState("");
   const [domain, setDomain] = useState(domains[0]?.name ?? "");
   const [userIds, setUserIds] = useState<string[]>(me.user ? [me.user.id] : []);
-  const qc = useQueryClient();
+  const refresh = useRefreshAdmin();
   const toast = useToast();
   const create = useMutation({
     mutationFn: () => {
@@ -161,8 +160,7 @@ function CreateMailboxDialog({ domains, onClose }: { domains: Domain[]; onClose:
       return api<Mailbox>("/v1/mailboxes", { method: "POST", body });
     },
     onSuccess: (m) => {
-      void qc.invalidateQueries({ queryKey: keys.admin });
-      void qc.invalidateQueries({ queryKey: keys.me });
+      refresh();
       toast.info(`Created ${m.addresses[0]}.`);
       onClose();
     },
@@ -214,11 +212,11 @@ function EditMailboxForm({ detail, domains, onClose }: { detail: MailboxDetail; 
   const [limit, setLimit] = useState(String(detail.daily_send_limit));
   const [userIds, setUserIds] = useState(detail.user_ids);
   const qc = useQueryClient();
+  const refreshAdmin = useRefreshAdmin();
   const toast = useToast();
   const confirm = useConfirm();
   const refresh = () => {
-    void qc.invalidateQueries({ queryKey: keys.admin });
-    void qc.invalidateQueries({ queryKey: keys.me });
+    refreshAdmin();
     void qc.invalidateQueries({ queryKey: keys.mailbox(detail.id) });
   };
   const save = useMutation({
@@ -321,13 +319,9 @@ function Addresses({ mailbox, domains }: { mailbox: MailboxDetail; domains: Doma
   const list = useQuery(addressesQuery({ mailbox: mailbox.id }));
   const [local, setLocal] = useState("");
   const [domain, setDomain] = useState(domains[0]?.name ?? "");
-  const qc = useQueryClient();
+  const refresh = useRefreshAdmin();
   const toast = useToast();
   const confirm = useConfirm();
-  const refresh = () => {
-    void qc.invalidateQueries({ queryKey: keys.admin });
-    void qc.invalidateQueries({ queryKey: keys.me });
-  };
   const add = useMutation({
     mutationFn: () => api<Address>("/v1/addresses", { method: "POST", body: { address: `${local}@${domain}`, mailbox_ids: [mailbox.id] } }),
     onSuccess: () => {

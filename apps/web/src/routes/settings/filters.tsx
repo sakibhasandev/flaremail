@@ -1,52 +1,32 @@
 import { useState } from "react";
 import { createFileRoute, useNavigate } from "@tanstack/react-router";
-import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Ban, Filter, ShieldCheck } from "../../components/icons";
 import type { SenderAction, SenderRule } from "@flaremail/api";
 import { api } from "../../lib/api";
-import { mbPath, meQuery, sendersQuery } from "../../lib/queries";
+import { mbPath, sendersQuery } from "../../lib/queries";
 import { relativeTime } from "../../lib/format";
-import { Button, Card, EmptyState, ErrorBox, Field, Form, IconTile, Input, Item, ItemList, Loading, PageHeader, Select, useToast } from "../../components/ui";
+import { MailboxPage, mailboxSearch } from "../../components/MailboxPage";
+import { Button, Card, EmptyState, ErrorBox, Field, Form, IconTile, Input, Item, ItemList, QueryList, Select, useToast } from "../../components/ui";
 
 export const Route = createFileRoute("/settings/filters")({
-  validateSearch: (s: Record<string, unknown>): { mailbox?: string } => ({
-    mailbox: typeof s.mailbox === "string" ? s.mailbox : undefined,
-  }),
+  validateSearch: mailboxSearch,
   component: SenderLists,
 });
 
 function SenderLists() {
-  const { data: me } = useSuspenseQuery(meQuery);
   const search = Route.useSearch();
   const navigate = useNavigate();
-  const mailboxId = me.mailboxes.find((m) => m.id === search.mailbox)?.id ?? me.mailboxes[0]?.id;
-  if (!mailboxId) {
-    return (
-      <>
-        <PageHeader title="Sender lists" />
-        <EmptyState title="No mailboxes">Sender lists belong to a mailbox, and you have none yet.</EmptyState>
-      </>
-    );
-  }
   return (
-    <>
-      <PageHeader
-        title="Sender lists"
-        description="Mail from blocked senders goes to Junk. Mail from allowed senders always reaches the Inbox, even when it fails sender checks. Use a whole domain as @example.com."
-        actions={
-          me.mailboxes.length > 1 && (
-            <Select
-              aria-label="Mailbox"
-              className="w-56"
-              value={mailboxId}
-              onValueChange={(v) => void navigate({ to: "/settings/filters", search: { mailbox: v } })}
-              items={me.mailboxes.map((m) => ({ value: m.id, label: m.display_name }))}
-            />
-          )
-        }
-      />
-      <Rules key={mailboxId} mailboxId={mailboxId} />
-    </>
+    <MailboxPage
+      title="Sender lists"
+      description="Mail from blocked senders goes to Junk. Mail from allowed senders always reaches the Inbox, even when it fails sender checks. Use a whole domain as @example.com."
+      none="Sender lists belong to a mailbox, and you have none yet."
+      mailbox={search.mailbox}
+      onPick={(v) => void navigate({ to: "/settings/filters", search: { mailbox: v } })}
+    >
+      {(mailboxId) => <Rules key={mailboxId} mailboxId={mailboxId} />}
+    </MailboxPage>
   );
 }
 
@@ -101,35 +81,34 @@ function Rules({ mailboxId }: { mailboxId: string }) {
           </div>
         )}
       </Card>
-      {list.isPending ? (
-        <Loading />
-      ) : list.isError ? (
-        <ErrorBox error={list.error} />
-      ) : list.data.length === 0 ? (
-        <Card>
+      <QueryList
+        query={list}
+        empty={
           <EmptyState icon={<Filter className="size-8" />} title="No senders listed">
             You can also block a sender from a message's menu, or allow one with Not junk.
           </EmptyState>
-        </Card>
-      ) : (
-        <ItemList label="Listed senders">
-          {list.data.map((r) => (
-            <Item
-              key={r.pattern}
-              leading={
-                <IconTile tone={r.action === "block" ? "danger" : "ok"}>{r.action === "block" ? <Ban /> : <ShieldCheck />}</IconTile>
-              }
-              title={<span className="font-mono text-[13px] break-all">{r.pattern}</span>}
-              details={[r.action === "block" ? "Blocked: goes to Junk" : "Allowed: kept out of Junk", `Added ${relativeTime(r.created_at)}`]}
-              trailing={
-                <Button size="sm" variant="ghost" busy={remove.isPending && remove.variables === r.pattern} onClick={() => remove.mutate(r.pattern)}>
-                  Remove
-                </Button>
-              }
-            />
-          ))}
-        </ItemList>
-      )}
+        }
+      >
+        {(items) => (
+          <ItemList label="Listed senders">
+            {items.map((r) => (
+              <Item
+                key={r.pattern}
+                leading={
+                  <IconTile tone={r.action === "block" ? "danger" : "ok"}>{r.action === "block" ? <Ban /> : <ShieldCheck />}</IconTile>
+                }
+                title={<span className="font-mono text-[13px] break-all">{r.pattern}</span>}
+                details={[r.action === "block" ? "Blocked: goes to Junk" : "Allowed: kept out of Junk", `Added ${relativeTime(r.created_at)}`]}
+                trailing={
+                  <Button size="sm" variant="ghost" busy={remove.isPending && remove.variables === r.pattern} onClick={() => remove.mutate(r.pattern)}>
+                    Remove
+                  </Button>
+                }
+              />
+            ))}
+          </ItemList>
+        )}
+      </QueryList>
     </div>
   );
 }

@@ -4,82 +4,50 @@
 // behind the socket interface), and updating it through the updater that the
 // install script leaves on the server.
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
+import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import type { Me, ProxyHostnameCheck, ProxySettings, ProxyUpdateStatus } from "@flaremail/api";
-import { app } from "../src/http/app";
 import type { AppEnv } from "../src/env";
-import { invalidateConfig } from "../src/config";
 import type { ServerAddress, Transport } from "../src/import/imap";
 import { testProxy } from "../src/proxy/test";
 import { updaterScript } from "../src/proxy/install";
 import { latestProxyVersion } from "../src/proxy/update";
+import { ACCOUNT, fetchApp, json, jsonBody, ok, stubCloudflare, type CloudflareCall } from "./helpers";
 
 const WEB = "http://localhost";
 const API_HOST = "http://api.test";
-const ACCOUNT = "acc_1";
 const withToken = { ...(env as unknown as AppEnv), FLAREMAIL_CF_API_TOKEN: "cf-token-for-tests" };
 
 async function call(path: string, init: { method?: string; body?: unknown; host?: string } = {}): Promise<Response> {
   const host = init.host ?? WEB;
   const headers: Record<string, string> = { Origin: host };
-  let body: BodyInit | undefined;
-  if (init.body !== undefined) {
-    headers["Content-Type"] = "application/json";
-    body = JSON.stringify(init.body);
-  }
-  const ctx = createExecutionContext();
-  const res = await app.fetch(new Request(`${host}${path}`, { method: init.method ?? "GET", headers, body }), withToken, ctx);
-  await waitOnExecutionContext(ctx);
-  return res;
-}
-
-async function json<T>(res: Response | Promise<Response>): Promise<T> {
-  const r = await res;
-  const text = await r.text();
-  if (!r.ok) throw new Error(`${r.status}: ${text}`);
-  return JSON.parse(text) as T;
+  const body = jsonBody(headers, init.body);
+  return fetchApp(new Request(`${host}${path}`, { method: init.method ?? "GET", headers, body }), withToken);
 }
 
 // ---------------------------------------------------------------- the Cloudflare API and DNS stubs
 
-interface Call {
-  method: string;
-  path: string;
-  body: unknown;
-}
-const calls: Call[] = [];
+const calls: CloudflareCall[] = [];
 /** What the zone already has at the names asked about. */
 let records: { id: string; type: string; name: string; content: string; proxied?: boolean; comment?: string }[] = [];
 /** What public DNS answers. */
 let resolved: string[] = [];
 /** What the proxy answers on port 80, or null when nothing does. */
 let port80: (() => Response) | null = null;
-const ok = (result: unknown) => Response.json({ success: true, errors: [], result });
 
-function cloudflare(method: string, path: string): Response {
-  if (method === "GET" && path.startsWith("/accounts?")) return ok([{ id: ACCOUNT, name: "Acme" }]);
-  if (method === "GET" && path.startsWith("/zones?name=example.com")) {
-    return ok([{ id: "zone_1", name: "example.com", status: "active", account: { id: ACCOUNT, name: "Acme" } }]);
-  }
-  if (method === "GET" && path.startsWith("/zones?name=")) return ok([]);
-  if (method === "GET" && path.startsWith(`/accounts/${ACCOUNT}/workers/domains`)) return ok([]);
-  if (method === "GET" && path === `/accounts/${ACCOUNT}/workers/subdomain`) return ok({ subdomain: "acme" });
-  if (method === "GET" && path.startsWith("/zones/zone_1/dns_records?name=")) {
-    const name = decodeURIComponent(/name=([^&]+)/.exec(path)![1]!);
-    return ok(records.filter((r) => r.name === name));
-  }
-  if (["POST", "PATCH", "DELETE"].includes(method) && path.startsWith("/zones/zone_1/dns_records")) return ok({ id: "rec_new" });
-  return Response.json({ success: false, errors: [{ code: 7003, message: `stub: no route ${method} ${path}` }], result: null }, { status: 404 });
-}
-
-beforeAll(() => {
-  invalidateConfig();
-  const real = globalThis.fetch;
-  vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
-    const req = new Request(input, init);
-    const url = new URL(req.url);
+stubCloudflare(
+  calls,
+  (method, path) => {
+    if (method === "GET" && path.startsWith(`/accounts/${ACCOUNT}/workers/domains`)) return ok([]);
+    if (method === "GET" && path === `/accounts/${ACCOUNT}/workers/subdomain`) return ok({ subdomain: "acme" });
+    if (method === "GET" && path.startsWith("/zones/zone_1/dns_records?name=")) {
+      const name = decodeURIComponent(/name=([^&]+)/.exec(path)![1]!);
+      return ok(records.filter((r) => r.name === name));
+    }
+    if (["POST", "PATCH", "DELETE"].includes(method) && path.startsWith("/zones/zone_1/dns_records")) return ok({ id: "rec_new" });
+    return undefined;
+  },
+  (url) => {
     if (url.hostname === "cloudflare-dns.com") {
       const type = url.searchParams.get("type");
       const answers = resolved.filter((ip) => (type === "A" ? !ip.includes(":") : ip.includes(":")));
@@ -89,18 +57,9 @@ beforeAll(() => {
       if (!port80) throw new TypeError("Network connection lost.");
       return port80();
     }
-    if (url.hostname !== "api.cloudflare.com") return real(input, init);
-    const path = url.pathname.replace("/client/v4", "") + url.search;
-    const text = await req.text();
-    calls.push({ method: req.method, path, body: text ? JSON.parse(text) : undefined });
-    return cloudflare(req.method, path);
-  });
-});
-
-afterAll(() => {
-  vi.restoreAllMocks();
-  invalidateConfig();
-});
+    return undefined;
+  },
+);
 
 beforeEach(() => {
   calls.length = 0;

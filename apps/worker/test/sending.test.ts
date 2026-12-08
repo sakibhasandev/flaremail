@@ -3,20 +3,16 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { createMessageBatch, getQueueResult, createExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
-import type { Mailbox, Me, OutboundMessage, Page, MessageSummary, SendResult } from "@flaremail/api";
+import type { Mailbox, OutboundMessage, Page, MessageSummary, SendResult } from "@flaremail/api";
 import worker from "../src/index";
 import type { AppEnv } from "../src/env";
 import type { SendingEvent } from "../src/queues/sending-events";
-import { deliver, json, mime, web } from "./helpers";
+import { aliceMailbox, deliver, json, mime, web } from "./helpers";
 
 let mailbox: Mailbox;
 
 beforeAll(async () => {
-  const me = await json<Me>(web("/v1/me"));
-  await json(web("/v1/domains", { method: "POST", body: { name: "example.com", mode: "manual" } }));
-  mailbox = await json<Mailbox>(
-    web("/v1/mailboxes", { method: "POST", body: { display_name: "Alice", address: "alice@example.com", user_ids: [me.user!.id] } }),
-  );
+  ({ mailbox } = await aliceMailbox());
 });
 
 const mb = () => `/v1/mailboxes/${mailbox.id}`;

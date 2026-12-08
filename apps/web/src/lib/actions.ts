@@ -145,6 +145,8 @@ export function useBatch(mb: string) {
   });
 }
 
+export type MessageActions = ReturnType<typeof useMessageActions>;
+
 /** Convenience wrappers over `useBatch` that speak in terms of folders and flags. */
 export function useMessageActions(mb: string, folders: Folder[] | undefined) {
   const batch = useBatch(mb);

@@ -10,6 +10,7 @@ import { Radio } from "@base-ui/react/radio";
 import { CATEGORIES, type Category, type DomainCheck, type OnboardingSetup, type Role } from "@flaremail/api";
 import { AlertTriangle, CheckCircle2, ExternalLink, Globe, Plus, Trash2, XCircle } from "./icons";
 import { api } from "../lib/api";
+import { useDebounced } from "../lib/debounce";
 import { zonesQuery } from "../lib/queries";
 import { TAB_CATEGORIES, defaultsOfLook, lookOfDefaults, paintLook } from "../lib/display";
 import { isEmail, isLocalPart, newPerson, suggestLocal, TOKEN_URL, type Plan } from "../lib/onboarding";
@@ -34,15 +35,6 @@ export function StepHeader({ title, children }: { title: string; children?: Reac
       {children && <div className="mt-1 space-y-2 text-sm leading-relaxed text-muted">{children}</div>}
     </div>
   );
-}
-
-function useDebounced<T>(value: T, ms = 400): T {
-  const [v, setV] = useState(value);
-  useEffect(() => {
-    const t = setTimeout(() => setV(value), ms);
-    return () => clearTimeout(t);
-  }, [value, ms]);
-  return v;
 }
 
 export function ExternalA({ href, children }: { href: string; children: ReactNode }) {
