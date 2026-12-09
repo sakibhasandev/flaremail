@@ -47,10 +47,10 @@ export function MailboxPage({
           me.mailboxes.length > 1 && (
             <Select
               aria-label="Mailbox"
-              className="w-56"
+              className="w-64"
               value={mailboxId}
               onValueChange={onPick}
-              items={me.mailboxes.map((m) => ({ value: m.id, label: m.display_name }))}
+              items={me.mailboxes.map((m) => ({ value: m.id, label: m.addresses[0] ?? m.display_name }))}
             />
           )
         }
