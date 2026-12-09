@@ -3,6 +3,7 @@ import { useSuspenseQuery } from "@tanstack/react-query";
 import { Globe, Inbox, LayoutDashboard, SlidersHorizontal, Smartphone, Users } from "../components/icons";
 import { meQuery } from "../lib/queries";
 import { NavLink, SectionNav, Shell } from "../components/Shell";
+import { UpdateBanner } from "../components/Updates";
 
 export const Route = createFileRoute("/admin")({
   beforeLoad: async ({ context }) => {
@@ -50,6 +51,7 @@ function AdminLayout() {
     >
       <div className="pane-solid scroll-pane flex-1 bg-surface">
         <div className="page-enter mx-auto max-w-5xl px-4 py-6 sm:px-8 sm:py-8">
+          {me.is_owner && <UpdateBanner />}
           <Outlet />
         </div>
       </div>

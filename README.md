@@ -118,15 +118,16 @@ Each person then creates an app password in the web inbox under **Settings → M
 
 ## Updating
 
-**A copy made with the Deploy button** updates itself once it has its **Update flaremail** workflow. The button leaves the `.github` folder out of the copy it makes, so add the workflow once after deploying: update by hand, below, which adds it, or open your copy on GitHub, choose **Add file → Create new file**, name it `.github/workflows/update.yml` and paste in [flaremail's](https://github.com/sakibhasandev/flaremail/blob/main/.github/workflows/update.yml).
+**A copy made with the Deploy button** updates itself once it has its **Update flaremail** workflow. The button leaves the `.github` folder out of the copy it makes, so add the workflow once after deploying: under **Admin → Overview → Updates**, click **Add the update workflow**. GitHub opens your copy with `.github/workflows/update.yml` filled in; click **Commit changes**. The file is the same as `github/workflows/update.yml`, which the button does copy. flaremail learns your copy's address when Workers Builds builds it; if it could not, Admin asks you to paste it. Updating by hand, below, also adds the workflow.
 
 From then on, once a day, the workflow merges in the latest flaremail release and commits it, and Workers Builds deploys the commit. A release is a tag such as `v1.2.0`; changes on flaremail's `main` branch that are not released yet, and pre-releases such as `v1.2.0-rc.1`, are not taken. The deploy applies any new D1 migrations, and each mailbox upgrades its own data when it next runs. If the update changed the proxy, **Admin → Mail apps** then offers **Update proxy**.
 
 A deployment made before 2026-12-08 cannot take later versions: that version changed how the database and each mailbox store their data, and the deploy stops with an explanation and changes nothing. Stay on the version you have, or deploy flaremail again into a new D1 database and mailboxes. Mail is not carried over.
 
 - To update right away, open your copy on GitHub, go to **Actions → Update flaremail** and click **Run workflow**. To stop automatic updates, disable the workflow there.
+- **Admin** tells you when a release is out. Once a day it reads [flaremail's releases feed](https://github.com/sakibhasandev/flaremail/releases.atom) and looks on GitHub for the workflow in your copy; it sends nothing about your deployment. If your copy has not taken a release two days after it came out, the notice says why: the workflow is missing, and the notice adds it, or it stopped on a conflict or was turned off. GitHub turns off scheduled workflows in a public repository after 60 days without activity, so enable it again under **Actions**. flaremail cannot see into a private copy, so there it only says the workflow may be missing. **Admin → Overview** shows which version you run.
 - Changes you made in your copy are kept. If flaremail changed the same lines, the workflow stops, names the files, and changes nothing; update by hand, below, to merge them.
-- The workflow cannot change its own file. When flaremail changes `.github/workflows/update.yml`, the run says so; copy the new one into your copy.
+- The workflow cannot change its own file. When flaremail changes it, the run says so; copy `github/workflows/update.yml`, which the update brings, over `.github/workflows/update.yml`.
 
 The button's copy is not a fork, so GitHub's **Sync fork** and `git pull` don't work on it.
 
@@ -176,7 +177,7 @@ Messages sent locally are written as `.eml` files under `.wrangler/tmp/`.
 | `pnpm --filter @flaremail/worker db:generate` | Writes migrations after a change to a schema (below). |
 | `cd apps/proxy && go test ./...` | Proxy tests. |
 
-Copies update to releases only (see Updating). To release, tag a commit on `main` with the next version and push the tag: `git tag v1.2.0 && git push origin v1.2.0`.
+Copies update to releases only (see Updating). To release, run `pnpm release 1.2.0` on a clean `main`. It sets `version` in the root `package.json`, which is how a deployment knows which release it runs, commits it and tags the commit `v1.2.0`. Then push both and publish the release with its notes: `git push origin main v1.2.0 && gh release create v1.2.0 --notes-file notes.md`. Admin's update notice reads published GitHub releases, so a tag without one updates copies without telling their owners.
 
 ### Layout
 
@@ -197,6 +198,8 @@ docs/
 scripts/
   dev-setup.mjs, dev-cloudflare.mjs   pnpm dev:setup and its stand-in Cloudflare API
   update-from-upstream.sh             updates a copy of flaremail; .github/workflows/update.yml runs it daily
+  release.mjs                         pnpm release: sets the version, commits and tags a release
+github/workflows/update.yml   the update workflow again, for copies: the Deploy button leaves .github out
 wrangler.jsonc       the Worker's configuration, at the root so the Deploy button can build the whole workspace
 ```
 

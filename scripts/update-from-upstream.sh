@@ -194,7 +194,7 @@ if in_actions; then
   ours=$(git rev-parse -q --verify HEAD:.github/workflows/update.yml || true)
   new=$(git rev-parse -q --verify "$theirs:.github/workflows/update.yml" || true)
   if [ -n "$ours" ] && [ "$ours" != "$new" ]; then
-    say warning "flaremail's .github/workflows/update.yml differs from this copy's, and a workflow cannot change it. Copy it from $UPSTREAM_URL by hand."
+    say warning "flaremail's .github/workflows/update.yml differs from this copy's, and a workflow cannot change it. Copy github/workflows/update.yml, which has flaremail's, over it by hand."
   fi
 fi
 

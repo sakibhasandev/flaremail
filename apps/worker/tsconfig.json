@@ -10,6 +10,8 @@
     "noImplicitOverride": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
+    // src/version.ts reads the release from the root package.json.
+    "resolveJsonModule": true,
     "skipLibCheck": true,
     // drizzle-kit writes the Mailbox object's migration index as JavaScript.
     "allowJs": true,

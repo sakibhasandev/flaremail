@@ -111,6 +111,10 @@ export const ROUTE_TAGS: readonly { name: string; description: string }[] = [
     name: "Mail apps",
     description: "The proxy that lets IMAP, POP3 and SMTP mail apps use flaremail: its DNS name, install command, test and updates.",
   },
+  {
+    name: "Updates",
+    description: "Which flaremail release the deployment runs, the latest release, and the workflow that keeps the owner's copy up to date.",
+  },
   { name: "Credentials", description: "App passwords for mail apps, and API keys. Managed from the web inbox only." },
   { name: "Webhooks", description: "Calls to your own URL when mail arrives or a sent message's delivery status changes." },
   { name: "Setup", description: "First-run setup of a new deployment, used only by the web inbox's setup pages." },
@@ -929,6 +933,39 @@ export const API_ROUTES: readonly RouteDoc[] = [
       "Asks the updater on the proxy's server to update the proxy to this deployment's version. The updater asks once a minute, so the update starts within about a minute and takes a minute or two. `400` until a name is set, or when this deployment was built without the proxy's source.",
     access: "owner",
     response: { type: "ProxyUpdateStatus" },
+  },
+
+  // ---------------------------------------------------------------- updates
+  {
+    method: "GET",
+    path: "/v1/updates",
+    tag: "Updates",
+    summary: "Get the version and the latest release",
+    description:
+      "The release this deployment runs, and the latest flaremail release, from the releases feed of flaremail's GitHub repository. The deployment reads it once a day and sends nothing about itself; when the last check is more than a day old (an hour, after a failed one), this reads it again first, waiting up to 5 seconds.",
+    access: "owner",
+    response: { type: "UpdateStatus" },
+  },
+  {
+    method: "PUT",
+    path: "/v1/updates",
+    tag: "Updates",
+    summary: "Set the copy on GitHub",
+    description:
+      "Sets which copy of flaremail on GitHub this deployment is built from, for when the build could not tell, then checks again whether it has the Update flaremail workflow. `400` for an address that is not a GitHub repository.",
+    access: "owner",
+    body: { type: "UpdateSettings" },
+    response: { type: "UpdateStatus" },
+  },
+  {
+    method: "POST",
+    path: "/v1/updates/check",
+    tag: "Updates",
+    summary: "Check again",
+    description:
+      "Reads the latest release and looks for the Update flaremail workflow in the copy now, rather than waiting for the daily check. For after the owner adds the workflow.",
+    access: "owner",
+    response: { type: "UpdateStatus" },
   },
 
   // ---------------------------------------------------------------- credentials

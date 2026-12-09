@@ -741,6 +741,10 @@ function Done({ url }: { url: string }) {
         </>
       ),
     },
+    {
+      icon: <RefreshCw />,
+      text: "To keep flaremail up to date, add the update workflow to your copy on GitHub: Admin → Overview has a button for it.",
+    },
   ];
   return (
     <Centered

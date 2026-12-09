@@ -38,6 +38,11 @@ export const SETTING = {
   proxyUpdateResult: "proxy_update_result",
   /** When the server's updater last asked whether to update, in milliseconds. */
   proxyUpdaterCheckedAt: "proxy_updater_checked_at",
+  // Updates (updates.ts). Read there, not into Config.
+  /** The last check for a new flaremail release, as JSON. */
+  updateCheck: "update_check",
+  /** The owner's copy of flaremail on GitHub, as they entered it in Admin: JSON {repo, branch}. */
+  githubCopy: "github_copy",
 } as const;
 
 /** Settings that getConfig does not read. */
@@ -46,6 +51,8 @@ const NOT_CONFIG = new Set<string>([
   SETTING.proxyUpdateRequest,
   SETTING.proxyUpdateResult,
   SETTING.proxyUpdaterCheckedAt,
+  SETTING.updateCheck,
+  SETTING.githubCopy,
 ]);
 const CONFIG_KEYS = Object.values(SETTING).filter((k) => !NOT_CONFIG.has(k));
 

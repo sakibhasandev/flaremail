@@ -19,9 +19,11 @@
     },
     // The web build also packs the proxy's source (apps/web/proxy-source.ts),
     // and builds the API reference from packages/api and docs/api.md
-    // (apps/web/docs/openapi.ts).
+    // (apps/web/docs/openapi.ts). It records the branch Workers Builds builds
+    // (apps/web/github-copy.ts).
     "@flaremail/web#build": {
       "dependsOn": ["^build"],
+      "env": ["WORKERS_CI_BRANCH"],
       "inputs": [
         "$TURBO_DEFAULT$",
         ".env*",

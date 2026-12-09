@@ -4,6 +4,7 @@ import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, ChevronRight, Circle, Globe, Inbox, Users, XCircle, type IconComponent } from "../../components/icons";
 import { setupQuery } from "../../lib/queries";
 import { Badge, Card, ErrorBox, IconTile, Loading, PageHeader, Section } from "../../components/ui";
+import { UpdatesSection } from "../../components/Updates";
 
 export const Route = createFileRoute("/admin/overview")({
   component: Overview,
@@ -101,6 +102,7 @@ function Overview() {
         </ul>
       </Card>
       </Section>
+      <UpdatesSection />
     </>
   );
 }

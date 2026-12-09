@@ -23,6 +23,7 @@ import type {
   ProxyUpdateStatus,
   SenderRule,
   SetupStatus,
+  UpdateStatus,
   User,
   Webhook,
 } from "@flaremail/api";
@@ -270,6 +271,13 @@ export const proxyQuery = queryOptions({
 export const proxyUpdateQuery = queryOptions({
   queryKey: [...keys.admin, "proxy", "update"] as const,
   queryFn: () => api<ProxyUpdateStatus>("/v1/proxy/update"),
+});
+
+export const updatesQuery = queryOptions({
+  queryKey: [...keys.admin, "updates"] as const,
+  queryFn: () => api<UpdateStatus>("/v1/updates"),
+  // The deployment checks once a day; an open tab need not ask more often than hourly.
+  staleTime: 60 * 60_000,
 });
 
 export const onboardingQuery = queryOptions({

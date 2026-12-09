@@ -6,6 +6,7 @@ import { handleEmail } from "./mail/receive";
 import { handleEventsBatch, type EventsMessage } from "./queues/events";
 import { handleSendingEventsBatch } from "./queues/sending-events";
 import { sweep } from "./queues/sweep";
+import { checkForUpdates } from "./updates";
 
 export { Mailbox } from "./mailbox/mailbox";
 export { MailImport } from "./import/job";
@@ -29,5 +30,7 @@ export default {
 
   async scheduled(_controller, env, ctx) {
     ctx.waitUntil(sweep(env).then((r) => console.log("sweep", JSON.stringify(r))));
+    // Reads the latest flaremail release from GitHub, which Admin shows (updates.ts).
+    ctx.waitUntil(checkForUpdates(env));
   },
 } satisfies ExportedHandler<AppEnv, unknown>;

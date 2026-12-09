@@ -1,0 +1,56 @@
+# Keeps a copy of flaremail, such as the one the Deploy to Cloudflare button
+# made, up to date with the latest flaremail release: once a day, and whenever
+# you click "Run workflow" under Actions → Update flaremail. Each update is one
+# commit on this branch, which Workers Builds deploys. See "Updating" in the
+# README.
+#
+# flaremail keeps this file twice, the same at both paths: here, where GitHub
+# runs it, and at github/workflows/update.yml, which the Deploy to Cloudflare
+# button copies (it leaves .github out) and Admin → Overview adds to a copy.
+name: Update flaremail
+
+on:
+  schedule:
+    - cron: "17 5 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: update-flaremail
+
+jobs:
+  update:
+    # Not in flaremail's own repository.
+    if: github.repository != 'sakibhasandev/flaremail'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      UPSTREAM_URL: https://github.com/sakibhasandev/flaremail.git
+      UPSTREAM_BRANCH: main
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+
+      # Runs the update script of flaremail's latest release rather than this
+      # copy's, so fixes to it reach copies without changing this file, which
+      # the workflow's token cannot do. Only released code runs here: a
+      # release is a tag such as v1.2.0, and pre-releases are skipped.
+      - name: Merge the latest flaremail release
+        env:
+          GIT_AUTHOR_NAME: github-actions[bot]
+          GIT_AUTHOR_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+          GIT_COMMITTER_NAME: github-actions[bot]
+          GIT_COMMITTER_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com
+        run: |
+          tag=$(git ls-remote --tags --refs --sort=-v:refname "$UPSTREAM_URL" 'v*' |
+            sed 's#.*refs/tags/##' | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' | head -n1 || true)
+          if [ -z "$tag" ]; then
+            echo "::notice::flaremail has no release yet, so there is nothing to update to."
+            exit 0
+          fi
+          git fetch --quiet --no-tags "$UPSTREAM_URL" "refs/tags/$tag"
+          git show FETCH_HEAD:scripts/update-from-upstream.sh > "$RUNNER_TEMP/update.sh"
+          UPSTREAM_REF="refs/tags/$tag" bash "$RUNNER_TEMP/update.sh"

@@ -25,6 +25,8 @@
     "docs",
     "vite.config.ts",
     "vite.docs.config.ts",
-    "proxy-source.ts"
+    "proxy-source.ts",
+    "github-copy.ts",
+    "github-copy.test.ts"
   ]
 }

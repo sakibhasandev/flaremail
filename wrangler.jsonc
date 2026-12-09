@@ -35,8 +35,9 @@
   "r2_buckets": [{ "binding": "MESSAGES", "bucket_name": "flaremail-messages" }],
 
   // Each Mailbox object applies its own migrations (apps/worker/migrations/mailbox),
-  // which the Worker bundles as text.
-  "rules": [{ "type": "Text", "globs": ["**/*.sql"], "fallthrough": true }],
+  // which the Worker bundles as text, as it does the update workflow that Admin
+  // adds to a copy (github/workflows/update.yml).
+  "rules": [{ "type": "Text", "globs": ["**/*.sql", "**/*.yml"], "fallthrough": true }],
 
   // One Mailbox object per mailbox: folders, message index, search index.
   // One MailImport object per import from another provider over IMAP.

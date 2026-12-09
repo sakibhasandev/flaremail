@@ -29,6 +29,7 @@ import { importRoutes } from "./routes/imports";
 import { mailRoutes } from "./routes/mail";
 import { onboardingRoutes } from "./routes/onboarding";
 import { proxyRoutes } from "./routes/proxy";
+import { updateRoutes } from "./routes/updates";
 import { installScript } from "../proxy/install";
 import { updaterCheckIn } from "../proxy/update";
 
@@ -224,3 +225,4 @@ app.route("/v1", mailRoutes);
 app.route("/v1", importRoutes);
 app.route("/v1", onboardingRoutes);
 app.route("/v1", proxyRoutes);
+app.route("/v1", updateRoutes);

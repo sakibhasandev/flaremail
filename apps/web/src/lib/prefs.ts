@@ -22,6 +22,8 @@ function stored<T extends string>(key: string) {
 export const sidebarPreference = stored<"collapsed" | "expanded">("flaremail:sidebar");
 export const themePreference = stored<"dark" | "light">("flaremail:theme");
 export const lastMailbox = stored<string>("flaremail:last-mailbox");
+/** The release whose notice the owner closed on Admin, which stays closed until the next one. */
+export const dismissedRelease = stored<string>("flaremail:dismissed-release");
 /** Whether the account panel lists the other mailboxes, or folds them away under the open one. */
 export const mailboxListPreference = stored<"collapsed" | "expanded">("flaremail:mailbox-list");
 /** Whether opening a message loads its remote images ("always", the default) or waits to be asked ("ask"). */
