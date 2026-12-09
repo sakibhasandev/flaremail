@@ -44,7 +44,7 @@ export const mailboxes = sqliteTable(
     status: text({ enum: MAILBOX_STATUSES }).notNull().default("active"),
     quota_bytes: integer(),
     daily_send_limit: integer().notNull().default(500),
-    /** Which AI features are on. A feature left out is off: read it with `aiSettings()`. */
+    /** Which AI features are on. A feature left out is off: read it with `aiSettings()`. Admins change it. */
     ai: text({ mode: "json" }).$type<Partial<MailboxAiSettings>>().notNull().default({}),
     created_at: integer().notNull(),
   },

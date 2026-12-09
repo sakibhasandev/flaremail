@@ -39,7 +39,7 @@ import { apiOrigin } from "../../cloudflare/proxy";
 import { normalizeAddress } from "../../lib/address";
 import { normalizeAppPassword, sha256Hex } from "../../lib/crypto";
 import { ApiError, badRequest, unauthorized } from "../../lib/errors";
-import { readJson, requireString, type HonoEnv } from "../util";
+import { readAiChange, readJson, requireString, type HonoEnv } from "../util";
 
 const LOGIN_WINDOW = 15 * 60 * 1000;
 
@@ -212,6 +212,7 @@ accountRoutes.put("/defaults", async (c) => {
     }
     next.mailbox_daily_send_limit = n;
   }
+  if (body.mailbox_ai !== undefined) next.mailbox_ai = { ...next.mailbox_ai, ...readAiChange(body.mailbox_ai, "mailbox_ai") };
   await saveSettings(c.env, { [SETTING.defaults]: JSON.stringify(next) });
   return c.json(next);
 });

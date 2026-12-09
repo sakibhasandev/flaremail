@@ -11,13 +11,13 @@ import type {
   SaveDraftRequest,
   SendRequest,
   UpdateFolderRequest,
-  UpdateMailboxAiRequest,
   UpdateMessageRequest,
 } from "@flaremail/api";
 import { CATEGORIES, MAX_MESSAGE_BYTES, UNSUBSCRIBED_KEYWORD, type Category, type UnsubscribeInfo, type UnsubscribeResult } from "@flaremail/api";
 import { mailboxStub } from "../../env";
 import { requireMailbox, type MailboxNeed } from "../../auth/context";
-import { aiSettings, mailboxAddresses, updateAiSettings } from "../../directory/directory";
+import { mailboxAddresses } from "../../directory/directory";
+import { aiSettings } from "../../ai/settings";
 import { db } from "../../directory/db";
 import { normalizeAddress, splitAddress } from "../../lib/address";
 import { base64Decode } from "../../lib/crypto";
@@ -465,21 +465,9 @@ mailRoutes.delete("/mailboxes/:mailbox/senders/:pattern", async (c) => {
 
 // ---------------------------------------------------------------- AI settings
 
-const AI_SETTINGS = ["spam_filter"] as const satisfies readonly (keyof UpdateMailboxAiRequest)[];
-
+// Anyone who can read the mailbox sees which AI features are on. Admins change them with
+// the mailbox (PATCH /v1/mailboxes/{mailbox}, in admin.ts), since the deployment pays for them.
 mailRoutes.get("/mailboxes/:mailbox/ai", async (c) => {
   const { mailbox } = await open(c, "read");
-  return c.json(aiSettings(mailbox));
-});
-
-mailRoutes.patch("/mailboxes/:mailbox/ai", async (c) => {
-  const body = await readJson<UpdateMailboxAiRequest>(c);
-  const { mailbox } = await open(c, "write");
-  const change: UpdateMailboxAiRequest = {};
-  for (const [key, value] of Object.entries(body)) {
-    if (!(AI_SETTINGS as readonly string[]).includes(key)) throw badRequest(`Unknown setting ${key}. Settings: ${AI_SETTINGS.join(", ")}.`);
-    if (typeof value !== "boolean") throw badRequest(`${key} must be true or false.`);
-    change[key as keyof UpdateMailboxAiRequest] = value;
-  }
-  return c.json(await updateAiSettings(db(c.env), mailbox, change));
+  return c.json(aiSettings(mailbox.ai));
 });

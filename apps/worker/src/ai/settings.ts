@@ -1,0 +1,14 @@
+// A mailbox's AI settings (docs/ai-features.md, 3.2). Admins turn features on,
+// in Admin → Mailboxes or with PATCH /v1/mailboxes/{mailbox}, because Workers AI
+// is billed to the deployment's account. New mailboxes start with the
+// deployment's defaults (`mailbox_ai`).
+
+import type { MailboxAiSettings } from "@flaremail/api";
+
+/** Every AI feature a mailbox has a setting for. */
+export const AI_FEATURES = ["spam_filter"] as const satisfies readonly (keyof MailboxAiSettings)[];
+
+/** Settings as stored, with every feature they have no setting for off. */
+export function aiSettings(stored: Partial<MailboxAiSettings> | null | undefined): MailboxAiSettings {
+  return { spam_filter: stored?.spam_filter === true };
+}

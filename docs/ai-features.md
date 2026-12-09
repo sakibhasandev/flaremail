@@ -7,7 +7,7 @@ flaremail can use [Workers AI](https://developers.cloudflare.com/workers-ai/) to
 ## 1. Rules every AI feature follows
 
 - **It runs in the owner's Cloudflare account.** The Worker calls models through a Workers AI binding (`AI` in `wrangler.jsonc`). A message goes to Workers AI in the same account and to no other service, as with everything else in flaremail. Cloudflare states that it does not use content processed by Workers AI to train models, and does not keep inputs or outputs after processing unless a stateful feature such as AI Gateway logging is used ([data usage](https://developers.cloudflare.com/workers-ai/platform/data-usage/)). flaremail does not route through AI Gateway, which logs prompts by default ([section 6](#6-open-questions), question 7). The one exception is the MCP server (4.12), whose whole purpose is to let an outside AI agent that the person connects read their mail.
-- **It is opt-in per mailbox.** Every feature has its own switch on each mailbox, and every switch starts off. A mailbox with nothing turned on is never sent to a model.
+- **It is opt-in per mailbox, and admins opt in.** Every feature has its own switch on each mailbox, and every switch starts off. Admins turn them on, not the people who use the mailbox, because the deployment's Cloudflare account pays for every call. A mailbox with nothing turned on is never sent to a model.
 - **Cheap models when mail arrives, larger ones on request.** Work done for every incoming message uses a small, fast model. Work done when someone clicks something, such as a summary or a draft reply, can afford a larger one.
 - **It fails open.** If Workers AI is slow or unavailable, mail is delivered and shown as it would be without the feature. A model never delays a delivery by more than a few seconds and never makes one fail.
 - **The model never makes mail less safe.** Mail is written by its sender, who can put instructions aimed at a model inside it. So AI only adds caution. The spam filter can move mail to Junk but never out of it, and sender lists and Cloudflare's authentication results still decide first. Nothing a model suggests is sent, saved as a rule or acted on without the person confirming it.
@@ -50,7 +50,7 @@ The catalog changes often: Cloudflare's JSON-mode page still lists models that a
 
 ### 3.2 Settings
 
-Each mailbox has AI settings, `MailboxAiSettings` in `packages/api/src/index.ts`, with one boolean per feature, all off by default. Each setting is added with its feature; only `spam_filter` exists so far.
+Each mailbox has AI settings, `MailboxAiSettings` in `packages/api/src/index.ts`, with one boolean per feature, all off by default. Each setting is added with its feature (in `AI_FEATURES`, `apps/worker/src/ai/settings.ts`, and the web inbox's `components/AiFeatures.tsx`); only `spam_filter` exists so far.
 
 | Setting | Feature |
 | --- | --- |
@@ -64,9 +64,10 @@ Each mailbox has AI settings, `MailboxAiSettings` in `packages/api/src/index.ts`
 | `semantic_search` | 9 and 10 |
 
 - **Where.** A JSON column, `ai`, on the directory's `mailboxes` table (`apps/worker/src/directory/schema.ts`, plus a D1 migration). The email handler already reads that row to find the mailbox (`resolveRecipient` in `directory/directory.ts`), so it learns which features are on without another call.
-- **API.** `GET /v1/mailboxes/{mailbox}/ai` and `PATCH` with a partial object, in `apps/worker/src/http/routes/mail.ts`, listed in `packages/api/src/routes.ts` (the OpenAPI test requires it) and `docs/api.md`. The permission is the one sender lists use: anyone signed in who can open the mailbox, or an API key with `manage`.
-- **Web inbox.** **Settings → AI**, `apps/web/src/routes/settings/ai.tsx`, built like Sender lists (`settings/filters.tsx`) with the mailbox picker (`MailboxPage`), one switch per feature, each with a sentence on what it does and what it sends to the model.
-- **No deployment-wide switch.** The owner pays for what any mailbox turns on, but the costs below are small. One can be added if owners ask.
+- **Who turns them on.** Admins: the owner for any mailbox, a domain admin for mailboxes wholly on their domains, as for a mailbox's quota. The deployment's Cloudflare account pays for every call, so the people who use a mailbox see its settings but cannot change them. v0.2.8 let anyone who could open a mailbox change them; that was moved to admins in the next release.
+- **API.** The settings are `Mailbox.ai`, changed with `ai` in `PATCH /v1/mailboxes/{mailbox}` (a partial object; `apps/worker/src/http/routes/admin.ts`), and set on `POST /v1/mailboxes`. New mailboxes start with the deployment's default, `DeploymentDefaults.mailbox_ai`, which the owner sets. `GET /v1/mailboxes/{mailbox}/ai` lets anyone who can read the mailbox see them.
+- **Web inbox.** Admins switch features in **Admin → Mailboxes**, in each mailbox's dialog, and set the default in **Admin → Defaults** (`AiSwitches` in `apps/web/src/components/AiFeatures.tsx`: one switch per feature, with a sentence on what it does and costs). **Settings → AI** (`routes/settings/ai.tsx`) shows each feature, whether it is on for the mailbox, and what it sends to the model.
+- **No deployment-wide switch.** Each mailbox's switches, and the default for new ones, are enough; one can be added if owners ask.
 
 ### 3.3 One pass when mail arrives
 

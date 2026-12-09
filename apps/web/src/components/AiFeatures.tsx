@@ -1,0 +1,61 @@
+// The AI features a mailbox can have (docs/ai-features.md). Admins turn them on, in
+// Admin → Mailboxes and, for new mailboxes, Admin → Defaults, because Workers AI is billed
+// to the deployment's Cloudflare account. Settings → AI shows people what is on.
+
+import { useId, type ComponentType } from "react";
+import type { MailboxAiSettings } from "@flaremail/api";
+import { ShieldAlert } from "./icons";
+import { cx, Switch } from "./ui";
+
+export interface AiFeature {
+  key: keyof MailboxAiSettings;
+  title: string;
+  icon: ComponentType<{ className?: string }>;
+  /** What it does and costs, in a sentence or two, for the admin deciding. */
+  summary: string;
+}
+
+export const AI_FEATURES: AiFeature[] = [
+  {
+    key: "spam_filter",
+    title: "Spam and phishing filter",
+    icon: ShieldAlert,
+    summary:
+      "Checks new mail from senders the mailbox does not know, moves clear junk to Junk, and warns about doubtful mail. About $0.02 to $0.04 per 1,000 messages checked.",
+  },
+];
+
+/** A switch for each AI feature, with what it does and costs. Callers give the list its frame. */
+export function AiSwitches({
+  value,
+  onChange,
+  className,
+}: {
+  value: MailboxAiSettings;
+  onChange: (value: MailboxAiSettings) => void;
+  className?: string;
+}) {
+  return (
+    <ul className={cx("flex flex-col divide-y divide-line", className)}>
+      {AI_FEATURES.map((f) => (
+        <AiSwitch key={f.key} feature={f} checked={value[f.key]} onChange={(on) => onChange({ ...value, [f.key]: on })} />
+      ))}
+    </ul>
+  );
+}
+
+function AiSwitch({ feature, checked, onChange }: { feature: AiFeature; checked: boolean; onChange: (on: boolean) => void }) {
+  const id = useId();
+  return (
+    <li className="flex items-start gap-3 px-3 py-2.5">
+      <feature.icon className="mt-0.5 size-4 shrink-0 text-muted" />
+      <div className="min-w-0 flex-1">
+        <p id={id} className="text-sm font-medium">
+          {feature.title}
+        </p>
+        <p className="mt-0.5 text-xs leading-relaxed text-muted">{feature.summary}</p>
+      </div>
+      <Switch aria-labelledby={id} checked={checked} onCheckedChange={onChange} className="mt-0.5" />
+    </li>
+  );
+}

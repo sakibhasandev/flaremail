@@ -48,7 +48,7 @@ A deployment-scoped key with `manage` acts as the owner.
 | `GET /v1/me` | `Me`: the credential's kind, user, the mailboxes it can open, and whether it can administer anything. |
 | `POST /v1/sessions` | API hostname only, no credential. `SessionRequest` → `SessionResponse`. Exchanges an address and app password for a proxy token. |
 | `GET /v1/setup` | Owner. `SetupStatus`: which configuration is in place. |
-| `GET /v1/defaults` | Anyone. `DeploymentDefaults`: how the web inbox starts out for people who have not chosen for themselves (theme, background, density, reading pane, inbox type and tabs, images), and what new mailboxes get (quota, daily send limit). Also in `Me.defaults`. |
+| `GET /v1/defaults` | Anyone. `DeploymentDefaults`: how the web inbox starts out for people who have not chosen for themselves (theme, background, density, reading pane, inbox type and tabs, images), and what new mailboxes get (quota, daily send limit, AI features). Also in `Me.defaults`. |
 | `PUT /v1/defaults` | Owner. A partial `DeploymentDefaults` → the whole. |
 
 `POST /v1/sessions` counts failures in 15-minute windows and answers `429` after 10 failures for one address from one client, 30 from one client, or 100 for one address. A client is one IPv4 address, or one IPv6 /64 network. The proxy passes the mail app's IP as `client_ip`, and each mail app is counted on its own. The Worker believes `client_ip` only from the proxy's own addresses, as entered in the proxy settings (for IPv6, anywhere in that /64). From any other sender, the address it names is counted only together with that sender, and the sender as a whole may fail 1,000 times. The address must be one of the app password's mailbox's own addresses (not a catch-all match); case and dashes in the password do not matter. An app password, and the proxy tokens it was exchanged for, work only while the password's user still has access to its mailbox.
@@ -131,12 +131,11 @@ Send the text `ping` to get `pong` back; do so about every 30 seconds. After a `
 
 ### AI features
 
-Each mailbox's AI features run on Workers AI in the deployment's own Cloudflare account, and each is off until someone turns it on for that mailbox. [ai-features.md](ai-features.md) describes them and the ones still to come.
+Each mailbox's AI features run on Workers AI in the deployment's own Cloudflare account, which pays for them, so admins turn them on, not the people who use the mailbox. Each is off until an admin turns it on for that mailbox: in the web inbox under **Admin → Mailboxes**, or with `PATCH /v1/mailboxes/{mailbox}` and `{ "ai": { "spam_filter": true } }` (features left out keep their setting; an unknown one is `400`). New mailboxes start with the deployment's defaults, `mailbox_ai` in `PUT /v1/defaults`, all off unless the owner changes them; `POST /v1/mailboxes` takes `ai` too. [ai-features.md](ai-features.md) describes the features and the ones still to come.
 
 | Method and path | Needs | Purpose |
 | --- | --- | --- |
-| `GET …/ai` | read | `MailboxAiSettings`: `{ "spam_filter": false }`. |
-| `PATCH …/ai` | manage | `UpdateMailboxAiRequest`, such as `{ "spam_filter": true }` → `MailboxAiSettings`. Settings left out keep their value; an unknown one is `400`. |
+| `GET …/ai` | read | `MailboxAiSettings`: `{ "spam_filter": false }`. Also in `Mailbox.ai`. |
 
 The spam filter (`spam_filter`) checks arriving mail from senders the mailbox does not know. It skips mail that a sender list or failed authentication already decides, mail from addresses the mailbox has sent to (through flaremail, or in Sent), replies to the mailbox's own mail, and retried deliveries, and it never checks imports, drafts, Sent copies or IMAP `APPEND`. For each message it checks, it sends the model the sender, Reply-To, subject, Cloudflare's authentication results, whether there is a `List-Unsubscribe` header, the hosts of up to 20 links, up to 5 attachment names and up to 3,000 characters of text, and gets a probability for each of `legitimate`, `spam`, `phishing` and `scam`:
 

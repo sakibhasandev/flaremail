@@ -9,6 +9,7 @@
 // stored, for example to recover sign-in from the dashboard.
 
 import { DEFAULT_DEPLOYMENT_DEFAULTS, type DeploymentDefaults } from "@flaremail/api";
+import { aiSettings } from "./ai/settings";
 import type { AppEnv } from "./env";
 import { normalizeTeamDomain } from "./auth/access";
 import { db } from "./directory/db";
@@ -139,7 +140,9 @@ export async function saveSettings(env: AppEnv, values: Record<string, string | 
 function parseDefaults(raw: string | null): DeploymentDefaults {
   if (!raw) return DEFAULT_DEPLOYMENT_DEFAULTS;
   try {
-    return { ...DEFAULT_DEPLOYMENT_DEFAULTS, ...(JSON.parse(raw) as Partial<DeploymentDefaults>) };
+    const stored = JSON.parse(raw) as Partial<DeploymentDefaults>;
+    // An AI feature added later starts off for new mailboxes.
+    return { ...DEFAULT_DEPLOYMENT_DEFAULTS, ...stored, mailbox_ai: aiSettings(stored.mailbox_ai) };
   } catch {
     return DEFAULT_DEPLOYMENT_DEFAULTS;
   }

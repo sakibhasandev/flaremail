@@ -3,7 +3,8 @@
 import type { WebhookEvent } from "@flaremail/api";
 import { mailboxStub, type AppEnv } from "../env";
 import { spamAnswers } from "../ai/arrival";
-import { aiSettings, resolveRecipient } from "../directory/directory";
+import { resolveRecipient } from "../directory/directory";
+import { aiSettings } from "../ai/settings";
 import { db } from "../directory/db";
 import { deliveryAddress } from "../lib/address";
 import { randomId, sha256Hex } from "../lib/crypto";
@@ -52,7 +53,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
 
   // The stream can be read only once.
   const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
-  const filtering = targets.filter((m) => aiSettings(m).spam_filter).map((m) => m.id);
+  const filtering = targets.filter((m) => aiSettings(m.ai).spam_filter).map((m) => m.id);
   const { parsed, index, search, links } = await indexMessage(raw, { links: filtering.length > 0 });
   const auth = readCloudflareAuthResults(parsed.fields);
   const junk = junkFromAuthResults(auth);

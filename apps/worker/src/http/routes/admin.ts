@@ -70,7 +70,8 @@ import {
 import { isValidDomain, normalizeDomain, splitAddress } from "../../lib/address";
 import { randomId } from "../../lib/crypto";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
-import { readJson, requireString, stringArray, type Ctx, type HonoEnv } from "../util";
+import { readAiChange, readJson, requireString, stringArray, type Ctx, type HonoEnv } from "../util";
+import { aiSettings } from "../../ai/settings";
 
 export const adminRoutes = new Hono<HonoEnv>();
 
@@ -308,6 +309,7 @@ adminRoutes.post("/mailboxes", async (c) => {
   const givenQuota = quotaParam(auth, body.quota_bytes, defaults.mailbox_quota_bytes);
   const quota = givenQuota === undefined ? defaults.mailbox_quota_bytes : givenQuota;
   const limit = sendLimitParam(body.daily_send_limit) ?? defaults.mailbox_daily_send_limit;
+  const ai = { ...defaults.mailbox_ai, ...(body.ai === undefined ? {} : readAiChange(body.ai, "ai")) };
   const userIds = stringArray(body.user_ids, "user_ids");
   for (const u of userIds) if (!(await getUser(db(c.env), u))) throw badRequest(`User ${u} does not exist.`);
 
@@ -316,7 +318,7 @@ adminRoutes.post("/mailboxes", async (c) => {
   const ruleId = await addressRule(c.env, domain, local);
   await db(c.env)
     .insert(mailboxes)
-    .values({ id: mailboxId, display_name: displayName, status: "active", quota_bytes: quota, daily_send_limit: limit, created_at: now });
+    .values({ id: mailboxId, display_name: displayName, status: "active", quota_bytes: quota, daily_send_limit: limit, ai, created_at: now });
   await insertAddress(
     db(c.env),
     { id: randomId("adr"), local_part: local, domain_id: domain.id, routing_rule_id: ruleId, created_at: now },
@@ -356,6 +358,8 @@ adminRoutes.patch("/mailboxes/:mailbox", async (c) => {
   if (quota !== undefined) set.quota_bytes = quota;
   const limit = sendLimitParam(body.daily_send_limit);
   if (limit !== undefined) set.daily_send_limit = limit;
+  // Only admins turn AI features on: the deployment's Cloudflare account pays for them.
+  if (body.ai !== undefined) set.ai = { ...aiSettings(current.ai), ...readAiChange(body.ai, "ai") };
   if (Object.keys(set).length) await db(c.env).update(mailboxes).set(set).where(eq(mailboxes.id, id));
   if (body.user_ids !== undefined) {
     const userIds = stringArray(body.user_ids, "user_ids");

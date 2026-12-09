@@ -1,5 +1,7 @@
 import type { Context } from "hono";
+import type { UpdateMailboxAiRequest } from "@flaremail/api";
 import type { AppEnv } from "../env";
+import { AI_FEATURES } from "../ai/settings";
 import type { AuthContext } from "../auth/context";
 import { badRequest } from "../lib/errors";
 
@@ -34,6 +36,22 @@ export function requireString(value: unknown, name: string, max = 1000): string 
   if (typeof value !== "string" || !value.trim()) throw badRequest(`${name} is required.`);
   if (value.length > max) throw badRequest(`${name} is too long.`);
   return value.trim();
+}
+
+/** AI features to turn on or off, from a request's `name` field, such as `{"spam_filter": true}`. */
+export function readAiChange(value: unknown, name: string): UpdateMailboxAiRequest {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) {
+    throw badRequest(`${name} must be an object such as {"spam_filter": true}.`);
+  }
+  const change: UpdateMailboxAiRequest = {};
+  for (const [key, on] of Object.entries(value)) {
+    if (!(AI_FEATURES as readonly string[]).includes(key)) {
+      throw badRequest(`${name} has an unknown feature, ${key}. Features: ${AI_FEATURES.join(", ")}.`);
+    }
+    if (typeof on !== "boolean") throw badRequest(`${name}.${key} must be true or false.`);
+    change[key as keyof UpdateMailboxAiRequest] = on;
+  }
+  return change;
 }
 
 export function stringArray(value: unknown, name: string): string[] {

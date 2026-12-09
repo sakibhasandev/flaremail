@@ -7,6 +7,7 @@ import { defaultsQuery, keys, meQuery } from "../../lib/queries";
 import { defaultsOfLook, lookOfDefaults } from "../../lib/display";
 import { DefaultsFields } from "../../components/OnboardingSteps";
 import { ThemeOptions } from "../../components/DisplaySettings";
+import { AiSwitches } from "../../components/AiFeatures";
 import { Button, Card, ErrorBox, Loading, PageHeader, Section, useToast } from "../../components/ui";
 
 export const Route = createFileRoute("/admin/defaults")({
@@ -67,6 +68,14 @@ function Defaults() {
       <Section title="Settings">
         <Card className="p-5">
           <DefaultsFields value={draft} onChange={patch} />
+        </Card>
+      </Section>
+      <Section
+        title="AI for new mailboxes"
+        description="What mailboxes created from now on start with. Mailboxes you already have keep theirs: change those under Mailboxes. Runs on Workers AI, billed to this deployment's Cloudflare account."
+      >
+        <Card>
+          <AiSwitches value={draft.mailbox_ai} onChange={(mailbox_ai) => patch({ mailbox_ai })} className="py-1" />
         </Card>
       </Section>
     </>

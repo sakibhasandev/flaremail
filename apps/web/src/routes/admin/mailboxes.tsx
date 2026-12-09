@@ -6,6 +6,7 @@ import type { Address, CreateMailboxRequest, Domain, Mailbox, MailboxDetail, Upd
 import { api } from "../../lib/api";
 import { addressesQuery, adminMailboxesQuery, domainsQuery, keys, mailboxDetailQuery, meQuery, useRefreshAdmin, usersQuery } from "../../lib/queries";
 import { formatBytes } from "../../lib/format";
+import { AiSwitches } from "../../components/AiFeatures";
 import {
   Avatar,
   Badge,
@@ -77,6 +78,7 @@ function Mailboxes() {
                   </span>,
                   m.daily_send_limit === 0 ? "Receives only" : `Sends up to ${m.daily_send_limit.toLocaleString()} a day`,
                   m.quota_bytes ? `${formatBytes(m.quota_bytes)} quota` : null,
+                  m.ai.spam_filter ? "Spam filter on" : null,
                 ]}
               />
             ))}
@@ -211,6 +213,7 @@ function EditMailboxForm({ detail, domains, onClose }: { detail: MailboxDetail; 
   const [quotaMb, setQuotaMb] = useState(detail.quota_bytes ? String(Math.round(detail.quota_bytes / 1024 / 1024)) : "");
   const [limit, setLimit] = useState(String(detail.daily_send_limit));
   const [userIds, setUserIds] = useState(detail.user_ids);
+  const [ai, setAi] = useState(detail.ai);
   const qc = useQueryClient();
   const refreshAdmin = useRefreshAdmin();
   const toast = useToast();
@@ -228,6 +231,7 @@ function EditMailboxForm({ detail, domains, onClose }: { detail: MailboxDetail; 
         daily_send_limit: Number(limit),
         // Domain admins cannot see everyone who has access, so they leave the list alone.
         user_ids: me.is_owner ? userIds : undefined,
+        ai,
       };
       return api<Mailbox>(`/v1/mailboxes/${detail.id}`, { method: "PATCH", body });
     },
@@ -277,6 +281,13 @@ function EditMailboxForm({ detail, domains, onClose }: { detail: MailboxDetail; 
         </Field>
       </div>
       {me.is_owner && <UserPicker value={userIds} onChange={setUserIds} />}
+      <div className="flex flex-col gap-2">
+        <h3 className="text-[13px] font-medium">AI</h3>
+        <AiSwitches value={ai} onChange={setAi} className="rounded-md border border-line" />
+        <p className="text-xs text-muted">
+          Runs on Workers AI, billed to this deployment&rsquo;s Cloudflare account. People who open the mailbox see what is on in Settings.
+        </p>
+      </div>
       <Addresses mailbox={detail} domains={domains} />
       {save.error && <ErrorBox error={save.error} />}
       <div className="flex justify-end gap-2 border-t border-line pt-4">

@@ -12,8 +12,9 @@ import { env, exports } from "cloudflare:workers";
 import type {
   AppendResult,
   CreateApiKeyResponse,
-  MailboxAiSettings,
+  DeploymentDefaults,
   Mailbox,
+  Me,
   MessageDetail,
   MessageSummary,
   Page,
@@ -188,7 +189,7 @@ describe("the spam filter", () => {
   const list = async (folder: string) => (await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=${folder}&limit=500`))).items;
   const find = async (folder: string, subject: string) => (await list(folder)).find((m) => m.subject === subject);
   const detail = (id: string) => json<MessageDetail>(web(`${mb()}/messages/${id}`));
-  const setFilter = (on: boolean) => json<MailboxAiSettings>(web(`${mb()}/ai`, { method: "PATCH", body: { spam_filter: on } }));
+  const setFilter = async (on: boolean) => (await json<Mailbox>(web(mb(), { method: "PATCH", body: { ai: { spam_filter: on } } }))).ai;
 
   beforeAll(async () => {
     ({ mailbox } = await aliceMailbox());
@@ -203,17 +204,47 @@ describe("the spam filter", () => {
     expect(ai.events[0]!.data.ai).toBeUndefined();
   });
 
-  it("is turned on and off for one mailbox, by those who may manage it", async () => {
-    expect((await web(`${mb()}/ai`, { method: "PATCH", body: { spam_filter: "yes" } })).status).toBe(400);
-    expect((await web(`${mb()}/ai`, { method: "PATCH", body: { tabs: true } })).status).toBe(400);
-    const reader = await json<CreateApiKeyResponse>(
-      web("/v1/api-keys", { method: "POST", body: { label: "reader", scope_type: "mailbox", scope_id: mailbox.id, permissions: ["read"] } }),
+  it("is turned on and off by admins, not by whoever can open the mailbox", async () => {
+    for (const ai of [{ spam_filter: "yes" }, { tabs: true }, true]) {
+      expect((await web(mb(), { method: "PATCH", body: { ai } })).status).toBe(400);
+    }
+    // A key that can do anything with this one mailbox, as its user can, but administers nothing.
+    const user = await json<CreateApiKeyResponse>(
+      web("/v1/api-keys", {
+        method: "POST",
+        body: { label: "user", scope_type: "mailbox", scope_id: mailbox.id, permissions: ["read", "send", "manage"] },
+      }),
     );
-    expect(await json(api(reader.key, `${mb()}/ai`))).toEqual({ spam_filter: false });
-    expect((await api(reader.key, `${mb()}/ai`, { method: "PATCH", body: { spam_filter: true } })).status).toBe(403);
+    expect(await json(api(user.key, `${mb()}/ai`))).toEqual({ spam_filter: false });
+    expect((await api(user.key, mb(), { method: "PATCH", body: { ai: { spam_filter: true } } })).status).toBe(404);
+    expect((await api(user.key, `${mb()}/ai`, { method: "PATCH", body: { spam_filter: true } })).status).toBe(404);
+    expect(await json(api(user.key, `${mb()}/ai`))).toEqual({ spam_filter: false });
+
     expect(await setFilter(true)).toEqual({ spam_filter: true });
-    // Settings left out keep their value.
-    expect(await json(web(`${mb()}/ai`, { method: "PATCH", body: {} }))).toEqual({ spam_filter: true });
+    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: true });
+    const me = await json<Me>(web("/v1/me"));
+    expect(me.mailboxes.find((m) => m.id === mailbox.id)?.ai).toEqual({ spam_filter: true });
+    // A change that leaves AI out keeps it.
+    expect((await json<Mailbox>(web(mb(), { method: "PATCH", body: { display_name: "Alice" } }))).ai).toEqual({ spam_filter: true });
+  });
+
+  it("starts new mailboxes with the deployment's default, which the owner sets", async () => {
+    expect((await web("/v1/defaults", { method: "PUT", body: { mailbox_ai: { tabs: true } } })).status).toBe(400);
+    expect((await json<DeploymentDefaults>(web("/v1/defaults"))).mailbox_ai).toEqual({ spam_filter: false });
+    const me = await json<Me>(web("/v1/me"));
+    const create = (local: string, ai?: object) =>
+      json<Mailbox>(
+        web("/v1/mailboxes", { method: "POST", body: { display_name: local, address: `${local}@example.com`, user_ids: [me.user!.id], ai } }),
+      );
+    const dora = await create("dora");
+    expect(dora.ai).toEqual({ spam_filter: false });
+    expect((await create("erin", { spam_filter: true })).ai).toEqual({ spam_filter: true });
+    await json(web("/v1/defaults", { method: "PUT", body: { mailbox_ai: { spam_filter: true } } }));
+    expect((await create("fred")).ai).toEqual({ spam_filter: true });
+    expect((await create("gina", { spam_filter: false })).ai).toEqual({ spam_filter: false });
+    // Mailboxes made before keep their setting.
+    expect(await json(web(`/v1/mailboxes/${dora.id}/ai`))).toEqual({ spam_filter: false });
+    await json(web("/v1/defaults", { method: "PUT", body: { mailbox_ai: { spam_filter: false } } }));
   });
 
   it("moves phishing to Junk, says why, and tells the webhook", async () => {
@@ -322,7 +353,7 @@ describe("the spam filter", () => {
     const carl = await json<Mailbox>(
       web("/v1/mailboxes", { method: "POST", body: { display_name: "Carl", address: "carl@example.com", user_ids: [me.user.id] } }),
     );
-    await json(web(`/v1/mailboxes/${bob.id}/ai`, { method: "PATCH", body: { spam_filter: true } }));
+    await json(web(`/v1/mailboxes/${bob.id}`, { method: "PATCH", body: { ai: { spam_filter: true } } }));
     await json(web("/v1/addresses", { method: "POST", body: { address: "team@example.com", mailbox_ids: [mailbox.id, bob.id, carl.id] } }));
     const ai = standIn(() => classifierOutput(PHISHING));
     await deliver(textMessage({ to: "team@example.com", subject: "team phish" }), "eve@sender.test", "team@example.com", ai.bindings);

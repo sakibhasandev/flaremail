@@ -228,6 +228,8 @@ export interface Mailbox {
   daily_send_limit: number;
   /** Every address that points at this mailbox, as `name@domain`. */
   addresses: string[];
+  /** Which AI features are on. Admins turn them on, with `PATCH /v1/mailboxes/{mailbox}`. */
+  ai: MailboxAiSettings;
   created_at: Millis;
 }
 
@@ -251,6 +253,8 @@ export interface CreateMailboxRequest {
   daily_send_limit?: number;
   /** Users who may open the mailbox. */
   user_ids?: Id[];
+  /** AI features to turn on or off. Those left out come from the deployment's defaults (`mailbox_ai`). */
+  ai?: UpdateMailboxAiRequest;
 }
 
 export interface UpdateMailboxRequest {
@@ -259,6 +263,8 @@ export interface UpdateMailboxRequest {
   quota_bytes?: number | null;
   daily_send_limit?: number;
   user_ids?: Id[];
+  /** AI features to turn on or off. Those left out keep their setting. */
+  ai?: UpdateMailboxAiRequest;
 }
 
 export interface Address {
@@ -768,9 +774,9 @@ export interface CreateSenderRuleRequest {
 // ---------------------------------------------------------------- AI features
 
 /**
- * A mailbox's AI features, each off until someone turns it on. They run on
- * Workers AI in the deployment's own Cloudflare account; a mailbox with none
- * on is never sent to a model.
+ * A mailbox's AI features, each off until an admin turns it on. They run on
+ * Workers AI in the deployment's own Cloudflare account, which pays for them;
+ * a mailbox with none on is never sent to a model.
  */
 export interface MailboxAiSettings {
   /**
@@ -1080,6 +1086,8 @@ export interface DeploymentDefaults {
   /** For new mailboxes. Null means no quota. */
   mailbox_quota_bytes: number | null;
   mailbox_daily_send_limit: number;
+  /** The AI features new mailboxes start with. Changing it leaves existing mailboxes as they are. */
+  mailbox_ai: MailboxAiSettings;
 }
 
 export const DEFAULT_DEPLOYMENT_DEFAULTS: DeploymentDefaults = {
@@ -1092,6 +1100,7 @@ export const DEFAULT_DEPLOYMENT_DEFAULTS: DeploymentDefaults = {
   show_images: true,
   mailbox_quota_bytes: null,
   mailbox_daily_send_limit: 500,
+  mailbox_ai: { spam_filter: false },
 };
 
 // ---------------------------------------------------------------- onboarding

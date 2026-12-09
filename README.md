@@ -166,7 +166,7 @@ curl -X POST "http://localhost:8787/cdn-cgi/handler/email?from=bob@example.org&t
 
 Messages sent locally are written as `.eml` files under `.wrangler/tmp/`.
 
-Workers AI, which the AI features use (**Settings → AI**, [docs/ai-features.md](docs/ai-features.md)), has no local version. `pnpm dev` runs the Worker with `--local`, so it needs no Cloudflare login, and every AI feature acts as if it were off. To try them, run the Worker with `pnpm --filter @flaremail/worker dev:ai` instead, signed in with `wrangler login` and with `CLOUDFLARE_ACCOUNT_ID` set when the login reaches several accounts; its model calls are made in, and billed to, that account. Tests never call Workers AI.
+Workers AI, which the AI features use (admins turn them on in **Admin → Mailboxes**; [docs/ai-features.md](docs/ai-features.md)), has no local version. `pnpm dev` runs the Worker with `--local`, so it needs no Cloudflare login, and every AI feature acts as if it were off. To try them, run the Worker with `pnpm --filter @flaremail/worker dev:ai` instead, signed in with `wrangler login` and with `CLOUDFLARE_ACCOUNT_ID` set when the login reaches several accounts; its model calls are made in, and billed to, that account. Tests never call Workers AI.
 
 | Command | Does |
 | --- | --- |
