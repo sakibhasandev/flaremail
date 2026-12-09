@@ -5,8 +5,10 @@ import type {
   EmailAddress,
   Envelope,
   FolderRole,
+  MessageAi,
   MimePart,
   SendResult,
+  SpamFilterResult,
 } from "@flaremail/api";
 import type { JunkVerdict } from "../mail/auth-results";
 
@@ -49,10 +51,24 @@ export interface DeliverInput extends StoredObject {
   sender: string | null;
   junk: JunkVerdict;
   quota_bytes: number | null;
+  /**
+   * The spam filter's answer, when the mailbox has the filter on and `needsSpamCheck` said
+   * to ask. Applied only when neither a sender list nor authentication decides.
+   */
+  spam?: SpamFilterResult;
+}
+
+/** What `needsSpamCheck` reads of a delivery. */
+export interface SpamCheckInput {
+  dedupe_key: string;
+  sender: string | null;
+  junk: JunkVerdict;
+  /** The message's In-Reply-To and References. */
+  refs: string[];
 }
 
 export type DeliverResult =
-  | { status: "stored"; id: string; folder_id: number; uid: number; junk: boolean }
+  | { status: "stored"; id: string; folder_id: number; uid: number; junk: boolean; ai?: MessageAi }
   | { status: "duplicate" }
   | { status: "full" };
 

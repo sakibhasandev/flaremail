@@ -49,6 +49,7 @@ import type {
   FolderUids,
   LiveEvent,
   MailboxUsage,
+  MessageAi,
   MessageChanges,
   MessageIndexEntry,
   MessageSummary,
@@ -96,6 +97,7 @@ import type {
   ImportItem,
   ImportItemResult,
   IndexFields,
+  SpamCheckInput,
   StoredObject,
 } from "./types";
 
@@ -843,7 +845,13 @@ export class Mailbox extends DurableObject<AppEnv> {
   }
 
   /** Inserts a message row and its search entry. Call inside a transaction. */
-  private insertMessage(folder: FolderRow, obj: StoredObject, flags: string[], modseq: number): { id: string; uid: number } {
+  private insertMessage(
+    folder: FolderRow,
+    obj: StoredObject,
+    flags: string[],
+    modseq: number,
+    ai: MessageAi | null = null,
+  ): { id: string; uid: number } {
     const uid = folder.uid_next;
     const subjectKey = threadSubject(obj.index.subject);
     const id = randomId("msg");
@@ -876,6 +884,7 @@ export class Mailbox extends DurableObject<AppEnv> {
         snippet: obj.index.snippet,
         has_attachments: obj.index.has_attachments ? 1 : 0,
         category: categorize({ header: obj.index.header, from: obj.index.from?.address ?? null, subject: obj.index.subject }),
+        ai,
       })
       .returning({ seq: messages.seq })
       .get();
@@ -908,6 +917,62 @@ export class Mailbox extends DurableObject<AppEnv> {
     return this.db.select({ one: sql`1` }).from(deliveries).where(eq(deliveries.key, key)).get() !== undefined;
   }
 
+  /** Whether the mailbox has sent mail to an address: through flaremail, or as mail in Sent, such as a mail app's copy or imported mail. */
+  private hasWrittenTo(address: string): boolean {
+    const sent = this.db
+      .select({ one: sql`1` })
+      .from(outboundRecipients)
+      .where(eq(outboundRecipients.address, address))
+      .limit(1)
+      .get();
+    if (sent) return true;
+    // The search index's recipients column holds each message's To, Cc and Bcc, as "name address" words.
+    const words = address.split(/[^\p{L}\p{N}_]+/u).filter(Boolean);
+    if (words.length === 0) return false;
+    const phrase = `recipients : (${words.map((w) => `"${w.replace(/"/g, '""')}"`).join(" + ")})`;
+    const hit = this.db
+      .select({ one: sql`1` })
+      .from(search)
+      .innerJoin(messages, eq(messages.seq, search.rowid))
+      .where(
+        and(
+          sql`${search} MATCH ${phrase}`,
+          inArray(messages.folder_id, this.foldersWithRoles(["sent"])),
+          sql`instr(' ' || lower(${search.recipients}) || ' ', ${` ${address} `}) > 0`,
+        ),
+      )
+      .limit(1)
+      .get();
+    return hit !== undefined;
+  }
+
+  /** Whether In-Reply-To or References names a message the mailbox sent. */
+  private repliesToOwnMail(refs: string[]): boolean {
+    const ids = [...new Set(refs.filter(Boolean))].slice(-21);
+    if (ids.length === 0) return false;
+    const inSent = this.db
+      .select({ one: sql`1` })
+      .from(messages)
+      .where(and(inArray(messages.message_id, ids), inArray(messages.folder_id, this.foldersWithRoles(["sent"]))))
+      .limit(1)
+      .get();
+    if (inSent) return true;
+    // Email Sending gives what it sends a Message-ID of its own.
+    return this.db.select({ one: sql`1` }).from(outboundRefs).where(inArray(outboundRefs.cloudflare_message_id, ids)).limit(1).get() !== undefined;
+  }
+
+  /**
+   * Whether the spam filter should check a delivery. It does not check a retry of one
+   * already stored, mail that a sender list or failed authentication decides, mail from
+   * an address the mailbox has written to, or replies to the mailbox's own mail.
+   */
+  needsSpamCheck(input: SpamCheckInput): boolean {
+    if (this.hasDelivery(input.dedupe_key)) return false;
+    if (input.junk.junk || this.senderRule(input.sender) !== null) return false;
+    if (input.sender && this.hasWrittenTo(input.sender.toLowerCase())) return false;
+    return !this.repliesToOwnMail(input.refs);
+  }
+
   /** Stores an incoming message in Inbox or Junk, or a delivery-failure notice. Called once per mailbox for each delivery. */
   deliver(input: DeliverInput): DeliverResult {
     const result = this.ctx.storage.transactionSync((): DeliverResult => {
@@ -917,12 +982,18 @@ export class Mailbox extends DurableObject<AppEnv> {
       }
       const rule = this.senderRule(input.sender);
       // An allow rule trusts a sender, not mail forged in its name: a DMARC failure stays in Junk.
-      const junk = rule === "block" || (input.junk.junk && (rule !== "allow" || input.junk.dmarc_failed));
+      const decided = rule === "block" || (input.junk.junk && (rule !== "allow" || input.junk.dmarc_failed));
+      // The spam filter only adds caution where neither a sender list nor authentication decided.
+      const spam = rule === null && !input.junk.junk ? input.spam : undefined;
+      const junk = decided || spam?.action === "junk";
+      const flags = junk ? ["$Junk"] : [];
+      if (spam?.action === "junk" && spam.verdict === "phishing") flags.push("$Phishing");
+      const ai: MessageAi | null = spam ? { spam } : null;
       const folder = this.folderRow(junk ? "junk" : "inbox");
       const modseq = this.nextModseq();
-      const { id, uid } = this.insertMessage(folder, input, junk ? ["$Junk"] : [], modseq);
+      const { id, uid } = this.insertMessage(folder, input, flags, modseq, ai);
       this.db.insert(deliveries).values({ key: input.dedupe_key, message_id: id, created_at: Date.now() }).run();
-      return { status: "stored", id, folder_id: folder.id, uid, junk };
+      return { status: "stored", id, folder_id: folder.id, uid, junk, ...(ai && { ai }) };
     });
     if (result.status === "stored") this.notify([result.folder_id]);
     return result;
@@ -1273,14 +1344,15 @@ export class Mailbox extends DurableObject<AppEnv> {
     return entry;
   }
 
-  /** One message with its index fields and the R2 key of its raw bytes. */
-  getMessage(id: string): (MessageIndexEntry & { r2_key: string; references: string[] }) | null {
+  /** One message with its index fields, the R2 key of its raw bytes, and what AI features worked out about it. */
+  getMessage(id: string): (MessageIndexEntry & { r2_key: string; references: string[]; ai: MessageAi | null }) | null {
     const row = this.db.select().from(messages).where(eq(messages.id, id)).get();
     if (!row) return null;
     return {
       ...this.toIndexEntry(row, new Set(["header", "structure", "envelope"])),
       r2_key: row.r2_key,
       references: JSON.parse(row.refs) as string[],
+      ai: row.ai,
     };
   }
 

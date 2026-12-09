@@ -531,6 +531,8 @@ export interface MessageDetail extends MessageSummary {
   } | null;
   /** How to leave the mailing list the message came from, as Gmail's Unsubscribe link offers. `null` when it names no way. */
   unsubscribe: UnsubscribeInfo | null;
+  /** What the mailbox's spam filter made of the message when it arrived. `null` when the filter did not check it. */
+  spam_filter: SpamFilterResult | null;
 }
 
 /**
@@ -763,6 +765,46 @@ export interface CreateSenderRuleRequest {
   action: SenderAction;
 }
 
+// ---------------------------------------------------------------- AI features
+
+/**
+ * A mailbox's AI features, each off until someone turns it on. They run on
+ * Workers AI in the deployment's own Cloudflare account; a mailbox with none
+ * on is never sent to a model.
+ */
+export interface MailboxAiSettings {
+  /**
+   * Checks arriving mail from senders the mailbox does not know for spam,
+   * phishing and scams, and moves what is clearly junk to Junk.
+   */
+  spam_filter: boolean;
+}
+
+/** Turns features on or off; those left out keep their setting. */
+export type UpdateMailboxAiRequest = Partial<MailboxAiSettings>;
+
+/** The spam filter's answers. `legitimate` covers marketing the person signed up for. */
+export type SpamVerdict = "legitimate" | "spam" | "phishing" | "scam";
+export const SPAM_VERDICTS: readonly SpamVerdict[] = ["legitimate", "spam", "phishing", "scam"];
+
+export interface SpamFilterResult {
+  /** The most likely answer. */
+  verdict: SpamVerdict;
+  /** The probability of each answer; together they make 1. */
+  probabilities: Record<SpamVerdict, number>;
+  /**
+   * What the filter did. `junk`: `legitimate` was below 0.2, and the message went to Junk with
+   * `$Junk` (and `$Phishing` when phishing was the most likely answer). `warning`: `legitimate`
+   * was from 0.2 to 0.5, and the message stayed in the Inbox with a warning. `none`: left alone.
+   */
+  action: "junk" | "warning" | "none";
+}
+
+/** What a mailbox's AI features worked out about a message when it arrived. Only the features that ran are present. */
+export interface MessageAi {
+  spam?: SpamFilterResult;
+}
+
 // ---------------------------------------------------------------- webhooks and events
 
 export type WebhookEventType =
@@ -821,6 +863,8 @@ export interface WebhookEvent {
     recipient?: string;
     subject?: string;
     detail?: string | null;
+    /** `message.received`: what the mailbox's AI features worked out, when any ran on the message. */
+    ai?: MessageAi;
   };
 }
 

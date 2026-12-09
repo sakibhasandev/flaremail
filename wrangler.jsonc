@@ -75,6 +75,11 @@
 
   "send_email": [{ "name": "EMAIL" }],
 
+  // Workers AI, in this account, for the AI features each mailbox can turn
+  // on (docs/ai-features.md). Nothing is sent to a model for a mailbox that
+  // has none on. `pnpm dev` runs with it disabled (`--local`).
+  "ai": { "binding": "AI" },
+
   // Daily maintenance: removes R2 objects that no index row points at.
   "triggers": { "crons": ["17 3 * * *"] },
 

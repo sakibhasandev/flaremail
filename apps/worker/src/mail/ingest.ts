@@ -20,20 +20,22 @@ export interface Indexed {
   parsed: ParsedMessage;
   index: IndexFields;
   search: SearchFields;
+  /** With `links`: the hosts the message's links go to, for the spam filter. */
+  links: string[];
 }
 
 function searchable(list: EmailAddress[]): string {
   return list.map((a) => (a.name ? `${a.name} ${a.address}` : a.address)).join(" ");
 }
 
-export async function indexMessage(raw: Uint8Array): Promise<Indexed> {
+export async function indexMessage(raw: Uint8Array, opts: { links?: boolean } = {}): Promise<Indexed> {
   const parsed = parseMessage(raw);
   const env = parsed.envelope;
   const from = flattenAddresses(env.from);
   const to = flattenAddresses(env.to);
   const cc = flattenAddresses(env.cc);
   const bcc = flattenAddresses(env.bcc);
-  const text = await extractText(raw);
+  const text = await extractText(raw, opts);
   const subject = env.subject ?? "";
   const index: IndexFields = {
     header: parsed.header,
@@ -56,7 +58,7 @@ export async function indexMessage(raw: Uint8Array): Promise<Indexed> {
     subject,
     body: text.body,
   };
-  return { parsed, index, search };
+  return { parsed, index, search, links: text.links };
 }
 
 export function newObjectKey(mailboxId: string): string {

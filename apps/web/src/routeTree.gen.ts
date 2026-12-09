@@ -22,6 +22,7 @@ import { Route as AdminOverviewRouteImport } from './routes/admin/overview'
 import { Route as AdminUsersRouteImport } from './routes/admin/users'
 import { Route as MailMailboxIdRouteImport } from './routes/mail/$mailboxId'
 import { Route as SettingsIndexRouteImport } from './routes/settings/index'
+import { Route as SettingsAiRouteImport } from './routes/settings/ai'
 import { Route as SettingsApiKeysRouteImport } from './routes/settings/api-keys'
 import { Route as SettingsAppPasswordsRouteImport } from './routes/settings/app-passwords'
 import { Route as SettingsFiltersRouteImport } from './routes/settings/filters'
@@ -99,6 +100,11 @@ const MailMailboxIdRoute = MailMailboxIdRouteImport.update({
 const SettingsIndexRoute = SettingsIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsAiRoute = SettingsAiRouteImport.update({
+  id: '/ai',
+  path: '/ai',
   getParentRoute: () => SettingsRoute,
 } as any)
 const SettingsApiKeysRoute = SettingsApiKeysRouteImport.update({
@@ -181,6 +187,7 @@ export interface FileRoutesByFullPath {
   '/admin/overview': typeof AdminOverviewRoute
   '/admin/users': typeof AdminUsersRoute
   '/mail/$mailboxId': typeof MailMailboxIdRouteWithChildren
+  '/settings/ai': typeof SettingsAiRoute
   '/settings/api-keys': typeof SettingsApiKeysRoute
   '/settings/app-passwords': typeof SettingsAppPasswordsRoute
   '/settings/filters': typeof SettingsFiltersRoute
@@ -206,6 +213,7 @@ export interface FileRoutesByTo {
   '/admin/mailboxes': typeof AdminMailboxesRoute
   '/admin/overview': typeof AdminOverviewRoute
   '/admin/users': typeof AdminUsersRoute
+  '/settings/ai': typeof SettingsAiRoute
   '/settings/api-keys': typeof SettingsApiKeysRoute
   '/settings/app-passwords': typeof SettingsAppPasswordsRoute
   '/settings/filters': typeof SettingsFiltersRoute
@@ -234,6 +242,7 @@ export interface FileRoutesById {
   '/admin/overview': typeof AdminOverviewRoute
   '/admin/users': typeof AdminUsersRoute
   '/mail/$mailboxId': typeof MailMailboxIdRouteWithChildren
+  '/settings/ai': typeof SettingsAiRoute
   '/settings/api-keys': typeof SettingsApiKeysRoute
   '/settings/app-passwords': typeof SettingsAppPasswordsRoute
   '/settings/filters': typeof SettingsFiltersRoute
@@ -264,6 +273,7 @@ export interface FileRouteTypes {
     | '/admin/overview'
     | '/admin/users'
     | '/mail/$mailboxId'
+    | '/settings/ai'
     | '/settings/api-keys'
     | '/settings/app-passwords'
     | '/settings/filters'
@@ -289,6 +299,7 @@ export interface FileRouteTypes {
     | '/admin/mailboxes'
     | '/admin/overview'
     | '/admin/users'
+    | '/settings/ai'
     | '/settings/api-keys'
     | '/settings/app-passwords'
     | '/settings/filters'
@@ -316,6 +327,7 @@ export interface FileRouteTypes {
     | '/admin/overview'
     | '/admin/users'
     | '/mail/$mailboxId'
+    | '/settings/ai'
     | '/settings/api-keys'
     | '/settings/app-passwords'
     | '/settings/filters'
@@ -432,6 +444,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/settings/'
       preLoaderRoute: typeof SettingsIndexRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/ai': {
+      id: '/settings/ai'
+      path: '/ai'
+      fullPath: '/settings/ai'
+      preLoaderRoute: typeof SettingsAiRouteImport
       parentRoute: typeof SettingsRoute
     }
     '/settings/api-keys': {
@@ -551,6 +570,7 @@ const AdminRouteChildren: AdminRouteChildren = {
 const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
 
 interface SettingsRouteChildren {
+  SettingsAiRoute: typeof SettingsAiRoute
   SettingsApiKeysRoute: typeof SettingsApiKeysRoute
   SettingsAppPasswordsRoute: typeof SettingsAppPasswordsRoute
   SettingsFiltersRoute: typeof SettingsFiltersRoute
@@ -562,6 +582,7 @@ interface SettingsRouteChildren {
 }
 
 const SettingsRouteChildren: SettingsRouteChildren = {
+  SettingsAiRoute: SettingsAiRoute,
   SettingsApiKeysRoute: SettingsApiKeysRoute,
   SettingsAppPasswordsRoute: SettingsAppPasswordsRoute,
   SettingsFiltersRoute: SettingsFiltersRoute,

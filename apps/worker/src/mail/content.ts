@@ -3,7 +3,7 @@
 
 import PostalMime, { type Email, type Address } from "postal-mime";
 import type { AttachmentInfo, EmailAddress } from "@flaremail/api";
-import { htmlToText } from "./html";
+import { anchors, decodeEntities, htmlToText } from "./html";
 
 /** The line a mail app puts above a quoted reply, such as "On Mon, 7 Dec 2026, Bob <bob@x> wrote:". */
 const ATTRIBUTION = /^On .{4,300}wrote:$/;
@@ -21,19 +21,43 @@ export function makeSnippet(text: string, length = 200): string {
 
 const MAX_SEARCH_BODY = 64 * 1024;
 
+const MAX_LINK_HOSTS = 20;
+
+/** The hosts of a message's web links, from its HTML's links and the addresses written in its text, first seen first. */
+export function linkHosts(html: string | null | undefined, text: string): string[] {
+  const hosts = new Set<string>();
+  const add = (url: string) => {
+    try {
+      const u = new URL(url.trim());
+      if ((u.protocol === "https:" || u.protocol === "http:") && u.hostname) hosts.add(u.hostname.toLowerCase());
+    } catch {
+      // Not an address.
+    }
+    return hosts.size >= MAX_LINK_HOSTS;
+  };
+  if (html) {
+    for (const a of anchors(html)) if (add(decodeEntities(a.href))) return [...hosts];
+  }
+  for (const m of text.matchAll(/\bhttps?:\/\/[^\s<>"'()]+/gi)) if (add(m[0])) break;
+  return [...hosts];
+}
+
 export interface ExtractedText {
   body: string;
   snippet: string;
+  /** With `links`: the hosts its links go to, at most 20. */
+  links: string[];
 }
 
-/** The body text used for the search index and the snippet. */
-export async function extractText(raw: Uint8Array): Promise<ExtractedText> {
+/** The body text used for the search index and the snippet, and with `links`, the hosts its links go to. */
+export async function extractText(raw: Uint8Array, opts: { links?: boolean } = {}): Promise<ExtractedText> {
   try {
     const email = await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer", maxPartCount: 500 });
     const text = email.text?.trim() ? email.text : email.html ? htmlToText(email.html) : "";
-    return { body: text.slice(0, MAX_SEARCH_BODY), snippet: makeSnippet(text) };
+    const links = opts.links ? linkHosts(email.html, email.text ?? text) : [];
+    return { body: text.slice(0, MAX_SEARCH_BODY), snippet: makeSnippet(text), links };
   } catch {
-    return { body: "", snippet: "" };
+    return { body: "", snippet: "", links: [] };
   }
 }
 

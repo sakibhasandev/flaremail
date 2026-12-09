@@ -83,7 +83,7 @@ All paths start with `/v1/mailboxes/{mailbox}`.
 
 | Method and path | Needs | Purpose |
 | --- | --- | --- |
-| `GET …/messages/{id}` | read | `MessageDetail`: decoded headers, text, HTML (unsanitized), attachments, Cloudflare's SPF/DKIM/DMARC results, and `unsubscribe`: how to leave the list it came from, from `List-Unsubscribe` or else a link in the body, or `null`. |
+| `GET …/messages/{id}` | read | `MessageDetail`: decoded headers, text, HTML (unsanitized), attachments, Cloudflare's SPF/DKIM/DMARC results, `unsubscribe`: how to leave the list it came from, from `List-Unsubscribe` or else a link in the body, or `null`, and `spam_filter`: what the spam filter made of it when it arrived (`SpamFilterResult`), or `null` when the filter did not check it. |
 | `GET …/messages/{id}/raw` | read | The original message. Supports `Range: bytes=a-b` (206). Combined with the byte offsets in a `MimePart`, a client can fetch one part. |
 | `GET …/messages/{id}/attachments/{n}` | read | Attachment `n` as `application/octet-stream`. `?inline=1` serves PNG, JPEG, GIF, WebP and AVIF with their own type. The real type is in `X-Flaremail-Content-Type`. |
 
@@ -97,7 +97,7 @@ All paths start with `/v1/mailboxes/{mailbox}`.
 | `DELETE …/messages/{id}` | manage | Deletes permanently. |
 | `POST …/messages?folder=F[&flags=\Seen,\Flagged][&received_at=MS]` | manage | Body: the raw message (`message/rfc822`). Stores it in a folder (IMAP APPEND, imports) → `AppendResult` with the UID. |
 
-Flags are IMAP flags (`\Seen`, `\Answered`, `\Flagged`, `\Deleted`, `\Draft`) and keywords such as `$Junk` or `$Forwarded`.
+Flags are IMAP flags (`\Seen`, `\Answered`, `\Flagged`, `\Deleted`, `\Draft`) and keywords such as `$Junk`, `$Phishing` or `$Forwarded`.
 
 ### Drafts and sending
 
@@ -128,6 +128,25 @@ Send the text `ping` to get `pong` back; do so about every 30 seconds. After a `
 | `GET …/senders` | read | `Page<SenderRule>`. |
 | `POST …/senders` | manage | `{ "pattern": "someone@example.com" \| "@example.com", "action": "block" \| "allow" }`. Blocked senders go to Junk; allowed senders skip Junk, except mail that fails DMARC. |
 | `DELETE …/senders/{pattern}` | manage | Removes a rule. URL-encode the pattern. |
+
+### AI features
+
+Each mailbox's AI features run on Workers AI in the deployment's own Cloudflare account, and each is off until someone turns it on for that mailbox. [ai-features.md](ai-features.md) describes them and the ones still to come.
+
+| Method and path | Needs | Purpose |
+| --- | --- | --- |
+| `GET …/ai` | read | `MailboxAiSettings`: `{ "spam_filter": false }`. |
+| `PATCH …/ai` | manage | `UpdateMailboxAiRequest`, such as `{ "spam_filter": true }` → `MailboxAiSettings`. Settings left out keep their value; an unknown one is `400`. |
+
+The spam filter (`spam_filter`) checks arriving mail from senders the mailbox does not know. It skips mail that a sender list or failed authentication already decides, mail from addresses the mailbox has sent to (through flaremail, or in Sent), replies to the mailbox's own mail, and retried deliveries, and it never checks imports, drafts, Sent copies or IMAP `APPEND`. For each message it checks, it sends the model the sender, Reply-To, subject, Cloudflare's authentication results, whether there is a `List-Unsubscribe` header, the hosts of up to 20 links, up to 5 attachment names and up to 3,000 characters of text, and gets a probability for each of `legitimate`, `spam`, `phishing` and `scam`:
+
+| Probability of `legitimate` | `action` | What happens |
+| --- | --- | --- |
+| below 0.2 | `junk` | Junk, with `$Junk`, and `$Phishing` when phishing is the most likely answer. |
+| 0.2 to 0.5 | `warning` | Inbox; the web inbox shows a warning. |
+| 0.5 or more | `none` | Inbox. |
+
+An allowed sender always reaches the Inbox, so allowing a sender (the web inbox's Not junk does) undoes a mistake for good. When Workers AI fails or gives no answer within 8 seconds, the message is delivered as if the filter were off.
 
 ### Importing mail
 
@@ -229,6 +248,32 @@ flaremail sends `POST` requests with a `WebhookEvent` body for these events: `me
 - `Flaremail-Signature: t=<unix seconds>,v1=<hex>`, where `v1` is HMAC-SHA256 with the signing secret over `<t>.<raw body>`
 
 Answer with any `2xx` within 10 seconds. Anything else is retried with backoff (30 seconds, doubling, at most an hour apart), up to 8 retries.
+
+`message.received` carries `ai` when one of the mailbox's AI features worked something out about the message, so an application gets the answer without calling a model itself:
+
+```json
+{
+  "id": "evt_…",
+  "type": "message.received",
+  "created_at": 1796716617141,
+  "mailbox_id": "mbx_…",
+  "data": {
+    "message_id": "msg_…",
+    "folder_id": 5,
+    "from": { "name": "PayPal", "address": "service@paypa1.example" },
+    "to": [{ "name": null, "address": "alice@example.com" }],
+    "recipient": "alice@example.com",
+    "subject": "Your account has been limited",
+    "ai": {
+      "spam": {
+        "verdict": "phishing",
+        "probabilities": { "legitimate": 0.05, "spam": 0.04, "phishing": 0.85, "scam": 0.06 },
+        "action": "junk"
+      }
+    }
+  }
+}
+```
 
 ```js
 // Node.js: verify a webhook call.

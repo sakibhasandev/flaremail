@@ -12,6 +12,7 @@ import type {
   Folder,
   ImportJob,
   Mailbox,
+  MailboxAiSettings,
   MailboxDetail,
   Me,
   MessageDetail,
@@ -196,6 +197,12 @@ export const sendersQuery = (mb: string) =>
   queryOptions({
     queryKey: [...keys.mailbox(mb), "senders"] as const,
     queryFn: async () => (await api<Page<SenderRule>>(`${mbPath(mb)}/senders`)).items,
+  });
+
+export const aiSettingsQuery = (mb: string) =>
+  queryOptions({
+    queryKey: [...keys.mailbox(mb), "ai"] as const,
+    queryFn: () => api<MailboxAiSettings>(`${mbPath(mb)}/ai`),
   });
 
 export const outboundQuery = (mb: string) =>

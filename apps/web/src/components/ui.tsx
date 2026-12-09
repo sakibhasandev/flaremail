@@ -33,6 +33,7 @@ import { Input as BaseInput } from "@base-ui/react/input";
 import { Menu as BaseMenu } from "@base-ui/react/menu";
 import { Select as BaseSelect } from "@base-ui/react/select";
 import { Separator as BaseSeparator } from "@base-ui/react/separator";
+import { Switch as BaseSwitch } from "@base-ui/react/switch";
 import { Toast } from "@base-ui/react/toast";
 import { Tooltip } from "@base-ui/react/tooltip";
 import { Check, ChevronRight, ChevronsUpDown, Copy, Loader2, Minus, X } from "./icons";
@@ -345,6 +346,21 @@ export function CheckboxControl({ className, ...rest }: Omit<BaseCheckbox.Root.P
         )}
       />
     </BaseCheckbox.Root>
+  );
+}
+
+/** An on/off switch, for a setting that takes effect at once. Give it a label with `aria-label` or `aria-labelledby`. */
+export function Switch({ className, ...rest }: Omit<BaseSwitch.Root.Props, "className"> & { className?: string }) {
+  return (
+    <BaseSwitch.Root
+      {...rest}
+      className={cx(
+        "relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border border-line-strong bg-subtle p-0.5 transition-colors duration-150 ease-smooth data-checked:border-accent data-checked:bg-accent data-disabled:opacity-50",
+        className,
+      )}
+    >
+      <BaseSwitch.Thumb className="size-3.5 rounded-full bg-muted shadow-sm transition-[translate,background-color] duration-150 ease-smooth data-checked:translate-x-4 data-checked:bg-accent-fg" />
+    </BaseSwitch.Root>
   );
 }
 

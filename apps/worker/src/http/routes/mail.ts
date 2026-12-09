@@ -1,4 +1,4 @@
-// A mailbox's mail: folders, messages, drafts, sending, live updates, sender lists.
+// A mailbox's mail: folders, messages, drafts, sending, live updates, sender lists, AI settings.
 
 import { Hono } from "hono";
 import type {
@@ -11,12 +11,13 @@ import type {
   SaveDraftRequest,
   SendRequest,
   UpdateFolderRequest,
+  UpdateMailboxAiRequest,
   UpdateMessageRequest,
 } from "@flaremail/api";
 import { CATEGORIES, MAX_MESSAGE_BYTES, UNSUBSCRIBED_KEYWORD, type Category, type UnsubscribeInfo, type UnsubscribeResult } from "@flaremail/api";
 import { mailboxStub } from "../../env";
 import { requireMailbox, type MailboxNeed } from "../../auth/context";
-import { mailboxAddresses } from "../../directory/directory";
+import { aiSettings, mailboxAddresses, updateAiSettings } from "../../directory/directory";
 import { db } from "../../directory/db";
 import { normalizeAddress, splitAddress } from "../../lib/address";
 import { base64Decode } from "../../lib/crypto";
@@ -212,7 +213,7 @@ mailRoutes.get("/mailboxes/:mailbox/messages/:id", async (c) => {
   const obj = await c.env.MESSAGES.get(entry.r2_key);
   if (!obj) throw notFound("Message content");
   const content = await parseContent(await obj.arrayBuffer());
-  const { header: _h, structure: _s, envelope: _e, r2_key: _k, references, ...summary } = entry;
+  const { header: _h, structure: _s, envelope: _e, r2_key: _k, references, ai, ...summary } = entry;
   const fields = parseHeaderFields(entry.header ?? "");
   const auth = readCloudflareAuthResults(fields);
   const detail: MessageDetail = {
@@ -226,6 +227,7 @@ mailRoutes.get("/mailboxes/:mailbox/messages/:id", async (c) => {
     attachments: content.attachments,
     authentication: auth,
     unsubscribe: unsubscribeInfo(fields, content.html, content.text),
+    spam_filter: ai?.spam ?? null,
   };
   return c.json(detail);
 });
@@ -459,4 +461,25 @@ mailRoutes.delete("/mailboxes/:mailbox/senders/:pattern", async (c) => {
     throw notFound("Sender rule");
   }
   return c.body(null, 204);
+});
+
+// ---------------------------------------------------------------- AI settings
+
+const AI_SETTINGS = ["spam_filter"] as const satisfies readonly (keyof UpdateMailboxAiRequest)[];
+
+mailRoutes.get("/mailboxes/:mailbox/ai", async (c) => {
+  const { mailbox } = await open(c, "read");
+  return c.json(aiSettings(mailbox));
+});
+
+mailRoutes.patch("/mailboxes/:mailbox/ai", async (c) => {
+  const body = await readJson<UpdateMailboxAiRequest>(c);
+  const { mailbox } = await open(c, "write");
+  const change: UpdateMailboxAiRequest = {};
+  for (const [key, value] of Object.entries(body)) {
+    if (!(AI_SETTINGS as readonly string[]).includes(key)) throw badRequest(`Unknown setting ${key}. Settings: ${AI_SETTINGS.join(", ")}.`);
+    if (typeof value !== "boolean") throw badRequest(`${key} must be true or false.`);
+    change[key as keyof UpdateMailboxAiRequest] = value;
+  }
+  return c.json(await updateAiSettings(db(c.env), mailbox, change));
 });

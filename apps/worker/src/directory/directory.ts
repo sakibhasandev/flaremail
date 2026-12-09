@@ -2,7 +2,7 @@
 
 import { and, asc, eq, inArray, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
-import type { Address, ApiKey, AppPassword, Domain, Mailbox, User, Webhook, WebhookEventType } from "@flaremail/api";
+import type { Address, ApiKey, AppPassword, Domain, Mailbox, MailboxAiSettings, User, Webhook, WebhookEventType } from "@flaremail/api";
 import type { Db } from "./db";
 import {
   addresses,
@@ -201,6 +201,18 @@ export async function listMailboxes(db: Db, ids?: string[]): Promise<Mailbox[]> 
 
 export async function getMailbox(db: Db, id: string): Promise<MailboxRow | null> {
   return (await db.select().from(mailboxes).where(eq(mailboxes.id, id)).get()) ?? null;
+}
+
+/** A mailbox's AI settings, with every feature it has no setting for off. */
+export function aiSettings(row: Pick<MailboxRow, "ai">): MailboxAiSettings {
+  return { spam_filter: row.ai.spam_filter === true };
+}
+
+/** Changes some of a mailbox's AI settings, and returns all of them. */
+export async function updateAiSettings(db: Db, row: MailboxRow, change: Partial<MailboxAiSettings>): Promise<MailboxAiSettings> {
+  const next = { ...aiSettings(row), ...change };
+  await db.update(mailboxes).set({ ai: next }).where(eq(mailboxes.id, row.id));
+  return next;
 }
 
 export async function allMailboxIds(db: Db): Promise<string[]> {

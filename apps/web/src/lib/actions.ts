@@ -216,9 +216,14 @@ export function useMessageActions(mb: string, folders: Folder[] | undefined) {
       const f = byRole("junk");
       return f ? move(ids, f) : Promise.resolve(undefined);
     },
+    /** Back to the Inbox, without the keywords that tell mail apps it is junk or phishing (RFC 5788). */
     notJunk: (ids: string[]) => {
       const f = byRole("inbox");
-      return f ? move(ids, f, { quiet: true }) : Promise.resolve(undefined);
+      if (!f) return Promise.resolve(undefined);
+      return move(ids, f, { quiet: true }).then((res) => {
+        batch.mutate({ ids, action: "flags", flags: { remove: ["$Junk", "$Phishing"], add: ["$NotJunk"] } });
+        return res;
+      });
     },
     /** Moves to Trash, or deletes for good when already in Trash. */
     remove: (ids: string[], from?: Folder) => {

@@ -68,7 +68,7 @@ function foldQuote(html: string): { html: string; folded: boolean } {
  */
 function* sanitizeSteps(
   html: string,
-  opts: { allowRemote: boolean; cidUrl: (cid: string) => string | null; foldQuote?: boolean },
+  opts: { allowRemote: boolean; noImages?: boolean; cidUrl: (cid: string) => string | null; foldQuote?: boolean },
 ): Generator<void, Sanitized> {
   let blocked = 0;
   let remoteCss = false;
@@ -86,7 +86,11 @@ function* sanitizeSteps(
       const value = el.getAttribute(attr);
       if (!value) continue;
       const kind = urlKind(value, page);
-      if (kind === "cid") {
+      if (opts.noImages) {
+        // Not even ones in the message itself or written into it as data.
+        el.removeAttribute(attr);
+        blocked++;
+      } else if (kind === "cid") {
         const url = opts.cidUrl(value.trim().slice(4));
         if (url) el.setAttribute(attr, url);
         else el.removeAttribute(attr);
@@ -113,7 +117,7 @@ function* sanitizeSteps(
     }
     // srcset can name remote images too; drop it rather than parse it.
     if (el.hasAttribute("srcset")) {
-      if (!opts.allowRemote) blocked++;
+      if (!opts.allowRemote || opts.noImages) blocked++;
       el.removeAttribute("srcset");
     }
   });
@@ -194,6 +198,7 @@ function fingerprint(text: string): string {
 
 interface PrepareOptions {
   allowRemote: boolean;
+  noImages: boolean;
   cidUrl: (cid: string) => string | null;
   foldQuote: boolean;
   hits: RegExp | undefined;
@@ -224,8 +229,8 @@ async function prepareLater(html: string, opts: PrepareOptions): Promise<Sanitiz
   }
 }
 
-const preparedKey = (key: string, opts: Pick<PrepareOptions, "allowRemote" | "foldQuote" | "hits">) =>
-  ["prepared-html", key, opts.allowRemote, opts.foldQuote, opts.hits ? `${opts.hits.flags}:${opts.hits.source}` : null] as const;
+const preparedKey = (key: string, opts: Pick<PrepareOptions, "allowRemote" | "noImages" | "foldQuote" | "hits">) =>
+  ["prepared-html", key, opts.allowRemote, opts.noImages, opts.foldQuote, opts.hits ? `${opts.hits.flags}:${opts.hits.source}` : null] as const;
 
 /** A body made safe to show. `key` names the body: the same key must always mean the same HTML. */
 function preparedQuery(key: string, html: string, opts: PrepareOptions) {
@@ -258,12 +263,14 @@ interface HtmlBodyProps {
    */
   cacheKey?: string;
   allowRemote: boolean;
+  /** Show no images at all, as for spam: not the message's own, not data ones, not remote ones. */
+  noImages?: boolean;
   cidUrl: (cid: string) => string | null;
   /** Where this message's own attachments are served, such as `/v1/…/messages/m1/attachments/`: the only place on this site the frame loads images from. */
   attachmentsPath?: string;
   /** Hide a reply's quoted earlier message behind "•••", as for plain-text mail. */
   foldQuote?: boolean;
-  /** Shown above the body, given how many remote images it hides, such as a banner offering to show them. */
+  /** Shown above the body, given how many images it hides, such as a banner offering to show them. */
   banner?: (blocked: number) => ReactNode;
 }
 
@@ -277,7 +284,9 @@ export function HtmlBody(props: HtmlBodyProps) {
   const [onScreen, setOnScreen] = useState(
     () =>
       props.html.length <= PREPARE_AT_ONCE ||
-      qc.getQueryData(preparedKey(key, { allowRemote: props.allowRemote, foldQuote: props.foldQuote ?? true, hits })) !== undefined,
+      qc.getQueryData(
+        preparedKey(key, { allowRemote: props.allowRemote, noImages: props.noImages ?? false, foldQuote: props.foldQuote ?? true, hits }),
+      ) !== undefined,
   );
   useEffect(() => {
     if (onScreen) return;
@@ -300,6 +309,7 @@ function PreparedHtmlBody({
   bodyKey,
   hits,
   allowRemote,
+  noImages = false,
   cidUrl,
   attachmentsPath,
   foldQuote = true,
@@ -308,12 +318,12 @@ function PreparedHtmlBody({
   const [showQuoted, setShowQuoted] = useState(false);
   // Showing the quote prepares the body again; the folded one stays until that is done.
   const [unfolding, startUnfolding] = useTransition();
-  const { data } = useSuspenseQuery(preparedQuery(bodyKey, html, { allowRemote, cidUrl, foldQuote: foldQuote && !showQuoted, hits }));
+  const { data } = useSuspenseQuery(preparedQuery(bodyKey, html, { allowRemote, noImages, cidUrl, foldQuote: foldQuote && !showQuoted, hits }));
   const { html: clean, folded, blocked } = data;
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(120);
 
-  const csp = frameCsp(window.location.origin, attachmentsPath, allowRemote);
+  const csp = frameCsp(window.location.origin, attachmentsPath, noImages ? "none" : allowRemote);
   const srcDoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp.replaceAll('"', "&quot;")}"><meta name="referrer" content="no-referrer"><base target="_blank"><style>${FRAME_STYLE}</style></head><body>${clean}</body></html>`;
 
   // Sizes the frame to the message, so it scrolls with the page as in other webmail.
@@ -379,17 +389,18 @@ function PreparedHtmlBody({
 
 /**
  * The frame's Content-Security-Policy. Images load from data, and on this site only from
- * the message's own attachments; remote images, fonts and media only once allowed.
+ * the message's own attachments; remote images, fonts and media only once allowed. With
+ * `"none"`, as for spam, no image loads from anywhere, whatever got past preparing it.
  */
-export function frameCsp(origin: string, attachmentsPath: string | undefined, allowRemote: boolean): string {
+export function frameCsp(origin: string, attachmentsPath: string | undefined, allowRemote: boolean | "none"): string {
   // A source's path ends at ";" or "," and its list at whitespace, so those stay encoded.
   const own = attachmentsPath ? ` ${origin}${attachmentsPath.replace(/[;,\s]/g, encodeURIComponent)}` : "";
   return [
     "default-src 'none'",
-    `img-src data: blob:${own}${allowRemote ? " https: http:" : ""}`,
+    allowRemote === "none" ? "img-src 'none'" : `img-src data: blob:${own}${allowRemote ? " https: http:" : ""}`,
     "style-src 'unsafe-inline'",
-    `font-src data:${allowRemote ? " https:" : ""}`,
-    `media-src ${allowRemote ? "https:" : "'none'"}`,
+    `font-src data:${allowRemote === true ? " https:" : ""}`,
+    `media-src ${allowRemote === true ? "https:" : "'none'"}`,
   ].join("; ");
 }
 
@@ -459,11 +470,12 @@ export function TextBody({ text }: { text: string }) {
 
 const HIDDEN_BECAUSE = {
   setting: "Images are hidden so the sender cannot tell you opened this message.",
-  junk: "Images are hidden because this message is in Junk.",
+  junk: "Images are hidden because this message is in Junk. Report not junk to see them.",
+  flagged: "Images are hidden because the spam filter flagged this message. Choose Looks safe to see them.",
   unverified: "Images are hidden because this message failed sender checks.",
 };
 
-/** Says why a message's remote images are hidden, and offers to show them. */
+/** Says why a message's images are hidden, and offers to show them where that is allowed. */
 export function RemoteImagesBanner({
   reason,
   onShow,
@@ -471,7 +483,8 @@ export function RemoteImagesBanner({
   onAlways,
 }: {
   reason: keyof typeof HIDDEN_BECAUSE;
-  onShow: () => void;
+  /** Left out for spam, whose images show only once its sender is allowed. */
+  onShow?: () => void;
   /** The images are on their way: the body is being prepared again with them. */
   showing?: boolean;
   /** Left out where trusting the sender does not apply. */
@@ -481,9 +494,11 @@ export function RemoteImagesBanner({
     <div className="mb-3 flex animate-drop-in flex-wrap items-center gap-2 rounded-md border border-line bg-subtle px-3 py-2 text-sm text-muted">
       <ImageOff className="size-4" />
       <span className="flex-1">{HIDDEN_BECAUSE[reason]}</span>
-      <Button size="sm" busy={showing} onClick={onShow}>
-        Show images
-      </Button>
+      {onShow && (
+        <Button size="sm" busy={showing} onClick={onShow}>
+          Show images
+        </Button>
+      )}
       {onAlways && (
         <Button size="sm" variant="ghost" disabled={showing} onClick={onAlways}>
           Always from this sender

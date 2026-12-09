@@ -1,5 +1,5 @@
 import { createFileRoute, Outlet } from "@tanstack/react-router";
-import { Filter, FolderInput, Inbox, KeyRound, SlidersHorizontal, Smartphone, Webhook } from "../components/icons";
+import { Filter, FolderInput, Inbox, KeyRound, SlidersHorizontal, Smartphone, Sparkles, Webhook } from "../components/icons";
 import { NavLink, SectionNav, Shell } from "../components/Shell";
 
 export const Route = createFileRoute("/settings")({
@@ -26,6 +26,9 @@ function SettingsLayout() {
           </NavLink>
           <NavLink to="/settings/filters" icon={Filter}>
             Sender lists
+          </NavLink>
+          <NavLink to="/settings/ai" icon={Sparkles}>
+            AI
           </NavLink>
           <NavLink to="/settings/api-keys" icon={KeyRound}>
             API keys

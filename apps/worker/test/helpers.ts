@@ -70,8 +70,8 @@ export async function aliceMailbox(): Promise<{ me: Me; mailbox: Mailbox }> {
   return { me, mailbox };
 }
 
-/** Delivers a message as Email Routing would, and returns the rejection reason if any. */
-export async function deliver(raw: Uint8Array, from: string, to: string): Promise<string | null> {
+/** Delivers a message as Email Routing would, and returns the rejection reason if any. `bindings` replaces the test's own. */
+export async function deliver(raw: Uint8Array, from: string, to: string, bindings?: AppEnv): Promise<string | null> {
   let rejected: string | null = null;
   const message = {
     from,
@@ -85,7 +85,7 @@ export async function deliver(raw: Uint8Array, from: string, to: string): Promis
     forward: async () => ({ messageId: "" }),
     reply: async () => ({ messageId: "" }),
   } as unknown as ForwardableEmailMessage;
-  await handleEmail(message, env as unknown as AppEnv);
+  await handleEmail(message, bindings ?? (env as unknown as AppEnv));
   return rejected;
 }
 

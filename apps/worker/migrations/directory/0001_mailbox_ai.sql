@@ -1,0 +1,1 @@
+ALTER TABLE `mailboxes` ADD `ai` text DEFAULT '{}' NOT NULL;

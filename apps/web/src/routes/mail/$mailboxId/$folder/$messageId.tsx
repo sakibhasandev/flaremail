@@ -18,7 +18,7 @@ import {
   Ban,
   Download,
   Forward,
-  Inbox,
+  Info,
   Mail,
   MoreVertical,
   Paperclip,
@@ -35,6 +35,9 @@ import {
   type Folder,
   type MessageDetail,
   type MessageSummary,
+  type SenderRule,
+  type SpamFilterResult,
+  type SpamVerdict,
 } from "@flaremail/api";
 import {
   foldersQuery,
@@ -232,6 +235,7 @@ function OpenMessage({
   const m = message.data;
   const thread = useQuery(threadQuery(mailboxId, m.thread_id));
   const actions = useMessageActions(mailboxId, folders);
+  const notJunk = useNotJunk(mailboxId, m);
 
   const folder = folders.find((f) => f.id === m.folder_id);
   // What Archive, Delete and Move act on: the conversation's messages in this message's folder, as in Gmail.
@@ -269,7 +273,15 @@ function OpenMessage({
         <div key={m.id} className="reader-content scroll-pane min-h-0 flex-1 animate-rise-in px-3 pb-5 sm:px-5">
           {/* Opened from search results, the message marks what the search found, as in Gmail. */}
           <HighlightSearch q={search.q}>
-            <Conversation mailboxId={mailboxId} message={m} folder={folder} thread={thread.data ?? []} folders={folders} />
+            <Conversation
+              mailboxId={mailboxId}
+              message={m}
+              folder={folder}
+              thread={thread.data ?? []}
+              folders={folders}
+              onNotJunk={() => notJunk(() => void actions.notJunk(ids).then(close))}
+              onJunk={() => void actions.junk(ids).then(close)}
+            />
           </HighlightSearch>
         </div>
         <ReplyBar message={m} compose={compose} />
@@ -470,6 +482,176 @@ function ComposeButton({ icon, label, onClick }: { icon: React.ReactNode; label:
   );
 }
 
+/** What the spam filter thought a message is, in a sentence: "it looks like phishing". */
+const LOOKS_LIKE: Record<Exclude<SpamVerdict, "legitimate">, string> = {
+  spam: "it looks like spam",
+  phishing: "it looks like phishing, an attempt to get passwords, codes or payment details",
+  scam: "it looks like a scam",
+};
+
+/** The most likely of the spam filter's answers other than legitimate. */
+function likeliestThreat(spam: SpamFilterResult): Exclude<SpamVerdict, "legitimate"> {
+  const kinds = ["phishing", "scam", "spam"] as const;
+  return kinds.reduce((best, k) => (spam.probabilities[k] > spam.probabilities[best] ? k : best));
+}
+
+/** Whether the spam filter doubted a message or sent it to Junk, and the reader has not since reported it not junk. */
+function spamFlagged(m: MessageDetail): boolean {
+  const action = m.spam_filter?.action;
+  return (action === "junk" || action === "warning") && !hasFlag(m.flags, "$NotJunk");
+}
+
+/** The sender list's rule for an address: one for the address itself wins over one for its domain. */
+function senderRuleFor(rules: SenderRule[] | undefined, address: string | undefined): SenderRule | undefined {
+  if (!rules || !address) return undefined;
+  const a = address.toLowerCase();
+  return rules.find((r) => r.pattern === a) ?? rules.find((r) => r.pattern === a.slice(a.lastIndexOf("@")));
+}
+
+/** The spam filter's answers, most likely first, as "82% phishing, 7% scam, …". */
+function spamScores(spam: SpamFilterResult): string {
+  return (Object.entries(spam.probabilities) as [SpamVerdict, number][])
+    .sort((a, b) => b[1] - a[1])
+    .map(([v, p]) => `${Math.round(p * 100)}% ${v}`)
+    .join(", ");
+}
+
+/** Why a message is in Junk, as far as flaremail can tell, in the order delivery decides. */
+function junkReason(m: MessageDetail, rule: SenderRule | undefined): string {
+  if (m.spam_filter?.action === "junk") return `The spam filter found that ${LOOKS_LIKE[likeliestThreat(m.spam_filter)]}.`;
+  if (rule?.action === "block") return `You sent mail from ${rule.pattern} to Junk.`;
+  const auth = m.authentication;
+  if (auth?.dmarc === "fail") return "It failed the DMARC check of the domain it claims to be from, so it may be forged.";
+  if ((auth?.spf === "fail" || auth?.spf === "softfail") && auth.dkim !== "pass") {
+    return "Its sender could not be verified: it failed SPF and has no valid DKIM signature.";
+  }
+  return "It was moved here, or imported from another provider's spam folder.";
+}
+
+/**
+ * Gmail's box above a message: in Junk, why it is there and a way out; elsewhere, the spam
+ * filter's warning on a doubtful message, until its sender is allowed.
+ */
+function SafetyNotice({
+  mailboxId,
+  message: m,
+  inJunk,
+  onNotJunk,
+  onJunk,
+}: {
+  mailboxId: string;
+  message: MessageDetail;
+  inJunk: boolean;
+  onNotJunk: () => void;
+  onJunk: () => void;
+}) {
+  const spam = m.spam_filter;
+  // Outside Junk: a doubtful message, or one the filter sent to Junk that was moved out by hand.
+  const warn = !inJunk && spam !== null && spamFlagged(m);
+  const senders = useQuery({ ...sendersQuery(mailboxId), enabled: inJunk || warn });
+  const rule = senderRuleFor(senders.data, m.from?.address);
+  const qc = useQueryClient();
+  const toast = useToast();
+  const allow = useMutation({
+    mutationFn: (pattern: string) => api(`${mbPath(mailboxId)}/senders`, { method: "POST", body: { pattern, action: "allow" } }),
+    onSuccess: (_d, pattern) => {
+      toast.info(`Mail from ${pattern} will skip Junk and the spam filter.`);
+      void qc.invalidateQueries({ queryKey: sendersQuery(mailboxId).queryKey });
+    },
+    onError: (err) => toast.error(err),
+  });
+
+  if (inJunk) {
+    const byFilter = spam?.action === "junk";
+    return (
+      <Banner
+        tone="neutral"
+        lead="Why is this message in Junk?"
+        text={junkReason(m, rule)}
+        info={
+          byFilter
+            ? { label: `Spam filter: ${spamScores(spam)}. Open AI settings.`, to: "/settings/ai" }
+            : { label: "Sender lists decide whose mail always or never goes to Junk. Open sender lists.", to: "/settings/filters" }
+        }
+        mailboxId={mailboxId}
+      >
+        <BannerButton onClick={onNotJunk}>Report not junk</BannerButton>
+      </Banner>
+    );
+  }
+  if (!warn || rule?.action === "allow") return null;
+  const address = m.from?.address;
+  return (
+    <Banner
+      tone="warn"
+      lead="Be careful with this message."
+      text={`The spam filter thinks ${LOOKS_LIKE[likeliestThreat(spam)]}. Avoid following its links, opening its attachments or replying with personal information unless you know the sender.`}
+      info={{ label: `Spam filter: ${spamScores(spam)}. Open AI settings.`, to: "/settings/ai" }}
+      mailboxId={mailboxId}
+    >
+      <BannerButton onClick={onJunk}>Report spam</BannerButton>
+      {address && (
+        <BannerButton busy={allow.isPending} onClick={() => allow.mutate(address.toLowerCase())}>
+          Looks safe
+        </BannerButton>
+      )}
+    </Banner>
+  );
+}
+
+const BANNER_TONES = {
+  neutral: "bg-hover text-fg",
+  warn: "bg-warn-soft text-fg",
+};
+
+/** A box above a message, as Gmail shows on spam: a bold lead-in, what it means, buttons, and an (i) that opens the settings behind it. */
+function Banner({
+  tone,
+  lead,
+  text,
+  info,
+  mailboxId,
+  children,
+}: {
+  tone: keyof typeof BANNER_TONES;
+  lead: string;
+  text: string;
+  info: { label: string; to: "/settings/ai" | "/settings/filters" };
+  mailboxId: string;
+  children: ReactNode;
+}) {
+  return (
+    <div role="note" className={cx("mb-4 rounded-lg px-4 pt-3.5 pb-3 text-sm leading-relaxed sm:px-6 print:hidden", BANNER_TONES[tone])}>
+      <p>
+        <span className="font-semibold">{lead}</span> {text}
+      </p>
+      <div className="mt-3 flex items-center gap-2">
+        {children}
+        <IconButton
+          round
+          label={info.label}
+          className="ml-auto text-fg"
+          render={<Link to={info.to} search={{ mailbox: mailboxId }} />}
+        >
+          <Info className="size-5" />
+        </IconButton>
+      </div>
+    </div>
+  );
+}
+
+function BannerButton({ busy, onClick, children }: { busy?: boolean; onClick: () => void; children: ReactNode }) {
+  return (
+    <PlainButton
+      onClick={onClick}
+      disabled={busy}
+      className="inline-flex h-9 items-center rounded border border-fg/70 px-4 text-sm font-medium transition-[background-color,scale] duration-150 ease-smooth hover:bg-fg/5 active:scale-[0.97] disabled:opacity-60"
+    >
+      {children}
+    </PlainButton>
+  );
+}
+
 /** The fewest messages in a row worth folding into a count. */
 const FOLD_AT = 3;
 
@@ -485,12 +667,18 @@ function Conversation({
   folder,
   thread,
   folders,
+  onNotJunk,
+  onJunk,
 }: {
   mailboxId: string;
   message: MessageDetail;
   folder: Folder | undefined;
   thread: MessageSummary[];
   folders: Folder[];
+  /** Report not junk on the Junk notice. */
+  onNotJunk: () => void;
+  /** Report spam on the spam filter's warning. */
+  onJunk: () => void;
 }) {
   // Messages a click on a count has shown, and those opened in full.
   const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(() => new Set());
@@ -570,15 +758,7 @@ function Conversation({
           </Tip>
         </div>
       </div>
-      {folder?.role === "junk" && (
-        <div className="mb-4 flex items-start gap-2 rounded-md border border-warn/30 bg-warn-soft px-3 py-2.5 text-sm text-warn">
-          <ShieldAlert className="mt-0.5 size-4 shrink-0" />
-          <span>
-            This message is in Junk. Links and images in it may not be safe. If it is from someone you know, use the
-            Not junk button.
-          </span>
-        </div>
-      )}
+      <SafetyNotice mailboxId={mailboxId} message={m} inJunk={folder?.role === "junk"} onNotJunk={onNotJunk} onJunk={onJunk} />
       {rows(earlier)}
       <MessageCard mailboxId={mailboxId} message={m} folders={folders} expanded />
       {rows(later)}
@@ -786,11 +966,20 @@ function MessageCard({
   const sender = m.from?.address ?? "";
   const auth = m.authentication;
   const authFailed = auth && (auth.dmarc === "fail" || (auth.spf === "fail" && auth.dkim !== "pass"));
-  // Junk, and mail that may not be from who it says, never load images by themselves.
-  const heldBack = folders.find((f) => f.id === m.folder_id)?.role === "junk" ? "junk" : authFailed ? "unverified" : null;
+  const inJunk = folders.find((f) => f.id === m.folder_id)?.role === "junk";
+  const suspect = spamFlagged(m);
+  const senders = useQuery({ ...sendersQuery(mailboxId), enabled: suspect && !inJunk });
+  const allowed = senderRuleFor(senders.data, sender)?.action === "allow";
+  // Spam shows no images at all, not even on request, until Report not junk or Looks safe
+  // allows its sender: neither remote ones, nor ones in the message, nor attachment previews.
+  const spamHold = inJunk ? "junk" : suspect && !allowed ? "flagged" : null;
+  // Mail that may not be from who it says never loads images by itself, but can on request.
+  const heldBack = spamHold ?? (authFailed ? "unverified" : null);
   const [showImages, setShowImages] = useState(
     () => !heldBack && (showImagesByDefault() || (sender !== "" && trustedImageSenders.has(sender))),
   );
+  // A flagged message whose sender was just marked safe shows its images at once.
+  const imagesOn = !spamHold && (showImages || (suspect && allowed));
   // Showing images prepares the body again; the one without them stays until that is done.
   const [showingImages, startShowingImages] = useTransition();
   const showImagesNow = () => startShowingImages(() => setShowImages(true));
@@ -802,7 +991,13 @@ function MessageCard({
   return (
     <article className="min-w-0">
       <header className="flex flex-wrap items-start gap-x-4 gap-y-1 pt-4 pb-2">
-        <Avatar name={displayName(m.from)} />
+        {inJunk ? (
+          <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-surface">
+            <ShieldAlert className="size-5" />
+          </span>
+        ) : (
+          <Avatar name={displayName(m.from)} />
+        )}
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-baseline gap-x-2">
             <span className="font-semibold"><Marked text={displayName(m.from)} part="sender" /></span>
@@ -843,15 +1038,16 @@ function MessageCard({
           <HtmlBody
             html={m.html}
             cacheKey={`${mailboxId}/${m.id}`}
-            allowRemote={showImages}
+            allowRemote={imagesOn}
+            noImages={spamHold !== null}
             cidUrl={cidUrl}
             attachmentsPath={`${base}/attachments/`}
-            // Preparing the body counts the remote images it hides; with them shown, there are none.
+            // Preparing the body counts the images it hides; with them shown, there are none.
             banner={(blocked) =>
               blocked > 0 && (
                 <RemoteImagesBanner
                   reason={heldBack ?? "setting"}
-                  onShow={showImagesNow}
+                  onShow={spamHold ? undefined : showImagesNow}
                   showing={showingImages}
                   onAlways={
                     heldBack || !sender
@@ -870,7 +1066,7 @@ function MessageCard({
         ) : (
           <p className="text-sm text-muted italic">This message has no text.</p>
         )}
-        {listed.length > 0 && <Attachments base={base} attachments={listed} />}
+        {listed.length > 0 && <Attachments base={base} attachments={listed} previews={!spamHold} />}
       </div>
     </article>
   );
@@ -878,7 +1074,8 @@ function MessageCard({
 
 const PREVIEWABLE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
 
-function Attachments({ base, attachments }: { base: string; attachments: AttachmentInfo[] }) {
+/** A message's attachments, with a preview of each picture unless `previews` is false, as for spam. */
+function Attachments({ base, attachments, previews = true }: { base: string; attachments: AttachmentInfo[]; previews?: boolean }) {
   return (
     <div className="mt-4 border-t border-line pt-3">
       <p className="mb-2 flex items-center gap-1.5 text-xs font-medium text-muted">
@@ -893,7 +1090,7 @@ function Attachments({ base, attachments }: { base: string; attachments: Attachm
             className="group flex w-52 items-center gap-2.5 rounded-md border border-line p-2 hover:bg-subtle"
           >
             <AttachmentThumb
-              src={PREVIEWABLE.has(a.content_type.toLowerCase()) ? `${base}/attachments/${a.index}?inline=1` : undefined}
+              src={previews && PREVIEWABLE.has(a.content_type.toLowerCase()) ? `${base}/attachments/${a.index}?inline=1` : undefined}
               type={a.content_type}
               filename={a.filename ?? ""}
             />
@@ -922,23 +1119,37 @@ function AttachmentThumb({ src, type, filename }: { src?: string; type: string; 
   );
 }
 
-function NotJunkButton({ mailboxId, message, onDone }: { mailboxId: string; message: MessageDetail; onDone: () => void }) {
+/**
+ * Not junk: allows the message's sender, so their mail skips Junk and the spam filter from
+ * now on, then runs `move`, which takes the message back to the Inbox.
+ */
+function useNotJunk(mailboxId: string, message: MessageDetail): (move: () => void) => void {
   const toast = useToast();
+  const qc = useQueryClient();
   const allow = useMutation({
-    mutationFn: () => api(`${mbPath(mailboxId)}/senders`, { method: "POST", body: { pattern: message.from!.address, action: "allow" } }),
+    mutationFn: (pattern: string) => api(`${mbPath(mailboxId)}/senders`, { method: "POST", body: { pattern, action: "allow" } }),
+    onSuccess: () => void qc.invalidateQueries({ queryKey: sendersQuery(mailboxId).queryKey }),
     onError: (err) => toast.error(err),
   });
+  return (move) => {
+    const address = message.from?.address;
+    if (address) allow.mutate(address);
+    move();
+    toast.info(`Moved to Inbox. Mail from ${address ?? "this sender"} will skip Junk.`);
+  };
+}
+
+function NotJunkButton({ mailboxId, message, onDone }: { mailboxId: string; message: MessageDetail; onDone: () => void }) {
+  const notJunk = useNotJunk(mailboxId, message);
   return (
-    <IconButton round
-      label="Not junk"
-      onClick={() => {
-        if (message.from?.address) allow.mutate();
-        onDone();
-        toast.info(`Moved to Inbox. Mail from ${message.from?.address ?? "this sender"} will skip Junk.`);
-      }}
-    >
-      <Inbox className="size-4" />
-    </IconButton>
+    <Tip label="Move to Inbox, and keep this sender's mail out of Junk">
+      <PlainButton
+        onClick={() => notJunk(onDone)}
+        className="inline-flex h-8 items-center rounded-full px-3 text-sm font-medium text-muted transition-[color,background-color,scale] duration-150 ease-smooth hover:bg-hover hover:text-fg active:scale-[0.97]"
+      >
+        Not junk
+      </PlainButton>
+    </Tip>
   );
 }
 

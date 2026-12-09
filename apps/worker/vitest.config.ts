@@ -6,6 +6,9 @@ export default defineConfig({
   plugins: [
     cloudflareTest(async () => ({
       wrangler: { configPath: "../../wrangler.jsonc" },
+      // Workers AI has no local version: tests pass a stand-in (test/ai.test.ts), and
+      // no test calls Cloudflare.
+      remoteBindings: false,
       miniflare: {
         bindings: {
           TEST_MIGRATIONS: await readD1Migrations(path.join(import.meta.dirname, "migrations/directory")),

@@ -1,6 +1,6 @@
 # flaremail AI features: research and plan
 
-**Status:** plan, written 2026-12-09. Nothing here is built yet.
+**Status:** plan, written 2026-12-09. Steps 1 and 2 of the [order of work](#5-order-of-work) are built: the groundwork and the spam filter (4.1) with its webhook field (4.13). The rest is not built yet.
 
 flaremail can use [Workers AI](https://developers.cloudflare.com/workers-ai/) to sort, explain and search mail. This document sets out thirteen planned features, the shared groundwork they need, what testing the models on 2026-12-09 showed, and an order to build them in. [docs/system-design.md](system-design.md) describes the rest of the system. File paths below are where the work would go in this repository.
 
@@ -50,7 +50,7 @@ The catalog changes often: Cloudflare's JSON-mode page still lists models that a
 
 ### 3.2 Settings
 
-Each mailbox has AI settings, `MailboxAiSettings` in `packages/api/src/index.ts`, with one boolean per feature, all off by default:
+Each mailbox has AI settings, `MailboxAiSettings` in `packages/api/src/index.ts`, with one boolean per feature, all off by default. Each setting is added with its feature; only `spam_filter` exists so far.
 
 | Setting | Feature |
 | --- | --- |
@@ -70,14 +70,14 @@ Each mailbox has AI settings, `MailboxAiSettings` in `packages/api/src/index.ts`
 
 ### 3.3 One pass when mail arrives
 
-Features 1 to 4 decide things about a message before it is stored. They run together, in `Mailbox.deliver()`:
+Features 1 to 4 decide things about a message before it is stored. They run together, in the email handler, before it calls `Mailbox.deliver()`. As built for the spam filter (`apps/worker/src/ai/arrival.ts`, called from `mail/receive.ts`):
 
-1. The email handler (`apps/worker/src/mail/receive.ts`) has the raw message in memory. For each target mailbox with an arrival feature on, it builds the model's input once (`apps/worker/src/ai/arrival.ts`): sender, Reply-To, subject, Cloudflare's authentication results, whether there is a `List-Unsubscribe` header, the host names of up to 20 links, up to 5 attachment names, and up to 3,000 characters of text. It passes that in `DeliverInput`. Link hosts come from the HTML through `anchors()` in `mail/html.ts`; `extractText` in `mail/content.ts` already parses the HTML and can return them.
-2. `deliver()` becomes `async`. Before its transaction it checks the delivery key (a retried delivery is not sent to a model again) and whether the sender is someone the mailbox knows ([section 4.1](#41-spam-and-phishing-filter)).
-3. It makes at most two calls at once, each limited to 8 seconds: one `clef-flash` call with every question the mailbox's settings ask for (spam, tab), and one `clairic-flash` call for key details when a cheap pattern check says the message may have any.
-4. The transaction stores the message with the answers, exactly as today otherwise.
+1. The email handler has the raw message in memory and knows from the directory which target mailboxes have the filter on. Only then does `indexMessage()` also collect link hosts (`extractText` in `mail/content.ts`, through `anchors()` in `mail/html.ts`).
+2. It asks each of those mailboxes, in parallel, whether the delivery needs checking (`Mailbox.needsSpamCheck()`): not a retry (the delivery key), not decided by a sender list or failed authentication, not from someone the mailbox knows, not a reply to its own mail ([section 4.1](#41-spam-and-phishing-filter)).
+3. If any says yes, it builds the model's input once: sender, Reply-To, subject, Cloudflare's authentication results, whether there is a `List-Unsubscribe` header, the host names of up to 20 links, up to 5 attachment names, and up to 3,000 characters of text, and makes one `clef-flash` call, limited to 8 seconds. Inbox tabs (4.3) add their question to the same call; key details (4.4) add a `clairic-flash` call beside it.
+4. Each mailbox that asked gets the answer in `DeliverInput`; `deliver()` stays synchronous and applies it in its transaction only where neither a sender list nor authentication decided.
 
-A Durable Object keeps answering other requests while it waits for a model, and the transaction checks the delivery key again, so nothing else changes. A message to two mailboxes with features on is checked once per mailbox; that is rare, and it keeps every decision inside the mailbox it is about, with that mailbox's own knowledge.
+This differs from the first plan, which made the calls inside `deliver()`: there, a message to two mailboxes with features on was checked once per mailbox. Here the model is asked once per message, the mailbox object never waits on a model, and each mailbox still decides with its own knowledge whether the answer applies.
 
 Results are kept on the message, in a new JSON column `ai` on the mailbox object's `messages` table (`apps/worker/src/mailbox/schema.ts`, plus a drizzle-kit migration in `migrations/mailbox`).
 
@@ -87,7 +87,7 @@ Features 8 and 9 (and the learning in 2) do work that should not hold up a deliv
 
 ### 3.5 Tests
 
-The Worker's tests run in `@cloudflare/vitest-plugin`, where Cloudflare lists Workers AI and Vectorize as "remote only (mock offline)" ([Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/)). So `apps/worker/vitest.config.ts` sets `remoteBindings: false` in `cloudflareTest()`, and tests replace the binding's methods with `vi.spyOn(env.AI, "run")`, or pass doubles with `withEnv()`, returning fixed answers per model. No test calls Cloudflare. Whether a spy on the test's `env` also reaches the Mailbox Durable Object, which runs in the same test isolate, has to be checked first; if not, `createTestHarness()` with `bindingOverrides` can bind a small mock Worker as `AI`.
+The Worker's tests run in `@cloudflare/vitest-plugin`, where Cloudflare lists Workers AI and Vectorize as "remote only (mock offline)" ([Vitest integration](https://developers.cloudflare.com/workers/testing/vitest-integration/)). So `apps/worker/vitest.config.ts` sets `remoteBindings: false` in `cloudflareTest()` (without it, the test run stops to ask which Cloudflare account to use), and tests pass the email handler bindings with a stand-in `AI` whose `run()` returns fixed answers (`apps/worker/test/ai.test.ts`). No test calls Cloudflare. Since models are called from the Worker, not from the Mailbox Durable Object, the stand-in never has to reach the object.
 
 Unit tests cover building the model's input, the decision thresholds and the wrapper's failure handling. Integration tests deliver mail through `handleEmail` with the stand-in, as `test/helpers.ts`'s `deliver()` does today.
 
@@ -111,7 +111,9 @@ Setting `spam_filter`. Authentication results and sender lists catch forged mail
 
 An allowed sender reaches the Inbox whatever the model says, so **Not junk**, which allows the sender, undoes a mistake for good.
 
-**Stored and shown.** The answer is kept in the message's `ai` column as `spam`: the most likely answer, each probability, and whether it moved the message. `MessageDetail` gains `spam_filter`, `null` when the filter did not check the message. In Junk, the reading pane (`apps/web/src/routes/mail/$mailboxId/$folder/$messageId.tsx`, where the Junk notice is today) says the filter put it there and why. In the Inbox, a message scored 0.2 to 0.5 shows a warning not to follow its links or share codes from it unless the sender is known.
+**Stored and shown.** The answer is kept in the message's `ai` column as `spam`: the most likely answer, each probability, and whether it moved the message. `MessageDetail` gains `spam_filter`, `null` when the filter did not check the message. In Junk, the reading pane (`apps/web/src/routes/mail/$mailboxId/$folder/$messageId.tsx`, where the Junk notice is today) says the filter put it there and why. In the Inbox, a message scored 0.2 to 0.5 shows a warning not to follow its links or share codes from it unless the sender is known, with **Report spam** and **Looks safe** (which allows the sender).
+
+**Images.** A message in Junk, or one the filter flagged, shows no images at all: not remote ones, not ones carried in the message or written into it as `data:`, and no attachment previews. There is no Show images for it, and the frame's content policy is `img-src 'none'`. They show once the reader chooses **Report not junk** or **Looks safe**, which allow the sender, or once the message has `$NotJunk`. Other mail keeps the usual rule: remote images on request.
 
 **Failure.** An error, a timeout or an unreadable answer means the message is delivered as if the filter were off, with `spam_filter: null`, and a warning in the Worker's logs.
 

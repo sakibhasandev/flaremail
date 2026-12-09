@@ -2,7 +2,8 @@
 
 import type { WebhookEvent } from "@flaremail/api";
 import { mailboxStub, type AppEnv } from "../env";
-import { resolveRecipient } from "../directory/directory";
+import { spamAnswers } from "../ai/arrival";
+import { aiSettings, resolveRecipient } from "../directory/directory";
 import { db } from "../directory/db";
 import { deliveryAddress } from "../lib/address";
 import { randomId, sha256Hex } from "../lib/crypto";
@@ -51,11 +52,20 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
 
   // The stream can be read only once.
   const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
-  const { parsed, index, search } = await indexMessage(raw);
-  const junk = junkFromAuthResults(readCloudflareAuthResults(parsed.fields));
+  const filtering = targets.filter((m) => aiSettings(m).spam_filter).map((m) => m.id);
+  const { parsed, index, search, links } = await indexMessage(raw, { links: filtering.length > 0 });
+  const auth = readCloudflareAuthResults(parsed.fields);
+  const junk = junkFromAuthResults(auth);
   const dedupeKey = await deliveryKey(raw, parsed);
   const sender = (index.from?.address ?? message.from).toLowerCase();
   const receivedAt = Date.now();
+  // Mailboxes with the spam filter on, and only those, have the message checked by Workers AI.
+  const spam = await spamAnswers(
+    env,
+    filtering,
+    { dedupe_key: dedupeKey, sender, junk, refs: index.in_reply_to ? [...index.references, index.in_reply_to] : index.references },
+    () => ({ parsed, index, search, links, auth }),
+  );
 
   let full = 0;
   const events: EventsMessage[] = [];
@@ -74,6 +84,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
       sender,
       junk,
       quota_bytes: mailbox.quota_bytes,
+      spam: spam.get(mailbox.id),
     });
     if (result.status !== "stored") await env.MESSAGES.delete(key);
     if (result.status === "full") full++;
@@ -90,6 +101,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
           to: index.to,
           recipient: `${rcpt.local}@${rcpt.domain}`,
           subject: index.subject,
+          ...(result.ai && { ai: result.ai }),
         },
       };
       events.push({ kind: "event", event, domain_ids: [recipient.domain.id] });

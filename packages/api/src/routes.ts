@@ -102,6 +102,7 @@ export const ROUTE_TAGS: readonly { name: string; description: string }[] = [
   { name: "Drafts and sending", description: "Saving drafts, sending mail, and each sent message's delivery status." },
   { name: "Live updates", description: "A WebSocket that tells a client when a mailbox changes." },
   { name: "Sender lists", description: "Senders whose mail always goes to Junk, or always skips it." },
+  { name: "AI", description: "A mailbox's AI features, which run on Workers AI in the deployment's own Cloudflare account. Each is off until turned on." },
   { name: "Imports", description: "Copying mail from another provider over IMAP, or uploading it from export files." },
   { name: "Domains", description: "The domains flaremail receives and sends mail for, and their Cloudflare setup." },
   { name: "Mailboxes", description: "Mailboxes, their limits and usage, and who can open them." },
@@ -576,6 +577,31 @@ export const API_ROUTES: readonly RouteDoc[] = [
     summary: "Remove a sender rule",
     description: "`404` when there is no rule for the pattern.",
     access: "manage",
+  },
+
+  // ---------------------------------------------------------------- AI
+  {
+    method: "GET",
+    path: "/v1/mailboxes/:mailbox/ai",
+    tag: "AI",
+    summary: "Get AI settings",
+    description: "Which AI features are on for the mailbox. Every feature starts off.",
+    access: "read",
+    response: { type: "MailboxAiSettings" },
+  },
+  {
+    method: "PATCH",
+    path: "/v1/mailboxes/:mailbox/ai",
+    tag: "AI",
+    summary: "Turn AI features on or off",
+    description: [
+      "Features left out keep their setting. Answers with every setting.",
+      "",
+      "`spam_filter` checks arriving mail with Workers AI for spam, phishing and scams. It skips mail that already goes to Junk, mail from allowed senders, from addresses the mailbox has sent to, and replies to the mailbox's own mail, and it never checks imports, drafts or Sent copies. For each message it checks, it sends the model the sender, Reply-To, subject, Cloudflare's authentication results, whether there is a `List-Unsubscribe` header, the hosts of up to 20 links, up to 5 attachment names, and up to 3,000 characters of text. Clear junk goes to Junk; doubtful mail stays in the Inbox with a warning. The message's `spam_filter` and the `message.received` webhook's `ai.spam` say what it decided. When Workers AI fails or takes over 8 seconds, the message is delivered as if the filter were off.",
+    ].join("\n"),
+    access: "manage",
+    body: { type: "UpdateMailboxAiRequest" },
+    response: { type: "MailboxAiSettings" },
   },
 
   // ---------------------------------------------------------------- imports

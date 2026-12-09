@@ -39,6 +39,13 @@ describe("frameCsp", () => {
     expect(frameCsp(origin, "/a;b,c d/", false)).toContain("https://mail.example.com/a%3Bb%2Cc%20d/;");
   });
 
+  it("loads no image from anywhere for spam", () => {
+    const csp = frameCsp(origin, "/v1/mailboxes/mb1/messages/msg_1/attachments/", "none");
+    expect(csp).toContain("img-src 'none';");
+    expect(csp).not.toContain("attachments");
+    expect(csp).toContain("media-src 'none'");
+  });
+
   it("allows remote content once the reader does", () => {
     expect(frameCsp(origin, undefined, true)).toContain("img-src data: blob: https: http:");
   });

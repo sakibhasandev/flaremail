@@ -7,7 +7,7 @@
 
 import { sql } from "drizzle-orm";
 import { index, integer, primaryKey, sqliteTable, text, unique } from "drizzle-orm/sqlite-core";
-import type { Category, DeliveryStatus, FolderRole, SenderAction } from "@flaremail/api";
+import type { Category, DeliveryStatus, FolderRole, MessageAi, SenderAction } from "@flaremail/api";
 
 /** Counters and markers: modseq, storage_bytes, tombstone_floor and the like. */
 export const meta = sqliteTable("meta", {
@@ -63,6 +63,8 @@ export const messages = sqliteTable(
     snippet: text().notNull().default(""),
     has_attachments: integer().notNull().default(0),
     category: text().$type<Category>(),
+    /** What the mailbox's AI features worked out when the message arrived; null when none ran. */
+    ai: text({ mode: "json" }).$type<MessageAi>(),
   },
   (t) => [
     unique("messages_folder_uid").on(t.folder_id, t.uid),
@@ -135,7 +137,11 @@ export const outboundRecipients = sqliteTable(
     status: text().$type<DeliveryStatus>().notNull(),
     detail: text(),
   },
-  (t) => [primaryKey({ columns: [t.outbound_id, t.address] })],
+  (t) => [
+    primaryKey({ columns: [t.outbound_id, t.address] }),
+    // The spam filter skips mail from addresses the mailbox has written to.
+    index("outbound_recipients_address").on(t.address),
+  ],
 );
 
 export const outboundRefs = sqliteTable("outbound_refs", {
