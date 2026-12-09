@@ -517,7 +517,7 @@ The design rests on these, and the documentation does not settle them.
 8. **Whether Cloudflare accepts mailbox use of Email Sending.** Cloudflare describes the service as transactional and does not say whether ordinary person-to-person mail is acceptable. Together with the beta status and the unpublished daily quota, this is the largest risk to the product. Ask Cloudflare before building the sending side.
 9. **Proxy language.** Go has an IMAP server library with a pluggable storage layer (`emersion/go-imap`, whose v2 server package was in beta when checked) and an SMTP server library from the same author. A search found no clearly maintained IMAP server library for Node.js, so a TypeScript proxy would mean writing and maintaining the IMAP protocol layer in this repository. Recommendation: Go, accepting a second language in the repository. *As built:* the first version follows this recommendation, in Go with `emersion/go-imap` v2 and `emersion/go-smtp` (`apps/proxy`).
 10. **Keeping Access in step with flaremail's users.** Adding a person in flaremail does not let them past Access, and removing them does not free their Access seat. Through the Cloudflare API, flaremail could keep one reusable Access policy that lists every user's address, and remove departed users from the Zero Trust organization. That needs Access permissions on the owner's API token. Without a token, both steps stay manual. *As built:* setup creates the policy, and flaremail rewrites its list of addresses whenever a person is added or removed. Freeing the seats of departed users is not done yet.
-11. **Junk filtering.** Authentication results and sender lists will not catch authenticated spam. Content scoring, for example with Workers AI, is a later addition. *Planned:* an opt-in spam and phishing filter on Workers AI, one of the AI features planned in [ai-features.md](ai-features.md#41-spam-and-phishing-filter).
+11. **Junk filtering.** Authentication results and sender lists will not catch authenticated spam. *As built:* each mailbox can turn on a spam and phishing filter on Workers AI (section 5.5, [ai-features.md](ai-features.md#41-spam-and-phishing-filter)). It is off by default, and learning from what the reader reports is not built yet.
 12. **Forwarding to outside addresses.** `message.forward()` reaches only verified destination addresses, 200 per account. Re-sending through Email Sending is the alternative. It counts as outgoing mail, and the From address has to be rewritten for the forwarded message to pass DMARC.
 13. **Mail app auto-configuration.** flaremail could publish per-domain records so that mail apps find the server without the user typing it. *As built so far:* the proxy defaults to `mail.<domain>`, which many mail apps try on their own; no SRV or autoconfig records are published.
 14. **Caching parsed messages.** See [section 4.4](#44-message-store-r2).
@@ -539,7 +539,7 @@ packages/
 docs/
   system-design.md
   api.md
-  ai-features.md   planned Workers AI features
+  ai-features.md   Workers AI features: the spam filter, and the ones planned
 scripts/    pnpm dev:setup, pnpm release, and update-from-upstream.sh, which
             updates a copy of flaremail
 .github/workflows/update.yml   runs the update script in a copy once a day
