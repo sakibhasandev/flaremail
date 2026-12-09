@@ -1,5 +1,6 @@
 // Package imapbackend serves IMAP4rev1 (with IDLE, UIDPLUS, MOVE,
-// SPECIAL-USE) by turning each command into calls to the flaremail API.
+// SPECIAL-USE, CONDSTORE and QRESYNC) by turning each command into calls to
+// the flaremail API.
 //
 // A session keeps only per-connection state in memory: the login, the
 // selected folder and the client's view of its UIDs (sequence numbers).
@@ -46,6 +47,8 @@ var Caps = imap.CapSet{
 	imap.CapListExtended: {},
 	imap.CapListStatus:   {},
 	imap.CapStatusSize:   {},
+	imap.CapCondStore:    {},
+	imap.CapQResync:      {},
 }
 
 // NewServer returns an IMAP server. Connections must already be TLS

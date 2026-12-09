@@ -17,8 +17,12 @@ type selected struct {
 	folder   api.Folder
 	readOnly bool
 	view     view
-	// modseq is the folder's highest_modseq when the view was last synced.
+	// modseq is the folder's highest_modseq when the view was last synced
+	// with every expunge reported: the client's HIGHESTMODSEQ.
 	modseq int64
+	// reported is the highest MODSEQ that FETCH or STORE responses sent the
+	// client since the last sync (see condstore.go).
+	reported int64
 	// stamp is the watcher's stamp for the folder at the last sync.
 	stamp    uint64
 	lastSync time.Time
@@ -74,6 +78,7 @@ func (s *session) Select(mailbox string, options *imap.SelectOptions) (*imap.Sel
 		NumMessages:    uint32(len(uids)),
 		UIDNext:        imap.UID(fu.UIDNext),
 		UIDValidity:    fu.UIDValidity,
+		HighestModSeq:  uint64(fu.HighestModseq),
 		ReadOnly:       options.ReadOnly,
 	}
 	if options.ReadOnly {
@@ -94,21 +99,38 @@ func (s *session) Unselect() error {
 // updateWriter is the part of imapserver.UpdateWriter that sync uses.
 type updateWriter interface {
 	WriteExpunge(seqNum uint32) error
+	WriteVanished(uids imap.UIDSet) error
 	WriteNumMessages(n uint32) error
-	WriteMessageFlags(seqNum uint32, uid imap.UID, flags []imap.Flag) error
+	WriteMessageFlagsModSeq(seqNum uint32, uid imap.UID, flags []imap.Flag, modSeq uint64) error
 }
 
 func (s *session) Poll(w *imapserver.UpdateWriter, allowExpunge bool) error {
 	s.waitIdle()
-	if s.sel == nil || !s.needSync(allowExpunge) {
+	sel := s.sel
+	if sel == nil {
 		return nil
 	}
-	return s.sync(context.Background(), w, allowExpunge)
+	if s.needSync(allowExpunge) {
+		if err := s.sync(context.Background(), w, allowExpunge); err != nil {
+			return err
+		}
+	}
+	if !allowExpunge && sel.pendingExpunge && s.condStore() {
+		// The client may have got MODSEQ values above expunges it was not
+		// told about yet: this HIGHESTMODSEQ is below them (RFC 7162
+		// section 3.2).
+		return w.WriteHighestModSeq(uint64(sel.modseq))
+	}
+	return nil
 }
 
 func (s *session) needSync(allowExpunge bool) bool {
 	sel := s.sel
 	if sel.force || (allowExpunge && sel.pendingExpunge) {
+		return true
+	}
+	if sel.reported > sel.modseq && !sel.pendingExpunge {
+		// Check for expunges older than the MODSEQ values just reported.
 		return true
 	}
 	if s.watch == nil {
@@ -176,8 +198,9 @@ func (s *session) sync(parent context.Context, w updateWriter, allowExpunge bool
 	removed, added := sel.view.diff(current)
 
 	type flagUpdate struct {
-		uid   uint32
-		flags []string
+		uid    uint32
+		flags  []string
+		modseq int64
 	}
 	var updates []flagUpdate
 	if fu.HighestModseq > sel.modseq && len(sel.view) > 0 {
@@ -194,7 +217,7 @@ func (s *session) sync(parent context.Context, w updateWriter, allowExpunge bool
 				if seen, ok := sel.echo[m.UID]; ok && seen == m.Modseq {
 					continue
 				}
-				updates = append(updates, flagUpdate{m.UID, m.Flags})
+				updates = append(updates, flagUpdate{m.UID, m.Flags, m.Modseq})
 			}
 			return nil
 		})
@@ -205,15 +228,9 @@ func (s *session) sync(parent context.Context, w updateWriter, allowExpunge bool
 
 	if len(removed) > 0 {
 		if allowExpunge {
-			// Highest first, so each sequence number is still valid when sent.
-			for i := len(removed) - 1; i >= 0; i-- {
-				if seq := sel.view.seqOf(removed[i]); seq > 0 {
-					if err := w.WriteExpunge(seq); err != nil {
-						return err
-					}
-				}
+			if err := s.writeExpunges(w, removed); err != nil {
+				return err
 			}
-			sel.view = sel.view.without(removed)
 			sel.pendingExpunge = false
 		} else {
 			sel.pendingExpunge = true
@@ -227,18 +244,22 @@ func (s *session) sync(parent context.Context, w updateWriter, allowExpunge bool
 	}
 	for _, u := range updates {
 		if seq := sel.view.seqOf(u.uid); seq > 0 {
-			if err := w.WriteMessageFlags(seq, imap.UID(u.uid), toIMAPFlags(u.flags)); err != nil {
+			if err := w.WriteMessageFlagsModSeq(seq, imap.UID(u.uid), toIMAPFlags(u.flags), uint64(u.modseq)); err != nil {
 				return err
 			}
 		}
 	}
-	if fu.HighestModseq > sel.modseq {
-		sel.modseq = fu.HighestModseq
+	// While expunges wait, the modseq stays: HIGHESTMODSEQ must not cover
+	// them before the client is told (RFC 7162 section 3.2). The next sync
+	// reports the flag changes again, and the echo keeps this session's own.
+	if !sel.pendingExpunge {
+		sel.modseq = max(sel.modseq, fu.HighestModseq)
+		clear(sel.echo)
 	}
+	sel.reported = 0
 	sel.stamp = stamp
 	sel.lastSync = time.Now()
 	sel.force = false
-	clear(sel.echo)
 	return nil
 }
 

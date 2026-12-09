@@ -15,3 +15,5 @@ require (
 	golang.org/x/net v0.57.0 // indirect
 	golang.org/x/text v0.41.0 // indirect
 )
+
+replace github.com/emersion/go-imap/v2 => ./third_party/go-imap

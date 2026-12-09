@@ -34,6 +34,18 @@ const bodyChunk = 32 * 1024
 func (s *session) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, options *imap.FetchOptions) error {
 	s.waitIdle()
 	sel := s.sel
+	if uids, ok := numSet.(imap.UIDSet); ok && options.Vanished {
+		// Before any FETCH response (RFC 7162 section 3.2.6).
+		ctx, cancel := s.ctx()
+		gone, err := s.vanishedSince(ctx, uids, options.ChangedSince)
+		cancel()
+		if err != nil {
+			return s.imapErr(err, "fetch")
+		}
+		if err := w.WriteVanished(gone); err != nil {
+			return err
+		}
+	}
 	picks := sel.view.resolve(numSet)
 	if len(picks) == 0 {
 		return nil
@@ -72,10 +84,15 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, options *
 		limit = 500
 	}
 
+	condStore := s.condStore()
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	ref := api.FolderRef(sel.folder.ID)
-	err := s.api.FetchEach(ctx, api.FetchQuery{Folder: ref, UIDs: sel.view.uidSet(picks), Fields: fields, Limit: limit}, func(page []api.Message) error {
+	query := api.FetchQuery{Folder: ref, UIDs: sel.view.uidSet(picks), Fields: fields, Limit: limit}
+	if options.ChangedSince > 0 {
+		query.ChangedSince = apiModseq(options.ChangedSince)
+	}
+	err := s.api.FetchEach(ctx, query, func(page []api.Message) error {
 		flagsChanged := map[uint32]bool{}
 		if markSeen {
 			if err := s.markSeen(ctx, page, flagsChanged); err != nil {
@@ -88,7 +105,7 @@ func (s *session) Fetch(w *imapserver.FetchWriter, numSet imap.NumSet, options *
 			if seq == 0 {
 				continue
 			}
-			if err := s.writeMessage(ctx, w, seq, m, options, flagsChanged[m.UID]); err != nil {
+			if err := s.writeMessage(ctx, w, seq, m, options, flagsChanged[m.UID], condStore); err != nil {
 				return err
 			}
 		}
@@ -130,6 +147,7 @@ func (s *session) markSeen(ctx context.Context, page []api.Message, changed map[
 	for i := range page {
 		if item, ok := byUID[page[i].UID]; ok {
 			page[i].Flags = item.Flags
+			page[i].Modseq = item.Modseq
 			changed[page[i].UID] = true
 		}
 	}
@@ -143,7 +161,9 @@ type bodyData struct {
 	size   int64
 }
 
-func (s *session) writeMessage(ctx context.Context, w *imapserver.FetchWriter, seq uint32, m *api.Message, options *imap.FetchOptions, flagsChanged bool) error {
+// writeMessage writes one message's FETCH response. flagsChanged means the
+// fetch set \Seen; condStore that the client enabled CONDSTORE.
+func (s *session) writeMessage(ctx context.Context, w *imapserver.FetchWriter, seq uint32, m *api.Message, options *imap.FetchOptions, flagsChanged, condStore bool) error {
 	// Read or open the bodies first, so an API error does not leave a
 	// half-written response.
 	bodies, err := s.prepareBodies(ctx, m, options.BodySection)
@@ -162,12 +182,19 @@ func (s *session) writeMessage(ctx context.Context, w *imapserver.FetchWriter, s
 		return err
 	}
 
+	// Setting \Seen is reported as a STORE would be: CONDSTORE clients get the
+	// UID and MODSEQ with the flags (RFC 7162 section 3.2.4).
+	seenChange := flagsChanged && condStore
 	rw := w.CreateMessage(seq)
-	if options.UID {
+	if options.UID || seenChange {
 		rw.WriteUID(imap.UID(m.UID))
 	}
 	if options.Flags || flagsChanged {
 		rw.WriteFlags(toIMAPFlags(m.Flags))
+	}
+	if options.ModSeq || seenChange {
+		rw.WriteModSeq(uint64(m.Modseq))
+		s.sel.noteReported(m.Modseq)
 	}
 	if options.RFC822Size {
 		rw.WriteRFC822Size(m.Size)

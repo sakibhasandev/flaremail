@@ -128,7 +128,7 @@ Cloudflare's [agentic-inbox](https://github.com/cloudflare/agentic-inbox) refere
 
 **Message numbering.** IMAP identifies a message by a UID that is unique within its folder and never reused. Each folder keeps `uid_next`, and a message takes that number when it enters the folder. Moving a message to another folder gives it a new UID there. `uid_validity` is fixed when the folder is created and tells mail apps that the UIDs they have cached are still valid.
 
-**Change counter.** The mailbox keeps one counter, `modseq`, that goes up on every change and is stamped on the row that changed. Any client can ask what changed since a given value. The web inbox and the API use this to sync, and it is what IMAP's CONDSTORE extension needs later.
+**Change counter.** The mailbox keeps one counter, `modseq`, that goes up on every change and is stamped on the row that changed. Any client can ask what changed since a given value. The web inbox and the API use this to sync, and IMAP clients get it through the CONDSTORE and QRESYNC extensions. A message that leaves a folder leaves a record of its UID and the counter's value, kept for 30 days, so a client can also learn what was removed since it last synced.
 
 **Headers and structure in the index.** The header block and the MIME structure of each message are extracted once, when the message is stored, and kept in the index. Listing or syncing a folder therefore never reads R2. R2 is read only when a client asks for a body or an attachment.
 
@@ -304,7 +304,7 @@ Mail app              Proxy                   flaremail Worker
 | IMAP `IDLE`                                                               | Holds a WebSocket to the mailbox object.                                                                              |
 | SMTP `MAIL`, `RCPT`, `DATA`                                               | Calls the send endpoint with the raw message and its recipients. Refuses more than 50 recipients or more than 25 MiB. |
 
-The first version supports IMAP4rev1 with the IDLE, UIDPLUS, MOVE and SPECIAL-USE extensions, POP3 with `UIDL` and `TOP`, and SMTP submission with `AUTH PLAIN` and `AUTH LOGIN`. CONDSTORE and QRESYNC can follow, because the index already keeps `modseq`.
+The first version supports IMAP4rev1 with the IDLE, UIDPLUS, MOVE and SPECIAL-USE extensions, POP3 with `UIDL` and `TOP`, and SMTP submission with `AUTH PLAIN` and `AUTH LOGIN`. *As built:* IMAP also has CONDSTORE and QRESYNC, from the index's `modseq` and its removal records. A client that resyncs after more than 30 days is told every UID it asked about that is gone, as RFC 7162 allows.
 
 POP3 sees only the inbox. The list of messages is fixed at login, and `DELE` moves a message to Trash when the session ends.
 

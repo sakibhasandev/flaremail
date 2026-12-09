@@ -245,6 +245,14 @@ export const API_ROUTES: readonly RouteDoc[] = [
     description:
       "What IMAP SELECT needs: UIDVALIDITY, UIDNEXT, HIGHESTMODSEQ, counts, the first unseen UID, and every UID as an IMAP sequence set such as `1:40,42`.",
     access: "read",
+    query: [
+      {
+        name: "removed_since",
+        type: "integer",
+        description:
+          "A modseq: also return `removed`, the UIDs that left the folder after it (QRESYNC). `removed` is null when the modseq is older than the 30 days of removal records kept.",
+      },
+    ],
     response: { type: "FolderUids" },
   },
 

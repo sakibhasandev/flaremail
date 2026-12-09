@@ -348,6 +348,12 @@ export interface FolderUids {
   first_unseen_uid: number | null;
   /** Every UID in the folder in ascending order, as an IMAP sequence set such as `1:40,42,50:51`. Empty string when the folder is empty. */
   uids: string;
+  /**
+   * Only with `?removed_since=MODSEQ`: the UIDs that left the folder (expunged, deleted or moved
+   * away) after that modseq, as an IMAP sequence set, for IMAP QRESYNC. Null when that modseq is
+   * older than the removal records kept (30 days): then every UID missing from `uids` may be gone.
+   */
+  removed?: string | null;
 }
 
 // ---------------------------------------------------------------- messages

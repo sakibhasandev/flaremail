@@ -171,7 +171,13 @@ type proxy struct {
 // startProxy runs the IMAP server against fw on an implicit-TLS listener.
 func startProxy(t *testing.T, fw *fakeWorker) *proxy {
 	t.Helper()
-	client, err := api.NewClient(fw.start(t))
+	return startProxyAt(t, fw.start(t))
+}
+
+// startProxyAt runs the IMAP server against the Worker at workerURL.
+func startProxyAt(t *testing.T, workerURL string) *proxy {
+	t.Helper()
+	client, err := api.NewClient(workerURL)
 	if err != nil {
 		t.Fatal(err)
 	}

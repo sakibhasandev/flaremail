@@ -61,6 +61,10 @@ type FolderUIDs struct {
 	FirstUnseenUID *uint32 `json:"first_unseen_uid"`
 	// Every UID in the folder as a set such as "1:40,42".
 	UIDs string `json:"uids"`
+	// Removed is set by FolderUIDsRemoved: the UIDs that left the folder
+	// after the given modseq, or nil when the Worker's removal records do not
+	// reach back that far.
+	Removed *string `json:"removed"`
 }
 
 type EmailAddress struct {
@@ -178,6 +182,9 @@ type BatchRequest struct {
 	UIDs       string      `json:"uids,omitempty"`
 	Flags      *FlagChange `json:"flags,omitempty"`
 	ToFolderID int64       `json:"to_folder_id,omitempty"`
+	// UnchangedSince skips messages changed after it (CONDSTORE); they are
+	// listed in BatchResult.Modified. Zero is valid: every message fails.
+	UnchangedSince *int64 `json:"unchanged_since,omitempty"`
 }
 
 type BatchItem struct {

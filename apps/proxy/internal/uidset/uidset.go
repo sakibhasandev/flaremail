@@ -171,3 +171,60 @@ func Contains(ranges []Range, uid uint32) bool {
 	i := sort.Search(len(ranges), func(i int) bool { return ranges[i].Stop >= uid })
 	return i < len(ranges) && ranges[i].Start <= uid
 }
+
+// FromUIDs returns the ranges of ascending, distinct UIDs.
+func FromUIDs(uids []uint32) []Range {
+	var out []Range
+	for _, uid := range uids {
+		if n := len(out); n > 0 && out[n-1].Stop+1 == uid {
+			out[n-1].Stop = uid
+		} else {
+			out = append(out, Range{uid, uid})
+		}
+	}
+	return out
+}
+
+// Intersect returns the UIDs in both a and b, which must be normalized.
+func Intersect(a, b []Range) []Range {
+	var out []Range
+	for i, j := 0, 0; i < len(a) && j < len(b); {
+		start, stop := max(a[i].Start, b[j].Start), min(a[i].Stop, b[j].Stop)
+		if start <= stop {
+			out = append(out, Range{start, stop})
+		}
+		if a[i].Stop < b[j].Stop {
+			i++
+		} else {
+			j++
+		}
+	}
+	return out
+}
+
+// Subtract returns the UIDs in a that are not in b; both must be normalized.
+func Subtract(a, b []Range) []Range {
+	var out []Range
+	j := 0
+	for _, r := range a {
+		for j < len(b) && b[j].Stop < r.Start {
+			j++
+		}
+		start := r.Start
+		k := j
+		for ; k < len(b) && b[k].Start <= r.Stop; k++ {
+			if b[k].Start > start {
+				out = append(out, Range{start, b[k].Start - 1})
+			}
+			if b[k].Stop >= r.Stop {
+				start = 0 // Nothing of r is left.
+				break
+			}
+			start = b[k].Stop + 1
+		}
+		if start != 0 && start <= r.Stop {
+			out = append(out, Range{start, r.Stop})
+		}
+	}
+	return out
+}

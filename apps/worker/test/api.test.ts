@@ -376,17 +376,25 @@ describe("flags, folders and sync", () => {
     expect(folders).toEqual(expect.arrayContaining(["Projects", "Projects/2026"]));
 
     const [m] = await inbox();
+    const beforeMove = (await json<FolderUids>(web(`${mb()}/folders/inbox/uids`))).highest_modseq;
     const moved = await json<BatchResult>(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "move", ids: [m!.id], to_folder_id: folder.id } }));
     // The message keeps its ID; only its UID changes.
     expect(moved.items[0]).toMatchObject({ new_id: m!.id, new_uid: 1 });
     expect(moved.dest_uid_validity).toBe(folder.uid_validity);
+    // For QRESYNC, the inbox reports the UID that left it, only when asked.
+    const inboxUids = await json<FolderUids>(web(`${mb()}/folders/inbox/uids?removed_since=${beforeMove}`));
+    expect(inboxUids.removed).toBe(String(m!.uid));
+    expect((await json<FolderUids>(web(`${mb()}/folders/inbox/uids?removed_since=${inboxUids.highest_modseq}`))).removed).toBe("");
 
     const uids = await json<FolderUids>(web(`${mb()}/folders/${folder.id}/uids`));
     expect(uids.uids).toBe("1");
+    expect(uids.removed).toBeUndefined();
 
     await json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "flags", folder_id: folder.id, uids: "1", flags: { add: ["\\Deleted"] } } }));
     await json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "expunge", folder_id: folder.id } }));
-    expect((await json<FolderUids>(web(`${mb()}/folders/${folder.id}/uids`))).total).toBe(0);
+    const after = await json<FolderUids>(web(`${mb()}/folders/${folder.id}/uids?removed_since=${uids.highest_modseq}`));
+    expect(after).toMatchObject({ total: 0, removed: "1" });
+    expect((await web(`${mb()}/folders/${folder.id}/uids?removed_since=x`)).status).toBe(400);
 
     // A folder with children cannot be deleted; its child can.
     expect((await web(`${mb()}/folders/${(await json<Page<Folder>>(web(`${mb()}/folders`))).items.find((f) => f.name === "Projects")!.id}`, { method: "DELETE" })).status).toBe(409);

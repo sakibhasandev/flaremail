@@ -9,6 +9,8 @@ WORKDIR /src
 ENV CGO_ENABLED=0 GOTOOLCHAIN=local
 
 COPY go.mod go.sum ./
+# go.mod replaces go-imap with this patched copy.
+COPY third_party ./third_party
 RUN go mod download
 COPY cmd ./cmd
 COPY internal ./internal

@@ -745,7 +745,8 @@ export class Mailbox extends DurableObject<AppEnv> {
     this.notify([row.id], true);
   }
 
-  folderUids(ref: FolderRef): FolderUids {
+  /** With `removedSince`, also the UIDs that left the folder after that modseq (IMAP QRESYNC). */
+  folderUids(ref: FolderRef, removedSince?: number): FolderUids {
     const row = this.folderRow(ref);
     const uids: number[] = [];
     let unseen = 0;
@@ -763,7 +764,7 @@ export class Mailbox extends DurableObject<AppEnv> {
         firstUnseen ??= r.uid;
       }
     }
-    return {
+    const result: FolderUids = {
       folder_id: row.id,
       uid_validity: row.uid_validity,
       uid_next: row.uid_next,
@@ -773,6 +774,23 @@ export class Mailbox extends DurableObject<AppEnv> {
       first_unseen_uid: firstUnseen,
       uids: formatUidSet(uids),
     };
+    if (removedSince !== undefined) result.removed = this.removedUids(row.id, removedSince);
+    return result;
+  }
+
+  /**
+   * The UIDs that left a folder after a modseq, from the removal records, or
+   * null when they no longer reach back that far.
+   */
+  private removedUids(folderId: number, since: number): string | null {
+    if (since < this.metaNumber("tombstone_floor")) return null;
+    const rows = this.db
+      .selectDistinct({ uid: removed.uid })
+      .from(removed)
+      .where(and(gt(removed.modseq, since), eq(removed.folder_id, folderId)))
+      .orderBy(asc(removed.uid))
+      .all();
+    return formatUidSet(rows.map((r) => r.uid));
   }
 
   // ---------------------------------------------------------------- storing messages

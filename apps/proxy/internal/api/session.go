@@ -253,6 +253,15 @@ func (s *Session) FolderUIDs(ctx context.Context, ref string) (*FolderUIDs, erro
 	return &out, err
 }
 
+// FolderUIDsRemoved is FolderUIDs plus the UIDs that left the folder after
+// modseq (QRESYNC).
+func (s *Session) FolderUIDsRemoved(ctx context.Context, ref string, modseq int64) (*FolderUIDs, error) {
+	var out FolderUIDs
+	query := url.Values{"removed_since": {strconv.FormatInt(modseq, 10)}}
+	err := s.doJSON(ctx, http.MethodGet, s.mailboxPath("/folders/"+url.PathEscape(ref)+"/uids"), query, nil, &out)
+	return &out, err
+}
+
 // ---------------------------------------------------------------- messages
 
 // FetchEach reads the index entries for a UID set, page by page, in

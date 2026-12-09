@@ -64,7 +64,13 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria,
 	}
 	var uids []imap.UID
 	var seqs []uint32
-	err := s.api.FetchEach(ctx, api.FetchQuery{Folder: ref, UIDs: sel.view.uidSet(picks), Fields: fields, Limit: 2000}, func(page []api.Message) error {
+	var highest int64
+	query := api.FetchQuery{Folder: ref, UIDs: sel.view.uidSet(picks), Fields: fields, Limit: 2000}
+	if c := criteria.ModSeq; c != nil && c.ModSeq > 1 {
+		// MODSEQ n matches n and above.
+		query.ChangedSince = apiModseq(c.ModSeq - 1)
+	}
+	err := s.api.FetchEach(ctx, query, func(page []api.Message) error {
 		for i := range page {
 			msg := &page[i]
 			seq := sel.view.seqOf(msg.UID)
@@ -74,6 +80,7 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria,
 			if m.match(criteria, &candidate{seq: seq, msg: msg}) {
 				uids = append(uids, imap.UID(msg.UID))
 				seqs = append(seqs, seq)
+				highest = max(highest, msg.Modseq)
 			}
 		}
 		return nil
@@ -84,6 +91,11 @@ func (s *session) Search(kind imapserver.NumKind, criteria *imap.SearchCriteria,
 	data.Count = uint32(len(seqs))
 	if len(seqs) == 0 {
 		return data, nil
+	}
+	if anyCriteria(criteria, func(c *imap.SearchCriteria) bool { return c.ModSeq != nil }) {
+		// With the MODSEQ key, the answer has the highest modseq it
+		// found (RFC 7162 section 3.1.5).
+		data.ModSeq = uint64(highest)
 	}
 	if kind == imapserver.NumKindUID {
 		data.All = imap.UIDSetNum(uids...)
@@ -257,6 +269,10 @@ func (m *matcher) match(c *imap.SearchCriteria, cand *candidate) bool {
 		if !c.SentBefore.IsZero() && sent >= day(c.SentBefore) {
 			return false
 		}
+	}
+	if c.ModSeq != nil && uint64(msg.Modseq) < c.ModSeq.ModSeq {
+		// One modseq per message: the entry name and type do not matter.
+		return false
 	}
 	if c.Larger > 0 && msg.Size <= c.Larger {
 		return false

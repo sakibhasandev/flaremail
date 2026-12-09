@@ -66,7 +66,7 @@ All paths start with `/v1/mailboxes/{mailbox}`.
 | `GET …/folders/{folder}` | read | `Folder`. |
 | `PATCH …/folders/{folder}` | manage | `{ "name"?, "subscribed"? }`. Renaming moves the folders inside it too. |
 | `DELETE …/folders/{folder}` | manage | Deletes the folder and its messages. Refused for role folders and for folders with folders inside. |
-| `GET …/folders/{folder}/uids` | read | `FolderUids`: UIDVALIDITY, UIDNEXT, HIGHESTMODSEQ, counts and every UID as an IMAP set such as `1:40,42`. |
+| `GET …/folders/{folder}/uids[?removed_since=MODSEQ]` | read | `FolderUids`: UIDVALIDITY, UIDNEXT, HIGHESTMODSEQ, counts and every UID as an IMAP set such as `1:40,42`. With `removed_since`, also `removed`: the UIDs that left the folder after that modseq (QRESYNC), or null when it is older than the 30 days of removal records kept. |
 
 ### Reading messages
 

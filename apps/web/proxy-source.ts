@@ -18,7 +18,7 @@ import type { Plugin } from "vite";
 
 const PROXY = fileURLToPath(new URL("../proxy/", import.meta.url));
 /** What the Dockerfile copies, and the Dockerfile itself. Tests are left out. */
-const INCLUDE = ["Dockerfile", "go.mod", "go.sum", "cmd", "internal"];
+const INCLUDE = ["Dockerfile", "go.mod", "go.sum", "cmd", "internal", "third_party"];
 
 function walk(rel: string): string[] {
   const path = join(PROXY, rel);

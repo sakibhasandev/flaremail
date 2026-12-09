@@ -92,3 +92,41 @@ func TestContains(t *testing.T) {
 		}
 	}
 }
+
+func TestSetOperations(t *testing.T) {
+	members := func(ranges []Range) map[uint32]bool {
+		m := map[uint32]bool{}
+		for _, r := range ranges {
+			for u := r.Start; u <= r.Stop; u++ {
+				m[u] = true
+			}
+		}
+		return m
+	}
+	sets := []string{"", "1", "1:5", "3:4", "2,4,6:9", "5:20", "1:3,10:12,15", "9:30", "7,8,9", "20:25"}
+	for _, x := range sets {
+		for _, y := range sets {
+			a, _ := Parse(x)
+			b, _ := Parse(y)
+			ma, mb := members(a), members(b)
+			wantAnd, wantMinus := map[uint32]bool{}, map[uint32]bool{}
+			for u := range ma {
+				if mb[u] {
+					wantAnd[u] = true
+				} else {
+					wantMinus[u] = true
+				}
+			}
+			and, minus := Intersect(a, b), Subtract(a, b)
+			if !reflect.DeepEqual(members(and), wantAnd) || !reflect.DeepEqual(Normalize(and), and) && len(and) > 0 {
+				t.Errorf("Intersect(%q, %q) = %v", x, y, and)
+			}
+			if !reflect.DeepEqual(members(minus), wantMinus) || !reflect.DeepEqual(Normalize(minus), minus) && len(minus) > 0 {
+				t.Errorf("Subtract(%q, %q) = %v", x, y, minus)
+			}
+		}
+	}
+	if got := FormatRanges(FromUIDs([]uint32{1, 2, 3, 5, 7, 8})); got != "1:3,5,7:8" {
+		t.Errorf("FromUIDs = %q", got)
+	}
+}

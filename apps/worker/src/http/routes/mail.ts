@@ -91,7 +91,8 @@ mailRoutes.delete("/mailboxes/:mailbox/folders/:folder", async (c) => {
 
 mailRoutes.get("/mailboxes/:mailbox/folders/:folder/uids", async (c) => {
   const { stub } = await open(c, "read");
-  return c.json(await stub.folderUids(folderRef(c.req.param("folder"))));
+  const removedSince = optionalInt(c.req.query("removed_since"), "removed_since");
+  return c.json(await stub.folderUids(folderRef(c.req.param("folder")), removedSince));
 });
 
 // ---------------------------------------------------------------- messages
