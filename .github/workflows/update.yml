@@ -3,10 +3,6 @@
 # you click "Run workflow" under Actions → Update flaremail. Each update is one
 # commit on this branch, which Workers Builds deploys. See "Updating" in the
 # README.
-#
-# flaremail keeps this file twice, the same at both paths: here, where GitHub
-# runs it, and at github/workflows/update.yml, which the Deploy to Cloudflare
-# button copies (it leaves .github out) and Admin → Overview adds to a copy.
 name: Update flaremail
 
 on:
