@@ -16,7 +16,7 @@ import type {
 import { CATEGORIES, MAX_MESSAGE_BYTES, UNSUBSCRIBED_KEYWORD, type Category, type UnsubscribeInfo, type UnsubscribeResult } from "@flaremail/api";
 import { mailboxStub } from "../../env";
 import { requireMailbox, type MailboxNeed } from "../../auth/context";
-import { mailboxAddresses } from "../../directory/directory";
+import { mailboxAddresses, type MailboxRow } from "../../directory/directory";
 import { aiSettings } from "../../ai/settings";
 import { db } from "../../directory/db";
 import { normalizeAddress, splitAddress } from "../../lib/address";
@@ -29,7 +29,7 @@ import { deleteUnreferenced, indexMessage, putRaw } from "../../mail/ingest";
 import { parseHeaderFields, type HeaderField } from "../../mail/mime";
 import { sendFields, sendRaw } from "../../mail/send";
 import { findUnsubscribe, parseMailto, postOneClick } from "../../mail/unsubscribe";
-import type { FolderRef } from "../../mailbox/types";
+import type { BatchOptions, FolderRef } from "../../mailbox/types";
 import type { MessageFilter } from "../../mailbox/mailbox";
 import { intParam, optionalInt, readJson, requireString, type Ctx, type HonoEnv } from "../util";
 
@@ -49,6 +49,11 @@ async function open(c: Ctx, need: MailboxNeed) {
   const mailboxId = c.req.param("mailbox")!;
   const mailbox = await requireMailbox(c.env, c.get("auth"), mailboxId, need);
   return { mailbox, stub: mailboxStub(c.env, mailboxId) };
+}
+
+/** While the spam filter is on, mail moved into or out of Junk is kept as examples for it (docs/ai-features.md, 4.2). */
+function batchOptions(mailbox: MailboxRow): BatchOptions {
+  return aiSettings(mailbox.ai).spam_filter ? { spam_examples_for: mailbox.id } : {};
 }
 
 export async function readRaw(c: Ctx): Promise<Uint8Array> {
@@ -187,8 +192,8 @@ mailRoutes.post("/mailboxes/:mailbox/messages", async (c) => {
 
 mailRoutes.post("/mailboxes/:mailbox/messages/batch", async (c) => {
   const body = await readJson<BatchRequest>(c);
-  const { stub } = await open(c, "write");
-  return c.json(await stub.batch(body));
+  const { mailbox, stub } = await open(c, "write");
+  return c.json(await stub.batch(body, batchOptions(mailbox)));
 });
 
 /** How to unsubscribe, or null. A message whose body cannot be read for it still opens. */
@@ -228,6 +233,7 @@ mailRoutes.get("/mailboxes/:mailbox/messages/:id", async (c) => {
     authentication: auth,
     unsubscribe: unsubscribeInfo(fields, content.html, content.text),
     spam_filter: ai?.spam ?? null,
+    smart_tabs: ai?.tab ?? null,
   };
   return c.json(detail);
 });
@@ -332,8 +338,8 @@ mailRoutes.get("/mailboxes/:mailbox/messages/:id/attachments/:n", async (c) => {
 
 mailRoutes.patch("/mailboxes/:mailbox/messages/:id", async (c) => {
   const body = await readJson<UpdateMessageRequest>(c);
-  const { stub } = await open(c, "write");
-  return c.json(await stub.updateMessage(c.req.param("id")!, body));
+  const { mailbox, stub } = await open(c, "write");
+  return c.json(await stub.updateMessage(c.req.param("id")!, body, batchOptions(mailbox)));
 });
 
 mailRoutes.delete("/mailboxes/:mailbox/messages/:id", async (c) => {

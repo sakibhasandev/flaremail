@@ -553,10 +553,18 @@ function SafetyNotice({
   const qc = useQueryClient();
   const toast = useToast();
   const allow = useMutation({
-    mutationFn: (pattern: string) => api(`${mbPath(mailboxId)}/senders`, { method: "POST", body: { pattern, action: "allow" } }),
+    mutationFn: async (pattern: string) => {
+      await api(`${mbPath(mailboxId)}/senders`, { method: "POST", body: { pattern, action: "allow" } });
+      // Tells mail apps (RFC 5788), and the spam filter's examples, that it is good mail.
+      await api(`${mbPath(mailboxId)}/messages/batch`, {
+        method: "POST",
+        body: { ids: [m.id], action: "flags", flags: { add: ["$NotJunk"] } },
+      });
+    },
     onSuccess: (_d, pattern) => {
       toast.info(`Mail from ${pattern} will skip Junk and the spam filter.`);
       void qc.invalidateQueries({ queryKey: sendersQuery(mailboxId).queryKey });
+      void qc.invalidateQueries({ queryKey: messageQuery(mailboxId, m.id).queryKey });
     },
     onError: (err) => toast.error(err),
   });

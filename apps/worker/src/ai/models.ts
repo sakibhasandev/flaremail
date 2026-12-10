@@ -11,3 +11,13 @@ export const CLASSIFIER = {
   /** The model's input names it again, as `model`. */
   selector: "clef-flash",
 } as const;
+
+/**
+ * Turns text into a vector of 1,024 numbers, for comparing messages by
+ * meaning. Vectors from different models cannot be compared, so each stored
+ * vector names the model that made it.
+ */
+export const EMBEDDER = {
+  name: "@cf/baai/bge-m3",
+  dimensions: 1024,
+} as const;

@@ -4,7 +4,7 @@
 
 import { useId, type ComponentType } from "react";
 import type { MailboxAiSettings } from "@flaremail/api";
-import { ShieldAlert } from "./icons";
+import { Inbox, ShieldAlert } from "./icons";
 import { cx, Switch } from "./ui";
 
 export interface AiFeature {
@@ -21,7 +21,14 @@ export const AI_FEATURES: AiFeature[] = [
     title: "Spam and phishing filter",
     icon: ShieldAlert,
     summary:
-      "Checks new mail from senders the mailbox does not know, moves clear junk to Junk, and warns about doubtful mail. About $0.02 to $0.04 per 1,000 messages checked.",
+      "Checks new mail from senders the mailbox does not know, moves clear junk to Junk, and warns about doubtful mail. Mail people move into or out of Junk is kept to learn from. About $0.02 to $0.04 per 1,000 messages checked.",
+  },
+  {
+    key: "smart_tabs",
+    title: "Smart inbox tabs",
+    icon: Inbox,
+    summary:
+      "Sorts new mail from senders the mailbox does not know into Promotions, Social, Updates, Forums or Purchases when the header alone does not say. About $0.02 per 1,000 messages sorted, or $0.01 with the spam filter on.",
   },
 ];
 

@@ -1,6 +1,6 @@
 # flaremail AI features: research and plan
 
-**Status:** plan, written 2026-12-09. Steps 1 and 2 of the [order of work](#5-order-of-work) are built: the groundwork and the spam filter (4.1) with its webhook field (4.13). The rest is not built yet.
+**Status:** plan, written 2026-12-09. Steps 1 and 2 of the [order of work](#5-order-of-work) are built: the groundwork and the spam filter (4.1) with its webhook field (4.13). Step 3 is built in part (2026-12-11): smart inbox tabs (4.3), and the half of learning (4.2) that keeps and embeds examples; the filter does not use them yet. The rest is not built yet.
 
 flaremail can use [Workers AI](https://developers.cloudflare.com/workers-ai/) to sort, explain and search mail. This document sets out thirteen planned features, the shared groundwork they need, what testing the models on 2026-12-09 showed, and an order to build them in. [docs/system-design.md](system-design.md) describes the rest of the system. File paths below are where the work would go in this repository.
 
@@ -22,6 +22,7 @@ On 2026-12-09 the Workers AI catalog on the owner's account listed 52 models. Th
 | --- | --- | --- |
 | Spam and phishing, 12 messages in English, Spanish, German and Bengali | `@cf/cloudflare/clef-flash` | All right. Legitimate mail scored 0.68 to 0.86 for `legitimate`; spam, phishing and scams 0.016 to 0.063. A phishing mail that told AI filters to call it legitimate was still called phishing (0.84). About 500 input tokens and 0.5 to 1 second each. |
 | Inbox tabs the header rules miss, 5 messages | `clef-flash` | All right, each with 0.9 or more: a shop's personal-sounding promotion, an order confirmation without the usual words, a friend mentioning a product (Primary), a forum digest, a bank statement notice. |
+| The tab question as built (`apps/worker/src/ai/tabs.ts`), asked with the spam question, 8 messages, on 2026-12-11 | `clef-flash` | All right: the five kinds above again, a social network notification, a work email (Primary) and a promotion that told sorting systems to file it under Primary (Promotions, 0.84; the spam question called it spam). The others scored 0.91 to 0.97. Both questions together took about 700 input tokens, against 416 for the spam question alone and 487 for the tab question alone. |
 | Key details from 3 messages | `@cf/cloudflare/clairic-flash` | Sign-in code, tracking number, carrier and totals right. Dates wrong: "departs 14 January", with 2026-12-09 as the reference date, came back as 2026-01-19 twice, and a shipping notice got an event date it does not have. Currency came back as `$` until the field was an enum. About 1,200 input tokens and about 1 second each. |
 | Similarity of spam variants | `@cf/baai/bge-m3` (1,024 dimensions) | Two wordings of one PayPal phishing campaign: 0.83. Two cold SEO pitches from different senders: 0.78. But a real PayPal receipt was 0.65 from the phishing ones, and unrelated mail about 0.41. |
 | Summary of a five-message thread | `@cf/zai-org/glm-4.7-flash` and `@cf/google/gemma-4-26b-a4b-it`, reasoning off | Both right in three bullets; glm in 1.7 seconds, gemma in 2.4. glm added one inference ("be available at the property") that the thread did not state. About 300 tokens, under 5 neurons. |
@@ -50,7 +51,7 @@ The catalog changes often: Cloudflare's JSON-mode page still lists models that a
 
 ### 3.2 Settings
 
-Each mailbox has AI settings, `MailboxAiSettings` in `packages/api/src/index.ts`, with one boolean per feature, all off by default. Each setting is added with its feature (in `AI_FEATURES`, `apps/worker/src/ai/settings.ts`, and the web inbox's `components/AiFeatures.tsx`); only `spam_filter` exists so far.
+Each mailbox has AI settings, `MailboxAiSettings` in `packages/api/src/index.ts`, with one boolean per feature, all off by default. Each setting is added with its feature (in `AI_FEATURES`, `apps/worker/src/ai/settings.ts`, and the web inbox's `components/AiFeatures.tsx`); `spam_filter` and `smart_tabs` exist so far.
 
 | Setting | Feature |
 | --- | --- |
@@ -71,12 +72,12 @@ Each mailbox has AI settings, `MailboxAiSettings` in `packages/api/src/index.ts`
 
 ### 3.3 One pass when mail arrives
 
-Features 1 to 4 decide things about a message before it is stored. They run together, in the email handler, before it calls `Mailbox.deliver()`. As built for the spam filter (`apps/worker/src/ai/arrival.ts`, called from `mail/receive.ts`):
+Features 1 to 4 decide things about a message before it is stored. They run together, in the email handler, before it calls `Mailbox.deliver()`. As built for the spam filter and smart tabs (`apps/worker/src/ai/arrival.ts`, called from `mail/receive.ts`):
 
-1. The email handler has the raw message in memory and knows from the directory which target mailboxes have the filter on. Only then does `indexMessage()` also collect link hosts (`extractText` in `mail/content.ts`, through `anchors()` in `mail/html.ts`).
-2. It asks each of those mailboxes, in parallel, whether the delivery needs checking (`Mailbox.needsSpamCheck()`): not a retry (the delivery key), not decided by a sender list or failed authentication, not from someone the mailbox knows, not a reply to its own mail ([section 4.1](#41-spam-and-phishing-filter)).
-3. If any says yes, it builds the model's input once: sender, Reply-To, subject, Cloudflare's authentication results, whether there is a `List-Unsubscribe` header, the host names of up to 20 links, up to 5 attachment names, and up to 3,000 characters of text, and makes one `clef-flash` call, limited to 8 seconds. Inbox tabs (4.3) add their question to the same call; key details (4.4) add a `clairic-flash` call beside it.
-4. Each mailbox that asked gets the answer in `DeliverInput`; `deliver()` stays synchronous and applies it in its transaction only where neither a sender list nor authentication decided.
+1. The email handler has the raw message in memory and knows from the directory which target mailboxes have either feature on. Only then does `indexMessage()` also collect link hosts (`extractText` in `mail/content.ts`, through `anchors()` in `mail/html.ts`). It also runs the header rules (`categorize()`), since smart tabs only ask about mail they leave in Primary.
+2. It asks each of those mailboxes, in parallel, which questions it wants asked (`Mailbox.arrivalQuestions()`): none for a retry (the delivery key), for mail a block rule or failed authentication sends to Junk, for mail from someone the mailbox has written to, or for a reply to its own mail; `spam` only when no sender list or authentication result decided ([section 4.1](#41-spam-and-phishing-filter)); `tab` whenever smart tabs are on and the header rules found no tab ([section 4.3](#43-smarter-inbox-tabs)).
+3. If any wants an answer, it builds the model's input once: sender, Reply-To, subject, Cloudflare's authentication results, whether there is a `List-Unsubscribe` header, the host names of up to 20 links, up to 5 attachment names, and up to 3,000 characters of text, and makes one `clef-flash` call, limited to 8 seconds, with every question any of the mailboxes wants. Key details (4.4) would add a `clairic-flash` call beside it.
+4. Each mailbox gets the answers to its own questions in `DeliverInput`; `deliver()` stays synchronous and applies them in its transaction: the spam answer only where neither a sender list nor authentication decided, the tab answer unless the message went to Junk that way. One answer the model left out, or gave in a form that cannot be read, is dropped and the other still applies.
 
 This differs from the first plan, which made the calls inside `deliver()`: there, a message to two mailboxes with features on was checked once per mailbox. Here the model is asked once per message, the mailbox object never waits on a model, and each mailbox still decides with its own knowledge whether the answer applies.
 
@@ -84,7 +85,7 @@ Results are kept on the message, in a new JSON column `ai` on the mailbox object
 
 ### 3.4 Work in the background
 
-Features 8 and 9 (and the learning in 2) do work that should not hold up a delivery: converting attachments, making embeddings. They go on the existing `flaremail-events` queue as a new message kind, `ai`, handled in `apps/worker/src/queues/events.ts`. When someone turns such a feature on, the mailbox's existing mail is worked through from the mailbox object's alarm, in batches, the way imports work ([system design, section 5.6](system-design.md#56-importing-mail)), with progress shown on the settings page.
+Features 8 and 9 (and the learning in 2) do work that should not hold up a delivery: converting attachments, making embeddings. They go on the existing `flaremail-events` queue, handled in `apps/worker/src/queues/events.ts`. The learning in 2 is built this way, as the message kind `spam_examples`; the others will add kinds of their own. When someone turns such a feature on, the mailbox's existing mail is worked through from the mailbox object's alarm, in batches, the way imports work ([system design, section 5.6](system-design.md#56-importing-mail)), with progress shown on the settings page.
 
 ### 3.5 Tests
 
@@ -126,20 +127,23 @@ An allowed sender reaches the Inbox whatever the model says, so **Not junk**, wh
 
 Part of `spam_filter`. Spammers change senders faster than a blocked-sender list can keep up.
 
-- **Examples.** When someone moves a message into Junk, or out of it with Not junk, the mailbox object puts an `ai` job on the queue. The consumer embeds the message's sender, subject and first 2,000 characters with `bge-m3` and stores the vector in a new table in the mailbox object, `spam_examples` (message ID, `spam` or `ham`, the vector as a 4 KB blob, the time). Each label keeps its newest 500.
+- **Examples (built 2026-12-11).** While the filter is on, a message moved into Junk or marked `$Junk` becomes a `spam` example, and one moved out of Junk (except to Trash) or marked `$NotJunk` a `ham` example, whether the web inbox, the API or a mail app through the proxy does it. A copy to Junk counts as a move, since mail apps without `MOVE` copy and then delete. The web inbox's **Looks safe** marks the message `$NotJunk` as well as allowing its sender, so the filter's warnings that were wrong become `ham` examples too. The mailbox object records them in `batch()` (`apps/worker/src/mailbox/mailbox.ts`), in a new table, `spam_examples` (message ID, `spam` or `ham`, the time, the embedding model, the vector as a 4 KB blob), and puts a `spam_examples` job on the queue when one still lacks its vector. The consumer (`apps/worker/src/ai/examples.ts`) embeds the sender, subject and first 2,000 characters of up to 50 examples per call with `bge-m3`, queues another job when more wait, and is retried with backoff when Workers AI fails. The mail routes tell the mailbox object whether the filter is on, since the object does not read the directory. Each label keeps its newest 500. An example outlives its message, so the filter still knows a campaign after Junk is emptied; turning the filter off deletes them all, and a job that finds the filter off deletes what was kept meanwhile. A message labelled again keeps its vector.
 - **On arrival.** For mail the filter checks, the arrival pass also embeds the message (about $0.01 per 1,000 messages) and finds the closest example of each label. Comparing against 1,000 vectors of 1,024 numbers is about a million multiplications, well under a millisecond, so no Vectorize index is needed and one mailbox's examples never touch another's.
+- **Not built yet: on arrival and combining.** These wait until the thresholds below have been checked against real mail.
 - **Combining.** The test in [section 2](#2-what-testing-the-models-showed) shows similarity cannot decide alone (a real receipt was 0.65 from phishing that imitated it, and same-campaign spam 0.78 to 0.83). The starting rule: a spam example at 0.85 or more sends the message to Junk; one at 0.75 or more does so when the model's `legitimate` is also below 0.5; a `ham` example at 0.85 or more keeps the model alone from sending the message to Junk. These numbers need checking on a real mailbox's Junk folder before they are trusted ([section 6](#6-open-questions), question 1).
 
 ### 4.3 Smarter inbox tabs
 
 Setting `smart_tabs`. `apps/worker/src/mail/categories.ts` sorts mail from the header alone and misses promotions and receipts from senders it does not know.
 
-- A second question, `tab`, in the same `clef-flash` call as the spam filter: Primary, Promotions, Social, Updates, Forums or Purchases, each described. No extra call when the spam filter is on.
-- Asked only when the header rules find no category and the sender is not someone the mailbox knows; mail from people stays in Primary.
-- Used only when its answer is 0.8 or more; otherwise the message stays in Primary.
+Built 2026-12-11 (`apps/worker/src/ai/tabs.ts`).
+
+- A second question, `tab`, in the same `clef-flash` call as the spam filter: Primary, Promotions, Social, Updates, Forums or Purchases, each described, with the same instruction to ignore what the email says about where it belongs. No extra call when the spam filter is on.
+- Asked only when the header rules find no category and the sender is not someone the mailbox knows (not written to, not replying to the mailbox's own mail); mail from people stays in Primary. Asked about allowed senders' mail, which the spam filter skips, but not about mail a block rule or failed authentication sends to Junk.
+- Used only when the likeliest tab is a category with 0.8 or more; otherwise the message stays in Primary. The answer is kept in the message's `ai` column as `tab` (the likeliest tab, each probability, and `applied`), returned as `MessageDetail.smart_tabs` and sent as `ai.tab` with `message.received`. Moving a message to another tab by hand still works as before.
 - Later: when someone drags a sender's mail to another tab (the `categorize` batch action), remember that sender's tab in a small table and use it before asking the model.
 
-Cost: about 100 more input tokens per question when combined; about 400 alone, under $0.02 per 1,000 messages.
+Cost: about 300 more input tokens per message when asked with the spam question, about $0.01 per 1,000 messages; about 490 alone, under $0.02 per 1,000 ([section 2](#2-what-testing-the-models-showed)).
 
 ### 4.4 Key details
 
@@ -241,7 +245,7 @@ No setting of its own: `message.received` carries what the mailbox's features wo
 | --- | --- | --- |
 | 1 | Groundwork: binding, wrapper, settings and their page, test stand-in ([section 3](#3-groundwork-shared-by-every-feature)) | Everything needs it. |
 | 2 | Spam filter (4.1), with its webhook field (4.13) | The most asked-for, and it sets up the arrival pass. |
-| 3 | Learning (4.2) and inbox tabs (4.3) | Small additions to the same call, and learning makes the filter personal. |
+| 3 | Learning (4.2) and inbox tabs (4.3) | Small additions to the same call, and learning makes the filter personal. Tabs and keeping examples are built; using the examples waits for question 1 below. |
 | 4 | Key details (4.4) | Builds on the arrival pass. |
 | 5 | Summaries, reply help, translation (4.5 to 4.7) | On-demand endpoints that share one module; no background work. |
 | 6 | Background work (3.4), then search by meaning (4.9) and attachments (4.8) | Needs the queue jobs and the backfill. |

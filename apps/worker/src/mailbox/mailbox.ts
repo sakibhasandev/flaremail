@@ -82,6 +82,7 @@ import {
   outboundRefs,
   removed,
   senderRules,
+  spamExamples,
 } from "./schema";
 import { search } from "./search";
 import type {
@@ -97,7 +98,10 @@ import type {
   ImportItem,
   ImportItemResult,
   IndexFields,
-  SpamCheckInput,
+  ArrivalCheckInput,
+  ArrivalQuestions,
+  BatchOptions,
+  PendingSpamExample,
   StoredObject,
 } from "./types";
 
@@ -109,6 +113,10 @@ const DEFAULT_PAGE = 50;
 const MAX_PAGE = 500;
 /** The most messages of one change that `changesSince` sends past its page; a larger change asks for a reload. */
 const MAX_CHANGE_GROUP = 10_000;
+/** Spam examples kept of each label; older ones are deleted as new ones come. */
+const SPAM_EXAMPLES_KEPT = 500;
+/** How much of a message's body its spam example's embedding is made from. */
+const SPAM_EXAMPLE_TEXT = 2000;
 
 const DEFAULT_FOLDERS: [string, FolderRole][] = [
   ["INBOX", "inbox"],
@@ -123,6 +131,21 @@ const FOLDER_ROLES = new Set<string>(DEFAULT_FOLDERS.map(([, role]) => role));
 
 type FolderRow = typeof folders.$inferSelect;
 type MessageRow = typeof messages.$inferSelect;
+type SpamLabel = (typeof spamExamples.$inferSelect)["label"];
+
+/** What a flag change says of a message: marking it `$NotJunk` that it is good mail, `$Junk` that it is spam. */
+function labelFromFlags(before: string[], after: string[]): SpamLabel | null {
+  const had = new Set(before.map((f) => f.toLowerCase()));
+  const added = (flag: string) => !had.has(flag) && after.some((f) => f.toLowerCase() === flag);
+  return added("$notjunk") ? "ham" : added("$junk") ? "spam" : null;
+}
+
+/** What a move says of a message: into Junk, that it is spam; out of Junk, except to Trash, that it is good mail. */
+function labelFromMove(spamFolders: { junk: number | null; trash: number | null }, from: number, to: number): SpamLabel | null {
+  if (spamFolders.junk === null || from === to) return null;
+  if (to === spamFolders.junk) return "spam";
+  return from === spamFolders.junk && to !== spamFolders.trash ? "ham" : null;
+}
 
 export type MessageFilter = "unread" | "read" | "starred" | "unstarred";
 
@@ -883,7 +906,9 @@ export class Mailbox extends DurableObject<AppEnv> {
         subject: obj.index.subject,
         snippet: obj.index.snippet,
         has_attachments: obj.index.has_attachments ? 1 : 0,
-        category: categorize({ header: obj.index.header, from: obj.index.from?.address ?? null, subject: obj.index.subject }),
+        category:
+          categorize({ header: obj.index.header, from: obj.index.from?.address ?? null, subject: obj.index.subject }) ??
+          (ai?.tab?.applied && ai.tab.verdict !== "primary" ? ai.tab.verdict : null),
         ai,
       })
       .returning({ seq: messages.seq })
@@ -962,15 +987,23 @@ export class Mailbox extends DurableObject<AppEnv> {
   }
 
   /**
-   * Whether the spam filter should check a delivery. It does not check a retry of one
-   * already stored, mail that a sender list or failed authentication decides, mail from
-   * an address the mailbox has written to, or replies to the mailbox's own mail.
+   * Which of the classifier's questions to ask about a delivery, for the features that
+   * `input` says are on. Neither is asked about a retry of a delivery already stored,
+   * mail that a block rule or failed authentication sends to Junk, mail from an address
+   * the mailbox has written to, or replies to the mailbox's own mail: people's mail stays
+   * in Primary. The spam filter also skips allowed senders, and mail that failed
+   * authentication but that an allow rule lets in.
    */
-  needsSpamCheck(input: SpamCheckInput): boolean {
-    if (this.hasDelivery(input.dedupe_key)) return false;
-    if (input.junk.junk || this.senderRule(input.sender) !== null) return false;
-    if (input.sender && this.hasWrittenTo(input.sender.toLowerCase())) return false;
-    return !this.repliesToOwnMail(input.refs);
+  arrivalQuestions(input: ArrivalCheckInput): ArrivalQuestions {
+    const none = { spam: false, tab: false };
+    if ((!input.spam_filter && !input.smart_tabs) || this.hasDelivery(input.dedupe_key)) return none;
+    const rule = this.senderRule(input.sender);
+    if (rule === "block" || (input.junk.junk && (rule !== "allow" || input.junk.dmarc_failed))) return none;
+    const spam = input.spam_filter && rule === null && !input.junk.junk;
+    if (!spam && !input.smart_tabs) return none;
+    if (input.sender && this.hasWrittenTo(input.sender.toLowerCase())) return none;
+    if (this.repliesToOwnMail(input.refs)) return none;
+    return { spam, tab: input.smart_tabs };
   }
 
   /** Stores an incoming message in Inbox or Junk, or a delivery-failure notice. Called once per mailbox for each delivery. */
@@ -985,10 +1018,11 @@ export class Mailbox extends DurableObject<AppEnv> {
       const decided = rule === "block" || (input.junk.junk && (rule !== "allow" || input.junk.dmarc_failed));
       // The spam filter only adds caution where neither a sender list nor authentication decided.
       const spam = rule === null && !input.junk.junk ? input.spam : undefined;
+      const tab = decided ? undefined : input.tab;
       const junk = decided || spam?.action === "junk";
       const flags = junk ? ["$Junk"] : [];
       if (spam?.action === "junk" && spam.verdict === "phishing") flags.push("$Phishing");
-      const ai: MessageAi | null = spam ? { spam } : null;
+      const ai: MessageAi | null = spam || tab ? { ...(spam && { spam }), ...(tab && { tab }) } : null;
       const folder = this.folderRow(junk ? "junk" : "inbox");
       const modseq = this.nextModseq();
       const { id, uid } = this.insertMessage(folder, input, flags, modseq, ai);
@@ -1477,7 +1511,7 @@ export class Mailbox extends DurableObject<AppEnv> {
     }
   }
 
-  async batch(req: BatchRequest): Promise<BatchResult> {
+  async batch(req: BatchRequest, opts: BatchOptions = {}): Promise<BatchResult> {
     if (req.action === "move" || req.action === "copy") {
       if (req.to_folder_id === undefined) throw badRequest("to_folder_id is required.");
     }
@@ -1487,7 +1521,10 @@ export class Mailbox extends DurableObject<AppEnv> {
     }
     let keys: string[] = [];
     const touched = new Set<number>();
-    const result = this.ctx.storage.transactionSync((): BatchResult => {
+    // Mail marked as spam or as good mail, kept as examples while the spam filter is on.
+    const examples = new Map<string, SpamLabel>();
+    const learn = opts.spam_examples_for !== undefined;
+    const run = (): BatchResult => {
       let rows = this.selectTargets(req);
       if (req.action === "expunge") {
         if (!req.ids?.length && req.uids === undefined) {
@@ -1520,6 +1557,8 @@ export class Mailbox extends DurableObject<AppEnv> {
           for (const r of rows) {
             const before = rowFlags(r);
             const after = applyFlagChange(before, req.flags!);
+            const label = learn ? labelFromFlags(before, after) : null;
+            if (label) examples.set(r.id, label);
             if (!sameFlags(before, after)) {
               this.db
                 .update(messages)
@@ -1539,6 +1578,8 @@ export class Mailbox extends DurableObject<AppEnv> {
         case "copy": {
           const dest = this.folderRow(req.to_folder_id!);
           const now = Date.now();
+          const spamFolders = learn ? this.spamFolders() : null;
+          const labelFor = (from: number) => (spamFolders ? labelFromMove(spamFolders, from, dest.id) : null);
           for (const r of rows) {
             if (req.action === "move" && r.folder_id === dest.id) {
               items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq: r.modseq, flags: rowFlags(r), new_id: r.id, new_uid: r.uid });
@@ -1555,6 +1596,8 @@ export class Mailbox extends DurableObject<AppEnv> {
                 .run();
               this.recordRemoval(r, modseq, now);
               this.touchFolder(r.folder_id, modseq);
+              const label = labelFor(r.folder_id);
+              if (label) examples.set(r.id, label);
               items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq, flags: rowFlags(r), new_id: r.id, new_uid: newUid });
             } else {
               // The full row, header and structure included, is read only here, one message at a time.
@@ -1572,6 +1615,9 @@ export class Mailbox extends DurableObject<AppEnv> {
                 .get();
               if (entry) this.db.insert(search).values({ rowid: newSeq, ...entry }).run();
               this.addStorage(r.size);
+              // A mail app without MOVE copies a message to Junk and deletes the original.
+              const label = labelFor(r.folder_id);
+              if (label) examples.set(newId, label);
               items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq: r.modseq, flags: rowFlags(r), new_id: newId, new_uid: newUid });
             }
           }
@@ -1606,16 +1652,23 @@ export class Mailbox extends DurableObject<AppEnv> {
         default:
           throw badRequest("Unknown action.");
       }
+    };
+    let toEmbed = false;
+    const result = this.ctx.storage.transactionSync((): BatchResult => {
+      const done = run();
+      if (examples.size) toEmbed = this.labelSpamExamples(examples);
+      return done;
     });
     if (keys.length) await this.deleteUnreferenced(keys);
     if (touched.size) this.notify(touched);
+    if (toEmbed && opts.spam_examples_for) await this.queueSpamExamples(opts.spam_examples_for);
     return result;
   }
 
-  async updateMessage(id: string, update: { flags?: FlagChange; folder_id?: number }): Promise<MessageSummary> {
+  async updateMessage(id: string, update: { flags?: FlagChange; folder_id?: number }, opts: BatchOptions = {}): Promise<MessageSummary> {
     if (!this.getMessage(id)) throw notFound("Message");
-    if (update.flags) await this.batch({ action: "flags", ids: [id], flags: update.flags });
-    if (update.folder_id !== undefined) await this.batch({ action: "move", ids: [id], to_folder_id: update.folder_id });
+    if (update.flags) await this.batch({ action: "flags", ids: [id], flags: update.flags }, opts);
+    if (update.folder_id !== undefined) await this.batch({ action: "move", ids: [id], to_folder_id: update.folder_id }, opts);
     const row = this.db.select(SUMMARY).from(messages).where(eq(messages.id, id)).get();
     if (!row) throw notFound("Message");
     return toSummary(row);
@@ -1683,6 +1736,118 @@ export class Mailbox extends DurableObject<AppEnv> {
     if (original) {
       await this.batch({ action: "flags", ids: original.ids, flags: { add: [original.forwarded ? "$Forwarded" : "\\Answered"] } });
     }
+  }
+
+  // ---------------------------------------------------------------- spam examples
+
+  /** The Junk and Trash folders' IDs. */
+  private spamFolders(): { junk: number | null; trash: number | null } {
+    const rows = this.db
+      .select({ id: folders.id, role: folders.role })
+      .from(folders)
+      .where(inArray(folders.role, ["junk", "trash"]))
+      .all();
+    return { junk: rows.find((r) => r.role === "junk")?.id ?? null, trash: rows.find((r) => r.role === "trash")?.id ?? null };
+  }
+
+  /**
+   * Labels messages as spam or good mail. A message labelled again keeps its
+   * embedding, which depends only on its text. Returns whether any of them
+   * still needs one. Call inside a transaction.
+   */
+  private labelSpamExamples(labels: Map<string, SpamLabel>): boolean {
+    const now = Date.now();
+    let waiting = false;
+    for (const [message_id, label] of labels) {
+      const row = this.db
+        .insert(spamExamples)
+        .values({ message_id, label, labeled_at: now })
+        .onConflictDoUpdate({ target: spamExamples.message_id, set: { label, labeled_at: now } })
+        .returning({ waiting: sql<number>`${spamExamples.vector} IS NULL` })
+        .get();
+      if (row?.waiting) waiting = true;
+    }
+    for (const label of new Set(labels.values())) {
+      const kept = this.db
+        .select({ id: spamExamples.message_id })
+        .from(spamExamples)
+        .where(eq(spamExamples.label, label))
+        .orderBy(desc(spamExamples.labeled_at))
+        .limit(SPAM_EXAMPLES_KEPT);
+      this.db
+        .delete(spamExamples)
+        .where(and(eq(spamExamples.label, label), notInArray(spamExamples.message_id, kept)))
+        .run();
+    }
+    return waiting;
+  }
+
+  /** Asks the queue to embed new examples. If that fails, the next example's job embeds them too. */
+  private async queueSpamExamples(mailboxId: string): Promise<void> {
+    try {
+      await this.env.EVENTS.send({ kind: "spam_examples", mailbox_id: mailboxId });
+    } catch (err) {
+      console.error("Could not queue spam examples to embed", err);
+    }
+  }
+
+  /**
+   * Examples waiting for their embedding, newest first, with what it is made from:
+   * the sender, subject and start of the body. Examples whose message was deleted
+   * before it was embedded are dropped.
+   */
+  pendingSpamExamples(limit: number): PendingSpamExample[] {
+    this.db
+      .delete(spamExamples)
+      .where(
+        and(
+          isNull(spamExamples.vector),
+          notExists(this.db.select({ one: sql`1` }).from(messages).where(eq(messages.id, spamExamples.message_id))),
+        ),
+      )
+      .run();
+    return this.db
+      .select({
+        message_id: spamExamples.message_id,
+        sender: search.sender,
+        subject: search.subject,
+        body: sql<string>`substr(${search.body}, 1, ${SPAM_EXAMPLE_TEXT})`,
+      })
+      .from(spamExamples)
+      .innerJoin(messages, eq(messages.id, spamExamples.message_id))
+      .innerJoin(search, eq(search.rowid, messages.seq))
+      .where(isNull(spamExamples.vector))
+      .orderBy(desc(spamExamples.labeled_at))
+      .limit(limit)
+      .all();
+  }
+
+  /** Stores examples' embeddings, made by `model`. Returns how many still wait for one. */
+  saveSpamExampleVectors(model: string, vectors: { message_id: string; vector: Float32Array }[]): number {
+    this.ctx.storage.transactionSync(() => {
+      for (const v of vectors) {
+        // An example deleted meanwhile, as one of more than 500, stays deleted.
+        this.db.update(spamExamples).set({ model, vector: v.vector }).where(eq(spamExamples.message_id, v.message_id)).run();
+      }
+    });
+    return this.db.select({ n: count() }).from(spamExamples).where(isNull(spamExamples.vector)).get()!.n;
+  }
+
+  /** How many examples of each label there are, and how many of them have their embedding. */
+  spamExampleCounts(): Record<SpamLabel, { total: number; embedded: number }> {
+    const counts = { spam: { total: 0, embedded: 0 }, ham: { total: 0, embedded: 0 } };
+    const rows = this.db
+      .select({ label: spamExamples.label, total: count(), embedded: count(spamExamples.vector) })
+      .from(spamExamples)
+      .groupBy(spamExamples.label)
+      .all();
+    for (const r of rows) counts[r.label] = { total: r.total, embedded: r.embedded };
+    return counts;
+  }
+
+  /** Deletes every example, when the spam filter is turned off. */
+  clearSpamExamples(): void {
+    this.db.delete(spamExamples).run();
   }
 
   // ---------------------------------------------------------------- sender lists

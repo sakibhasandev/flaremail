@@ -1,7 +1,7 @@
 import type { ReactNode } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { ShieldAlert } from "../../components/icons";
+import { Inbox, ShieldAlert } from "../../components/icons";
 import { aiSettingsQuery, meQuery } from "../../lib/queries";
 import { MailboxPage, mailboxSearch } from "../../components/MailboxPage";
 import { Badge, Card, ErrorBox, IconTile, Loading } from "../../components/ui";
@@ -49,6 +49,23 @@ function Features({ mailboxId }: { mailboxId: string }) {
           For each message it checks, it sends Workers AI the sender, subject, the addresses its links go to, attachment names and the first
           3,000 characters of text. Cloudflare says it neither keeps that nor trains models on it. It costs about $0.02 to $0.04 per 1,000
           messages checked, billed to this deployment&rsquo;s Cloudflare account.
+        </p>
+        <p>
+          Mail you move into Junk or out of it, and mail you mark Looks safe, is kept as an example for the filter to learn from. Workers AI
+          turns its sender, subject and first 2,000 characters into numbers that stand for what it says, and those are kept: the newest 500
+          examples of spam and 500 of good mail, even after the message is deleted, until an admin turns the filter off.
+        </p>
+      </Feature>
+      <Feature icon={<Inbox />} title="Smart inbox tabs" on={query.data.smart_tabs}>
+        <p>
+          Sorts new mail into Promotions, Social, Updates, Forums or Purchases when its header does not already say which, such as a
+          shop&rsquo;s newsletter that reads like a personal note, or an order confirmation without the usual words. It only moves a message
+          out of Primary when it is sure. Mail from people you have written to, and replies to your own mail, stay in Primary. You can
+          still move a message to another tab yourself.
+        </p>
+        <p>
+          For each message it sorts, it sends Workers AI what the spam filter sends, in the same request when the filter is on too. It costs
+          about $0.02 per 1,000 messages sorted, or $0.01 with the spam filter on.
         </p>
       </Feature>
       <p className="mt-4 text-[13px] text-muted">

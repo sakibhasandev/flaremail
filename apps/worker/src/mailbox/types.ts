@@ -8,6 +8,7 @@ import type {
   MessageAi,
   MimePart,
   SendResult,
+  SmartTabsResult,
   SpamFilterResult,
 } from "@flaremail/api";
 import type { JunkVerdict } from "../mail/auth-results";
@@ -52,19 +53,50 @@ export interface DeliverInput extends StoredObject {
   junk: JunkVerdict;
   quota_bytes: number | null;
   /**
-   * The spam filter's answer, when the mailbox has the filter on and `needsSpamCheck` said
+   * The spam filter's answer, when the mailbox has the filter on and `arrivalQuestions` said
    * to ask. Applied only when neither a sender list nor authentication decides.
    */
   spam?: SpamFilterResult;
+  /** Smart tabs' answer, when the mailbox has them on and `arrivalQuestions` said to ask. */
+  tab?: SmartTabsResult;
 }
 
-/** What `needsSpamCheck` reads of a delivery. */
-export interface SpamCheckInput {
+/** What `arrivalQuestions` reads of a delivery. */
+export interface ArrivalCheckInput {
   dedupe_key: string;
   sender: string | null;
   junk: JunkVerdict;
   /** The message's In-Reply-To and References. */
   refs: string[];
+  /** Whether the mailbox has the spam filter on. */
+  spam_filter: boolean;
+  /** Whether the mailbox has smart tabs on and the header rules found no tab. */
+  smart_tabs: boolean;
+}
+
+/** Which of the classifier's questions a mailbox wants asked about a delivery. */
+export interface ArrivalQuestions {
+  spam: boolean;
+  tab: boolean;
+}
+
+/** How a batch changes the mailbox, beyond the request itself. */
+export interface BatchOptions {
+  /**
+   * The mailbox's ID, given when its spam filter is on. Moving mail into or out of
+   * Junk, or marking it `$Junk` or `$NotJunk`, then keeps it as an example of spam or
+   * of good mail, and queues a job to embed it (docs/ai-features.md, 4.2).
+   */
+  spam_examples_for?: string;
+}
+
+/** A spam example waiting to be embedded: what the embedding is made from. */
+export interface PendingSpamExample {
+  message_id: string;
+  sender: string;
+  subject: string;
+  /** The start of the body. */
+  body: string;
 }
 
 export type DeliverResult =

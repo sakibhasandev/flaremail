@@ -6,9 +6,9 @@
 import type { MailboxAiSettings } from "@flaremail/api";
 
 /** Every AI feature a mailbox has a setting for. */
-export const AI_FEATURES = ["spam_filter"] as const satisfies readonly (keyof MailboxAiSettings)[];
+export const AI_FEATURES = ["spam_filter", "smart_tabs"] as const satisfies readonly (keyof MailboxAiSettings)[];
 
 /** Settings as stored, with every feature they have no setting for off. */
 export function aiSettings(stored: Partial<MailboxAiSettings> | null | undefined): MailboxAiSettings {
-  return { spam_filter: stored?.spam_filter === true };
+  return { spam_filter: stored?.spam_filter === true, smart_tabs: stored?.smart_tabs === true };
 }

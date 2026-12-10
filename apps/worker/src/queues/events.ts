@@ -1,7 +1,9 @@
-// The flaremail-events queue: webhook fan-out and delivery, and mailbox purges.
+// The flaremail-events queue: webhook fan-out and delivery, mailbox purges, and
+// embedding the spam filter's examples.
 
 import type { WebhookEvent } from "@flaremail/api";
 import type { AppEnv } from "../env";
+import { embedSpamExamples } from "../ai/examples";
 import { db } from "../directory/db";
 import { getWebhook, matchingWebhooks, type WebhookRow } from "../directory/directory";
 import { hmacSha256Hex } from "../lib/crypto";
@@ -12,7 +14,9 @@ export type EventsMessage =
   /** One webhook call. Retried with a delay when the receiver fails. */
   | { kind: "deliver"; webhook_id: string; event: WebhookEvent }
   /** Delete a deleted mailbox's raw messages from R2, one page at a time. */
-  | { kind: "purge_mailbox"; mailbox_id: string };
+  | { kind: "purge_mailbox"; mailbox_id: string }
+  /** Embed the spam examples a mailbox is waiting on (docs/ai-features.md, 4.2). */
+  | { kind: "spam_examples"; mailbox_id: string };
 
 const WEBHOOK_TIMEOUT = 10_000;
 
@@ -78,6 +82,14 @@ export async function handleEventsBatch(batch: MessageBatch<EventsMessage>, env:
         if (await purgeMailbox(env, body.mailbox_id)) {
           await env.EVENTS.send({ kind: "purge_mailbox", mailbox_id: body.mailbox_id });
         }
+        msg.ack();
+      } else if (body.kind === "spam_examples") {
+        const done = await embedSpamExamples(env, body.mailbox_id);
+        if (done === "failed") {
+          msg.retry({ delaySeconds: retryDelay(msg.attempts) });
+          continue;
+        }
+        if (done === "more") await env.EVENTS.send({ kind: "spam_examples", mailbox_id: body.mailbox_id });
         msg.ack();
       } else {
         msg.ack();

@@ -6,7 +6,7 @@
 // next runs.
 
 import { sql } from "drizzle-orm";
-import { index, integer, primaryKey, sqliteTable, text, unique } from "drizzle-orm/sqlite-core";
+import { customType, index, integer, primaryKey, sqliteTable, text, unique } from "drizzle-orm/sqlite-core";
 import type { Category, DeliveryStatus, FolderRole, MessageAi, SenderAction } from "@flaremail/api";
 
 /** Counters and markers: modseq, storage_bytes, tombstone_floor and the like. */
@@ -109,6 +109,32 @@ export const imported = sqliteTable("imported", {
   key: text().primaryKey(),
   message_id: text(),
   created_at: integer().notNull(),
+});
+
+/**
+ * A vector of 32-bit floats, stored as a BLOB of 4 bytes a number. Drizzle's own
+ * blob column needs Node's Buffer, which the Worker runs without.
+ */
+const float32Blob = customType<{ data: Float32Array; driverData: ArrayBuffer }>({
+  dataType: () => "blob",
+  toDriver: (v) => v.buffer.slice(v.byteOffset, v.byteOffset + v.byteLength) as ArrayBuffer,
+  fromDriver: (v) => new Float32Array(v),
+});
+
+/**
+ * Mail that people moved into or out of Junk while the spam filter was on, kept
+ * as examples for it to learn from (docs/ai-features.md, 4.2): the newest 500
+ * labelled `spam` and the newest 500 labelled `ham`. The queue fills in `vector`,
+ * the message's embedding, by `model`, which tells vectors from a model since
+ * replaced apart. An example outlives its message, so the filter still knows a
+ * campaign after Junk is emptied; turning the filter off deletes them all.
+ */
+export const spamExamples = sqliteTable("spam_examples", {
+  message_id: text().primaryKey(),
+  label: text().$type<"spam" | "ham">().notNull(),
+  labeled_at: integer().notNull(),
+  model: text(),
+  vector: float32Blob(),
 });
 
 export const senderRules = sqliteTable("sender_rules", {

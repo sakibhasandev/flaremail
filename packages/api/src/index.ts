@@ -319,8 +319,8 @@ export interface ConversationCounts {
 
 /**
  * A kind of mail, chosen from its header when it is stored, as in Gmail's inbox
- * tabs. Mail that fits none, such as personal mail, has no category: clients
- * show it as Primary.
+ * tabs, or by the mailbox's smart tabs when the header says nothing. Mail that
+ * fits none, such as personal mail, has no category: clients show it as Primary.
  */
 export type Category = "social" | "promotions" | "updates" | "forums" | "purchases";
 export const CATEGORIES: readonly Category[] = ["social", "promotions", "updates", "forums", "purchases"];
@@ -539,6 +539,8 @@ export interface MessageDetail extends MessageSummary {
   unsubscribe: UnsubscribeInfo | null;
   /** What the mailbox's spam filter made of the message when it arrived. `null` when the filter did not check it. */
   spam_filter: SpamFilterResult | null;
+  /** Which inbox tab the mailbox's smart tabs chose when the message arrived. `null` when they did not sort it. */
+  smart_tabs: SmartTabsResult | null;
 }
 
 /**
@@ -781,9 +783,15 @@ export interface CreateSenderRuleRequest {
 export interface MailboxAiSettings {
   /**
    * Checks arriving mail from senders the mailbox does not know for spam,
-   * phishing and scams, and moves what is clearly junk to Junk.
+   * phishing and scams, and moves what is clearly junk to Junk. While it is on, mail
+   * that people move into or out of Junk is kept as examples for it to learn from.
    */
   spam_filter: boolean;
+  /**
+   * Sorts arriving mail that the header rules leave in Primary, from senders the
+   * mailbox does not know, into an inbox tab when the model is sure of one.
+   */
+  smart_tabs: boolean;
 }
 
 /** Turns features on or off; those left out keep their setting. */
@@ -806,9 +814,26 @@ export interface SpamFilterResult {
   action: "junk" | "warning" | "none";
 }
 
+/** The tabs smart tabs choose from: Primary, or a category. */
+export type TabVerdict = "primary" | Category;
+export const TAB_VERDICTS: readonly TabVerdict[] = ["primary", ...CATEGORIES];
+
+export interface SmartTabsResult {
+  /** The most likely tab. */
+  verdict: TabVerdict;
+  /** The probability of each tab; together they make 1. */
+  probabilities: Record<TabVerdict, number>;
+  /**
+   * Whether the message was put in `verdict`'s tab: only when it is a category with a
+   * probability of 0.8 or more. Otherwise the message stayed in Primary.
+   */
+  applied: boolean;
+}
+
 /** What a mailbox's AI features worked out about a message when it arrived. Only the features that ran are present. */
 export interface MessageAi {
   spam?: SpamFilterResult;
+  tab?: SmartTabsResult;
 }
 
 // ---------------------------------------------------------------- webhooks and events
@@ -1100,7 +1125,7 @@ export const DEFAULT_DEPLOYMENT_DEFAULTS: DeploymentDefaults = {
   show_images: true,
   mailbox_quota_bytes: null,
   mailbox_daily_send_limit: 500,
-  mailbox_ai: { spam_filter: false },
+  mailbox_ai: { spam_filter: false, smart_tabs: false },
 };
 
 // ---------------------------------------------------------------- onboarding

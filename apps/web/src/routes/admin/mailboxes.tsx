@@ -79,6 +79,7 @@ function Mailboxes() {
                   m.daily_send_limit === 0 ? "Receives only" : `Sends up to ${m.daily_send_limit.toLocaleString()} a day`,
                   m.quota_bytes ? `${formatBytes(m.quota_bytes)} quota` : null,
                   m.ai.spam_filter ? "Spam filter on" : null,
+                  m.ai.smart_tabs ? "Smart tabs on" : null,
                 ]}
               />
             ))}

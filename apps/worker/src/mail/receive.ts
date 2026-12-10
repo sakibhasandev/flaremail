@@ -2,7 +2,7 @@
 
 import type { WebhookEvent } from "@flaremail/api";
 import { mailboxStub, type AppEnv } from "../env";
-import { spamAnswers } from "../ai/arrival";
+import { arrivalAnswers } from "../ai/arrival";
 import { resolveRecipient } from "../directory/directory";
 import { aiSettings } from "../ai/settings";
 import { db } from "../directory/db";
@@ -10,6 +10,7 @@ import { deliveryAddress } from "../lib/address";
 import { randomId, sha256Hex } from "../lib/crypto";
 import type { EventsMessage } from "../queues/events";
 import { junkFromAuthResults, readCloudflareAuthResults } from "./auth-results";
+import { categorize } from "./categories";
 import { indexMessage, putRaw } from "./ingest";
 import { getHeader, type ParsedMessage } from "./mime";
 
@@ -53,18 +54,24 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
 
   // The stream can be read only once.
   const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
-  const filtering = targets.filter((m) => aiSettings(m.ai).spam_filter).map((m) => m.id);
-  const { parsed, index, search, links } = await indexMessage(raw, { links: filtering.length > 0 });
+  const ai = targets.map((m) => ({ id: m.id, ai: aiSettings(m.ai) }));
+  const { parsed, index, search, links } = await indexMessage(raw, { links: ai.some((t) => t.ai.spam_filter || t.ai.smart_tabs) });
   const auth = readCloudflareAuthResults(parsed.fields);
   const junk = junkFromAuthResults(auth);
   const dedupeKey = await deliveryKey(raw, parsed);
   const sender = (index.from?.address ?? message.from).toLowerCase();
   const receivedAt = Date.now();
-  // Mailboxes with the spam filter on, and only those, have the message checked by Workers AI.
-  const spam = await spamAnswers(
+  // Mailboxes with the spam filter or smart tabs on, and only those, have the message read by Workers AI.
+  const answers = await arrivalAnswers(
     env,
-    filtering,
-    { dedupe_key: dedupeKey, sender, junk, refs: index.in_reply_to ? [...index.references, index.in_reply_to] : index.references },
+    ai,
+    {
+      dedupe_key: dedupeKey,
+      sender,
+      junk,
+      refs: index.in_reply_to ? [...index.references, index.in_reply_to] : index.references,
+      category: categorize({ header: index.header, from: index.from?.address ?? null, subject: index.subject }),
+    },
     () => ({ parsed, index, search, links, auth }),
   );
 
@@ -85,7 +92,8 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
       sender,
       junk,
       quota_bytes: mailbox.quota_bytes,
-      spam: spam.get(mailbox.id),
+      spam: answers.get(mailbox.id)?.spam,
+      tab: answers.get(mailbox.id)?.tab,
     });
     if (result.status !== "stored") await env.MESSAGES.delete(key);
     if (result.status === "full") full++;

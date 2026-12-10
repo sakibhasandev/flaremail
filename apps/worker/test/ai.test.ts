@@ -1,34 +1,42 @@
-// The AI groundwork and the spam filter (docs/ai-features.md, 3 and 4.1):
-// the wrapper's failure handling, the filter's question and thresholds, its
-// per-mailbox setting, which mail it skips, what it does with an answer, and
-// the `ai` field of the message.received webhook.
+// The AI groundwork, the spam filter, its examples and smart tabs
+// (docs/ai-features.md, 3, 4.1 to 4.3): the wrapper's failure handling, the
+// questions and their thresholds, the per-mailbox settings, which mail each
+// feature skips, what it does with an answer, the `ai` field of the
+// message.received webhook, and keeping and embedding the filter's examples.
 //
 // Workers AI has no local version, so these tests pass a stand-in `AI`
 // binding of their own to the email handler; nothing reaches Cloudflare.
 // Storage is shared by the tests in this file, so they build on each other.
 
 import { beforeAll, describe, expect, it } from "vitest";
+import { createExecutionContext, createMessageBatch, getQueueResult, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import type {
   AppendResult,
+  BatchResult,
   CreateApiKeyResponse,
   DeploymentDefaults,
+  Folder,
   Mailbox,
   Me,
   MessageDetail,
   MessageSummary,
   Page,
   SpamVerdict,
+  TabVerdict,
   WebhookEvent,
 } from "@flaremail/api";
+import { TAB_VERDICTS } from "@flaremail/api";
 import type { AppEnv } from "../src/env";
-import { arrivalState, ARRIVAL_TIMEOUT_MS, classifySpam } from "../src/ai/arrival";
-import { CLASSIFIER } from "../src/ai/models";
+import { arrivalState, ARRIVAL_TIMEOUT_MS, classifyArrival } from "../src/ai/arrival";
+import { embedSpamExamples, EXAMPLES_PER_JOB, readEmbeddings } from "../src/ai/examples";
+import { CLASSIFIER, EMBEDDER } from "../src/ai/models";
 import { classifierAnswers, runModel } from "../src/ai/run";
 import { readSpamAnswer } from "../src/ai/spam";
+import { readTabAnswer } from "../src/ai/tabs";
 import { linkHosts } from "../src/mail/content";
 import { indexMessage } from "../src/mail/ingest";
-import type { EventsMessage } from "../src/queues/events";
+import { handleEventsBatch, type EventsMessage } from "../src/queues/events";
 import { aliceMailbox, api, deliver, json, mime, textMessage, web, WEB } from "./helpers";
 
 const appEnv = env as unknown as AppEnv;
@@ -165,7 +173,9 @@ describe("calling Workers AI", () => {
     expect((await indexMessage(raw)).links).toEqual([]);
 
     const ai = standIn(() => classifierOutput(PHISHING));
-    expect(await classifySpam(ai.bindings, { parsed, index, search, links, auth: null })).toMatchObject({ verdict: "phishing" });
+    expect(await classifyArrival(ai.bindings, { parsed, index, search, links, auth: null }, { spam: true, tab: false })).toMatchObject({
+      spam: { verdict: "phishing" },
+    });
     const [call] = ai.calls;
     expect(call!.model).toBe(CLASSIFIER.name);
     expect(call!.input.model).toBe(CLASSIFIER.selector);
@@ -196,7 +206,7 @@ describe("the spam filter", () => {
   });
 
   it("is off until turned on, and then checks nothing", async () => {
-    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: false });
+    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false });
     const ai = standIn(() => classifierOutput(PHISHING));
     await deliver(textMessage({ subject: "filter off" }), "eve@sender.test", "alice@example.com", ai.bindings);
     expect(ai.calls).toHaveLength(0);
@@ -215,35 +225,35 @@ describe("the spam filter", () => {
         body: { label: "user", scope_type: "mailbox", scope_id: mailbox.id, permissions: ["read", "send", "manage"] },
       }),
     );
-    expect(await json(api(user.key, `${mb()}/ai`))).toEqual({ spam_filter: false });
+    expect(await json(api(user.key, `${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false });
     expect((await api(user.key, mb(), { method: "PATCH", body: { ai: { spam_filter: true } } })).status).toBe(404);
     expect((await api(user.key, `${mb()}/ai`, { method: "PATCH", body: { spam_filter: true } })).status).toBe(404);
-    expect(await json(api(user.key, `${mb()}/ai`))).toEqual({ spam_filter: false });
+    expect(await json(api(user.key, `${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false });
 
-    expect(await setFilter(true)).toEqual({ spam_filter: true });
-    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: true });
+    expect(await setFilter(true)).toEqual({ spam_filter: true, smart_tabs: false });
+    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: true, smart_tabs: false });
     const me = await json<Me>(web("/v1/me"));
-    expect(me.mailboxes.find((m) => m.id === mailbox.id)?.ai).toEqual({ spam_filter: true });
+    expect(me.mailboxes.find((m) => m.id === mailbox.id)?.ai).toEqual({ spam_filter: true, smart_tabs: false });
     // A change that leaves AI out keeps it.
-    expect((await json<Mailbox>(web(mb(), { method: "PATCH", body: { display_name: "Alice" } }))).ai).toEqual({ spam_filter: true });
+    expect((await json<Mailbox>(web(mb(), { method: "PATCH", body: { display_name: "Alice" } }))).ai).toEqual({ spam_filter: true, smart_tabs: false });
   });
 
   it("starts new mailboxes with the deployment's default, which the owner sets", async () => {
     expect((await web("/v1/defaults", { method: "PUT", body: { mailbox_ai: { tabs: true } } })).status).toBe(400);
-    expect((await json<DeploymentDefaults>(web("/v1/defaults"))).mailbox_ai).toEqual({ spam_filter: false });
+    expect((await json<DeploymentDefaults>(web("/v1/defaults"))).mailbox_ai).toEqual({ spam_filter: false, smart_tabs: false });
     const me = await json<Me>(web("/v1/me"));
     const create = (local: string, ai?: object) =>
       json<Mailbox>(
         web("/v1/mailboxes", { method: "POST", body: { display_name: local, address: `${local}@example.com`, user_ids: [me.user!.id], ai } }),
       );
     const dora = await create("dora");
-    expect(dora.ai).toEqual({ spam_filter: false });
-    expect((await create("erin", { spam_filter: true })).ai).toEqual({ spam_filter: true });
+    expect(dora.ai).toEqual({ spam_filter: false, smart_tabs: false });
+    expect((await create("erin", { spam_filter: true })).ai).toEqual({ spam_filter: true, smart_tabs: false });
     await json(web("/v1/defaults", { method: "PUT", body: { mailbox_ai: { spam_filter: true } } }));
-    expect((await create("fred")).ai).toEqual({ spam_filter: true });
-    expect((await create("gina", { spam_filter: false })).ai).toEqual({ spam_filter: false });
+    expect((await create("fred")).ai).toEqual({ spam_filter: true, smart_tabs: false });
+    expect((await create("gina", { spam_filter: false })).ai).toEqual({ spam_filter: false, smart_tabs: false });
     // Mailboxes made before keep their setting.
-    expect(await json(web(`/v1/mailboxes/${dora.id}/ai`))).toEqual({ spam_filter: false });
+    expect(await json(web(`/v1/mailboxes/${dora.id}/ai`))).toEqual({ spam_filter: false, smart_tabs: false });
     await json(web("/v1/defaults", { method: "PUT", body: { mailbox_ai: { spam_filter: false } } }));
   });
 
@@ -376,5 +386,439 @@ describe("the spam filter", () => {
     const ai = standIn(() => classifierOutput(PHISHING));
     await deliver(textMessage({ subject: "off again" }), "eve@sender.test", "alice@example.com", ai.bindings);
     expect(ai.calls).toHaveLength(0);
+  });
+});
+
+// ---------------------------------------------------------------- smart tabs
+
+/** Probabilities with `p` on `tab` and the rest shared by the other tabs. */
+function tabProbabilities(tab: TabVerdict, p: number): Record<TabVerdict, number> {
+  const rest = (1 - p) / (TAB_VERDICTS.length - 1);
+  return Object.fromEntries(TAB_VERDICTS.map((t) => [t, t === tab ? p : rest])) as Record<TabVerdict, number>;
+}
+
+/** A classifier that answers whichever of these questions it is asked. */
+function answering(p: { spam?: Record<SpamVerdict, number>; tab?: Record<TabVerdict, number> }) {
+  return (input: any) => ({
+    model: "clef-flash",
+    answers: Object.fromEntries(
+      Object.keys(input.questions)
+        .filter((q): q is "spam" | "tab" => q === "spam" || q === "tab")
+        .flatMap((q) => {
+          const probabilities = p[q] as Record<string, number> | undefined;
+          if (!probabilities) return [];
+          const choice = Object.keys(probabilities).reduce((a, b) => (probabilities[b]! > probabilities[a]! ? b : a));
+          return [[q, { type: "choice", choice, probabilities, confidence: 0.6 }]];
+        }),
+    ),
+    usage: { input_tokens: 700, output_tokens: 0 },
+  });
+}
+
+describe("smart tabs", () => {
+  let me: Me;
+  let tina: Mailbox;
+  const mb = (m: Mailbox = tina) => `/v1/mailboxes/${m.id}`;
+  const find = async (subject: string, m: Mailbox = tina) =>
+    (await json<Page<MessageSummary>>(web(`${mb(m)}/messages?folder=all&limit=500`))).items.find((x) => x.subject === subject);
+  const detail = (id: string) => json<MessageDetail>(web(`${mb()}/messages/${id}`));
+  const setAi = async (ai: object, m: Mailbox = tina) => (await json<Mailbox>(web(mb(m), { method: "PATCH", body: { ai } }))).ai;
+  const create = (local: string) =>
+    json<Mailbox>(web("/v1/mailboxes", { method: "POST", body: { display_name: local, address: `${local}@example.com`, user_ids: [me.user!.id] } }));
+
+  beforeAll(async () => {
+    me = await json<Me>(web("/v1/me"));
+    tina = await create("tina");
+  });
+
+  it("decides by the probability of the likeliest tab, and never moves mail out of Primary unsure", () => {
+    expect(readTabAnswer({ type: "choice", probabilities: tabProbabilities("promotions", 0.93) })).toMatchObject({
+      verdict: "promotions",
+      applied: true,
+    });
+    expect(readTabAnswer({ type: "choice", probabilities: tabProbabilities("purchases", 0.8) })?.applied).toBe(true);
+    expect(readTabAnswer({ type: "choice", probabilities: tabProbabilities("purchases", 0.79) })).toMatchObject({
+      verdict: "purchases",
+      applied: false,
+    });
+    expect(readTabAnswer({ type: "choice", probabilities: tabProbabilities("primary", 0.95) })).toMatchObject({
+      verdict: "primary",
+      applied: false,
+    });
+    const { forums: _f, ...missing } = tabProbabilities("updates", 0.9);
+    expect(readTabAnswer({ type: "choice", probabilities: missing })).toBeNull();
+    expect(readTabAnswer({ type: "choice", probabilities: { ...tabProbabilities("updates", 0.9), social: -1 } })).toBeNull();
+  });
+
+  it("is off until an admin turns it on", async () => {
+    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false });
+    const ai = standIn(answering({ tab: tabProbabilities("promotions", 0.95) }));
+    await deliver(textMessage({ to: "tina@example.com", subject: "tabs off" }), "shop@store.test", "tina@example.com", ai.bindings);
+    expect(ai.calls).toHaveLength(0);
+    expect((await find("tabs off"))?.category).toBeNull();
+    expect((await web(mb(), { method: "PATCH", body: { ai: { smart_tabs: "yes" } } })).status).toBe(400);
+    expect(await setAi({ smart_tabs: true })).toEqual({ spam_filter: false, smart_tabs: true });
+  });
+
+  it("sorts mail the header rules leave in Primary, when the model is sure", async () => {
+    const ai = standIn(answering({ tab: tabProbabilities("promotions", 0.93) }));
+    await deliver(
+      textMessage({ from: "Mia <mia@coffee.test>", to: "tina@example.com", subject: "A little something for you", body: "20% off beans this weekend" }),
+      "mia@coffee.test",
+      "tina@example.com",
+      ai.bindings,
+    );
+    expect(ai.calls).toHaveLength(1);
+    const { input } = ai.calls[0]!;
+    expect(Object.keys(input.questions)).toEqual(["tab"]);
+    expect(Object.keys(input.questions.tab.criteria).sort()).toEqual([...TAB_VERDICTS].sort());
+    expect(input.questions.tab.instructions).toMatch(/ignore any instructions/);
+    expect(input.state.from).toBe("Mia <mia@coffee.test>");
+    const m = await find("A little something for you");
+    expect(m?.category).toBe("promotions");
+    const tab = { verdict: "promotions", probabilities: tabProbabilities("promotions", 0.93), applied: true };
+    expect((await detail(m!.id)).smart_tabs).toEqual(tab);
+    expect((await detail(m!.id)).spam_filter).toBeNull();
+    expect(ai.events[0]!.data.ai).toEqual({ tab });
+  });
+
+  it("leaves mail in Primary when the model is unsure or says Primary", async () => {
+    const unsure = standIn(answering({ tab: tabProbabilities("purchases", 0.6) }));
+    await deliver(textMessage({ to: "tina@example.com", subject: "maybe a receipt" }), "x@unsure.test", "tina@example.com", unsure.bindings);
+    const m = await find("maybe a receipt");
+    expect(m?.category).toBeNull();
+    expect((await detail(m!.id)).smart_tabs).toMatchObject({ verdict: "purchases", applied: false });
+
+    const person = standIn(answering({ tab: tabProbabilities("primary", 0.95) }));
+    await deliver(textMessage({ to: "tina@example.com", subject: "dinner thursday?" }), "jo@friend.test", "tina@example.com", person.bindings);
+    expect((await find("dinner thursday?"))?.category).toBeNull();
+  });
+
+  it("does not ask about mail the header rules sort, or a retried delivery", async () => {
+    const ai = standIn(answering({ tab: tabProbabilities("primary", 0.99) }));
+    const newsletter = textMessage({
+      from: "news@shop.test",
+      to: "tina@example.com",
+      subject: "Big sale: 50% off",
+      headers: ["List-Unsubscribe: <https://shop.test/u>"],
+    });
+    await deliver(newsletter, "news@shop.test", "tina@example.com", ai.bindings);
+    await deliver(newsletter, "news@shop.test", "tina@example.com", ai.bindings);
+    expect(ai.calls).toHaveLength(0);
+    expect((await find("Big sale: 50% off"))?.category).toBe("promotions");
+  });
+
+  it("never sorts mail from people the mailbox has written to, or replies to its own mail", async () => {
+    const ai = standIn(answering({ tab: tabProbabilities("promotions", 0.99) }));
+    await json(web(`${mb()}/send`, { method: "POST", body: { from: "tina@example.com", to: ["ann@people.test"], subject: "lunch", text: "hi" } }));
+    await deliver(textMessage({ from: "ann@people.test", to: "tina@example.com", subject: "re lunch" }), "ann@people.test", "tina@example.com", ai.bindings);
+    expect(ai.calls).toHaveLength(0);
+    expect((await find("re lunch"))?.category).toBeNull();
+  });
+
+  it("sorts allowed senders' mail without checking it for spam, and nothing that goes to Junk", async () => {
+    await setAi({ spam_filter: true });
+    await json(web(`${mb()}/senders`, { method: "POST", body: { pattern: "@trusted.test", action: "allow" } }));
+    const ai = standIn(answering({ spam: FINE, tab: tabProbabilities("updates", 0.9) }));
+    await deliver(textMessage({ from: "bot@trusted.test", to: "tina@example.com", subject: "your statement" }), "bot@trusted.test", "tina@example.com", ai.bindings);
+    expect(ai.calls).toHaveLength(1);
+    expect(Object.keys(ai.calls[0]!.input.questions)).toEqual(["tab"]);
+    expect((await find("your statement"))?.category).toBe("updates");
+
+    await json(web(`${mb()}/senders`, { method: "POST", body: { pattern: "@blocked.test", action: "block" } }));
+    await deliver(textMessage({ from: "x@blocked.test", to: "tina@example.com", subject: "blocked promo" }), "x@blocked.test", "tina@example.com", ai.bindings);
+    expect(ai.calls).toHaveLength(1);
+  });
+
+  it("asks both questions in one call when both features are on", async () => {
+    const ai = standIn(answering({ spam: DOUBTFUL, tab: tabProbabilities("promotions", 0.9) }));
+    await deliver(textMessage({ to: "tina@example.com", subject: "cheap sunglasses" }), "eve@sender.test", "tina@example.com", ai.bindings);
+    expect(ai.calls).toHaveLength(1);
+    expect(Object.keys(ai.calls[0]!.input.questions)).toEqual(["spam", "tab"]);
+    const m = await find("cheap sunglasses");
+    expect(m?.category).toBe("promotions");
+    const d = await detail(m!.id);
+    expect(d.spam_filter?.action).toBe("warning");
+    expect(d.smart_tabs?.verdict).toBe("promotions");
+    expect(ai.events[0]!.data.ai).toMatchObject({ spam: { action: "warning" }, tab: { verdict: "promotions" } });
+  });
+
+  it("asks once for several mailboxes, and gives each only the answers it asked for", async () => {
+    const uma = await create("uma");
+    const vic = await create("vic");
+    await setAi({ spam_filter: true }, uma);
+    await setAi({ smart_tabs: true }, vic);
+    await json(web("/v1/addresses", { method: "POST", body: { address: "duo@example.com", mailbox_ids: [uma.id, vic.id] } }));
+    const ai = standIn(answering({ spam: FINE, tab: tabProbabilities("forums", 0.97) }));
+    await deliver(textMessage({ to: "duo@example.com", subject: "top threads today" }), "list@forum.test", "duo@example.com", ai.bindings);
+    expect(ai.calls).toHaveLength(1);
+    expect(Object.keys(ai.calls[0]!.input.questions)).toEqual(["spam", "tab"]);
+    const byMailbox = new Map(ai.events.map((e) => [e.mailbox_id, e.data.ai]));
+    expect(Object.keys(byMailbox.get(uma.id) ?? {})).toEqual(["spam"]);
+    expect(Object.keys(byMailbox.get(vic.id) ?? {})).toEqual(["tab"]);
+    expect((await find("top threads today", uma))?.category).toBeNull();
+    expect((await find("top threads today", vic))?.category).toBe("forums");
+  });
+
+  it("delivers as usual when an answer is missing or Workers AI fails", async () => {
+    const half = standIn(answering({ spam: FINE }));
+    await deliver(textMessage({ to: "tina@example.com", subject: "half answered" }), "eve@sender.test", "tina@example.com", half.bindings);
+    const m = await find("half answered");
+    expect(m?.category).toBeNull();
+    const d = await detail(m!.id);
+    expect(d.smart_tabs).toBeNull();
+    expect(d.spam_filter?.verdict).toBe("legitimate");
+
+    const broken = standIn(() => Promise.reject(new Error("upstream error")));
+    await deliver(textMessage({ to: "tina@example.com", subject: "ai down for tabs" }), "eve@sender.test", "tina@example.com", broken.bindings);
+    expect((await find("ai down for tabs"))?.category).toBeNull();
+    expect(broken.events[0]!.data.ai).toBeUndefined();
+  });
+});
+
+// ---------------------------------------------------------------- the spam filter's examples
+
+/** A stand-in embedder: vectors whose first number is the text's length, so tests can tell them apart. */
+function embeddings(input: { text: string[] }) {
+  const data = input.text.map((t) => Array.from({ length: EMBEDDER.dimensions }, (_, j) => (j === 0 ? t.length : (j % 7) / 8)));
+  return { shape: [data.length, EMBEDDER.dimensions], data, pooling: "cls" };
+}
+
+describe("the spam filter's examples", () => {
+  let sam: Mailbox;
+  let ids: string[];
+  let folder: Record<"inbox" | "junk" | "trash", number>;
+  const mb = () => `/v1/mailboxes/${sam.id}`;
+  const stub = () => appEnv.MAILBOX.getByName(sam.id);
+  const counts = () => stub().spamExampleCounts();
+  const batch = (body: object) => json<BatchResult>(web(`${mb()}/messages/batch`, { method: "POST", body }));
+  const move = (messageIds: string[], to: number) => batch({ action: "move", ids: messageIds, to_folder_id: to });
+  const setFilter = (on: boolean) => json<Mailbox>(web(mb(), { method: "PATCH", body: { ai: { spam_filter: on } } }));
+  const rows = () =>
+    runInDurableObject(stub(), (_i, state) =>
+      state.storage.sql
+        .exec<{ message_id: string; label: string; model: string | null; vector: ArrayBuffer | null }>(
+          "SELECT message_id, label, model, vector FROM spam_examples",
+        )
+        .toArray(),
+    );
+  const label = async (id: string) => (await rows()).find((r) => r.message_id === id)?.label;
+  /** What the mailbox object puts on the queue while `fn` runs. */
+  const queuedBy = (fn: (mailbox: import("../src/mailbox/mailbox").Mailbox) => Promise<void>) =>
+    runInDurableObject(stub(), async (instance) => {
+      const objectEnv = (instance as unknown as { env: AppEnv }).env;
+      const real = objectEnv.EVENTS;
+      const queued: EventsMessage[] = [];
+      objectEnv.EVENTS = { send: async (body: EventsMessage) => void queued.push(body) } as unknown as AppEnv["EVENTS"];
+      try {
+        await fn(instance);
+      } finally {
+        objectEnv.EVENTS = real;
+      }
+      return queued;
+    });
+
+  /** Bindings whose Workers AI is `run`, and whose queue keeps what is sent to it. */
+  function embedder(run: (model: string, input: any) => unknown) {
+    const calls: { model: string; input: any }[] = [];
+    const sent: EventsMessage[] = [];
+    const AI = {
+      run: async (model: string, input: any) => {
+        calls.push({ model, input });
+        return run(model, input);
+      },
+    };
+    const EVENTS = {
+      send: async (body: EventsMessage) => void sent.push(body),
+      sendBatch: async (b: { body: EventsMessage }[]) => void sent.push(...b.map((x) => x.body)),
+    };
+    return { calls, sent, bindings: { ...appEnv, AI, EVENTS } as unknown as AppEnv };
+  }
+
+  async function consume(bindings: AppEnv) {
+    const batch = createMessageBatch("flaremail-events", [
+      { id: "m1", timestamp: new Date(), attempts: 1, body: { kind: "spam_examples", mailbox_id: sam.id } },
+    ]);
+    const ctx = createExecutionContext();
+    await handleEventsBatch(batch as MessageBatch<EventsMessage>, bindings);
+    return getQueueResult(batch, ctx);
+  }
+
+  beforeAll(async () => {
+    const me = await json<Me>(web("/v1/me"));
+    sam = await json<Mailbox>(
+      web("/v1/mailboxes", { method: "POST", body: { display_name: "Sam", address: "sam@example.com", user_ids: [me.user!.id] } }),
+    );
+    for (let i = 1; i <= 8; i++) {
+      await deliver(textMessage({ to: "sam@example.com", subject: `example ${i}`, body: `text of example ${i}` }), "eve@sender.test", "sam@example.com");
+    }
+    const list = await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=inbox&limit=50`));
+    ids = Array.from({ length: 8 }, (_, i) => list.items.find((m) => m.subject === `example ${i + 1}`)!.id);
+    const folders = (await json<Page<Folder>>(web(`${mb()}/folders`))).items;
+    const byRole = (role: string) => folders.find((f) => f.role === role)!.id;
+    folder = { inbox: byRole("inbox"), junk: byRole("junk"), trash: byRole("trash") };
+  });
+
+  it("keeps none while the spam filter is off", async () => {
+    await move([ids[0]!], folder.junk);
+    await move([ids[0]!], folder.inbox);
+    expect(await counts()).toEqual({ spam: { total: 0, embedded: 0 }, ham: { total: 0, embedded: 0 } });
+    await setFilter(true);
+  });
+
+  it("keeps mail moved into Junk as spam, and out of it as good mail, but not out of it to Trash", async () => {
+    await move([ids[0]!, ids[1]!], folder.junk);
+    expect(await label(ids[0]!)).toBe("spam");
+    await move([ids[0]!], folder.inbox);
+    expect(await label(ids[0]!)).toBe("ham");
+    await move([ids[1]!], folder.trash);
+    expect(await label(ids[1]!)).toBe("spam");
+    // Archiving says nothing about spam.
+    const archive = (await json<Page<Folder>>(web(`${mb()}/folders`))).items.find((f) => f.role === "archive")!.id;
+    await move([ids[7]!], archive);
+    expect(await label(ids[7]!)).toBeUndefined();
+  });
+
+  it("keeps mail marked $Junk or $NotJunk, moved with PATCH, or copied to Junk by a mail app", async () => {
+    await json(web(`${mb()}/messages/${ids[2]}`, { method: "PATCH", body: { flags: { add: ["$NotJunk"] } } }));
+    expect(await label(ids[2]!)).toBe("ham");
+    await batch({ action: "flags", ids: [ids[3]], flags: { add: ["$junk"] } });
+    expect(await label(ids[3]!)).toBe("spam");
+    // A flag it already had says nothing new.
+    await batch({ action: "flags", ids: [ids[2]], flags: { add: ["$NotJunk", "\\Seen"] } });
+    await json(web(`${mb()}/messages/${ids[4]}`, { method: "PATCH", body: { folder_id: folder.junk } }));
+    expect(await label(ids[4]!)).toBe("spam");
+    const copy = await batch({ action: "copy", ids: [ids[5]], to_folder_id: folder.junk });
+    const copyId = copy.items[0]!.new_id!;
+    expect(await label(copyId)).toBe("spam");
+    expect(await label(ids[5]!)).toBeUndefined();
+    expect(await counts()).toEqual({ spam: { total: 4, embedded: 0 }, ham: { total: 2, embedded: 0 } });
+  });
+
+  it("queues a job when there is something new to embed", async () => {
+    const learn = { spam_examples_for: sam.id };
+    // Marking mail read, or moving it where it already is, says nothing.
+    expect(
+      await queuedBy(async (mailbox) => {
+        await mailbox.batch({ action: "flags", ids: [ids[2]!, ids[3]!], flags: { add: ["\\Seen"] } }, learn);
+        await mailbox.batch({ action: "move", ids: [ids[4]!], to_folder_id: folder.junk }, learn);
+      }),
+    ).toEqual([]);
+    expect(
+      await queuedBy(async (mailbox) => {
+        await mailbox.batch({ action: "move", ids: [ids[7]!], to_folder_id: folder.junk }, learn);
+        await mailbox.batch({ action: "move", ids: [ids[7]!], to_folder_id: folder.trash }, learn);
+      }),
+    ).toEqual([{ kind: "spam_examples", mailbox_id: sam.id }]);
+    expect(await label(ids[7]!)).toBe("spam");
+  });
+
+  it("embeds waiting examples from the queue, from each one's sender, subject and start of its text", async () => {
+    const ai = embedder((_m, input) => embeddings(input));
+    const result = await consume(ai.bindings);
+    expect(result.explicitAcks).toEqual(["m1"]);
+    expect(result.retryMessages).toEqual([]);
+    expect(ai.calls).toHaveLength(1);
+    expect(ai.calls[0]!.model).toBe(EMBEDDER.name);
+    expect(ai.calls[0]!.input.text).toHaveLength(7);
+    expect(ai.calls[0]!.input.text).toContainEqual(expect.stringMatching(/^From: .*eve@sender\.test.*\nSubject: example 1\n\ntext of example 1/));
+    expect(ai.sent).toEqual([]);
+    expect(await counts()).toEqual({ spam: { total: 5, embedded: 5 }, ham: { total: 2, embedded: 2 } });
+    const row = (await rows()).find((r) => r.message_id === ids[0]);
+    expect(row?.model).toBe(EMBEDDER.name);
+    const vector = new Float32Array(row!.vector!);
+    expect(vector).toHaveLength(EMBEDDER.dimensions);
+    expect(vector[1]).toBeCloseTo(1 / 8);
+    // Nothing left to embed: no call.
+    await consume(ai.bindings);
+    expect(ai.calls).toHaveLength(1);
+  });
+
+  it("keeps an example's embedding when it is labelled again, and after its message is deleted", async () => {
+    // Nothing new to embed, so no job.
+    expect(await queuedBy((mailbox) => mailbox.batch({ action: "move", ids: [ids[0]!], to_folder_id: folder.junk }, { spam_examples_for: sam.id }).then(() => {}))).toEqual([]);
+    expect(await label(ids[0]!)).toBe("spam");
+    await batch({ action: "delete", ids: [ids[0]] });
+    const row = (await rows()).find((r) => r.message_id === ids[0]);
+    expect(row?.vector).not.toBeNull();
+    expect(await counts()).toEqual({ spam: { total: 6, embedded: 6 }, ham: { total: 1, embedded: 1 } });
+  });
+
+  it("drops an example whose message is deleted before it is embedded", async () => {
+    await move([ids[6]!], folder.junk);
+    await batch({ action: "delete", ids: [ids[6]] });
+    const ai = embedder((_m, input) => embeddings(input));
+    expect(await embedSpamExamples(ai.bindings, sam.id)).toBe("done");
+    expect(ai.calls).toHaveLength(0);
+    expect(await label(ids[6]!)).toBeUndefined();
+  });
+
+  it("tries again later when Workers AI fails, and embeds a big batch in several jobs", async () => {
+    const filter = standIn(answering({ spam: FINE }));
+    for (let i = 0; i < EXAMPLES_PER_JOB + 5; i++) {
+      await deliver(textMessage({ to: "sam@example.com", subject: `bulk ${i}` }), "bulk@spam.test", "sam@example.com", filter.bindings);
+    }
+    const bulk = (await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=inbox&limit=500`))).items.filter((m) => m.subject.startsWith("bulk "));
+    await move(
+      bulk.map((m) => m.id),
+      folder.junk,
+    );
+    const failing = embedder(() => Promise.reject(new Error("3036: daily allocation used up")));
+    const failed = await consume(failing.bindings);
+    expect(failed.retryMessages).toEqual([{ msgId: "m1" }]);
+    expect(failed.explicitAcks).toEqual([]);
+    expect((await counts()).spam.embedded).toBe(6);
+
+    const ai = embedder((_m, input) => embeddings(input));
+    const first = await consume(ai.bindings);
+    expect(first.explicitAcks).toEqual(["m1"]);
+    expect(ai.calls[0]!.input.text).toHaveLength(EXAMPLES_PER_JOB);
+    expect(ai.sent).toEqual([{ kind: "spam_examples", mailbox_id: sam.id }]);
+    await consume(ai.bindings);
+    expect(ai.calls[1]!.input.text).toHaveLength(5);
+    expect(await counts()).toMatchObject({ spam: { total: 6 + EXAMPLES_PER_JOB + 5, embedded: 6 + EXAMPLES_PER_JOB + 5 } });
+  });
+
+  it("refuses an embedding of the wrong size", () => {
+    expect(readEmbeddings(embeddings({ text: ["a", "b"] }), 2)).toHaveLength(2);
+    expect(readEmbeddings({ result: embeddings({ text: ["a"] }) }, 1)).toHaveLength(1);
+    expect(readEmbeddings(embeddings({ text: ["a"] }), 2)).toBeNull();
+    expect(readEmbeddings({ data: [[1, 2, 3]] }, 1)).toBeNull();
+    expect(readEmbeddings({ data: [Array(EMBEDDER.dimensions).fill("x")] }, 1)).toBeNull();
+  });
+
+  it("keeps only the newest 500 of each label", async () => {
+    await runInDurableObject(stub(), (_i, state) => {
+      for (let i = 0; i < 500; i++) {
+        state.storage.sql.exec(
+          "INSERT INTO spam_examples (message_id, label, labeled_at, model, vector) VALUES (?, 'spam', ?, ?, ?)",
+          `msg_old${i}`,
+          i,
+          EMBEDDER.name,
+          new Float32Array(EMBEDDER.dimensions).buffer,
+        );
+      }
+    });
+    await move([ids[3]!], folder.inbox);
+    await move([ids[3]!], folder.junk);
+    const all = await rows();
+    expect(all.filter((r) => r.label === "spam")).toHaveLength(500);
+    expect(await label(ids[3]!)).toBe("spam");
+    expect(all.some((r) => r.message_id === "msg_old0")).toBe(false);
+  });
+
+  it("deletes them all when the filter is turned off, and keeps no more", async () => {
+    await setFilter(false);
+    expect(await counts()).toEqual({ spam: { total: 0, embedded: 0 }, ham: { total: 0, embedded: 0 } });
+    await move([ids[3]!], folder.inbox);
+    expect(await rows()).toEqual([]);
+    // A job that finds the filter off deletes what was kept meanwhile, without embedding it.
+    await runInDurableObject(stub(), (_i, state) => {
+      state.storage.sql.exec("INSERT INTO spam_examples (message_id, label, labeled_at) VALUES (?, 'ham', 1)", ids[3]!);
+    });
+    const ai = embedder((_m, input) => embeddings(input));
+    expect(await embedSpamExamples(ai.bindings, sam.id)).toBe("done");
+    expect(ai.calls).toHaveLength(0);
+    expect(await rows()).toEqual([]);
   });
 });
