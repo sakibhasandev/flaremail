@@ -1,7 +1,7 @@
 {
   "name": "flaremail",
   "private": true,
-  "version": "0.2.10",
+  "version": "0.2.11",
   "description": "Mailboxes on your own domains, in your own Cloudflare account",
   "license": "MIT",
   "scripts": {
