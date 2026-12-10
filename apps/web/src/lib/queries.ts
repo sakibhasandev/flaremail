@@ -11,6 +11,7 @@ import type {
   Domain,
   Folder,
   ImportJob,
+  InstallCountStatus,
   Mailbox,
   MailboxAiSettings,
   MailboxDetail,
@@ -285,6 +286,12 @@ export const updatesQuery = queryOptions({
   queryFn: () => api<UpdateStatus>("/v1/updates"),
   // The deployment checks once a day; an open tab need not ask more often than hourly.
   staleTime: 60 * 60_000,
+});
+
+/** Whether this deployment is counted in flaremail's install count, and what it sends. */
+export const installCountQuery = queryOptions({
+  queryKey: [...keys.admin, "install-count"] as const,
+  queryFn: () => api<InstallCountStatus>("/v1/install-count"),
 });
 
 export const onboardingQuery = queryOptions({

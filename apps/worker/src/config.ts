@@ -44,6 +44,8 @@ export const SETTING = {
   updateCheck: "update_check",
   /** The owner's copy of flaremail on GitHub, as they entered it in Admin: JSON {repo, branch}. */
   githubCopy: "github_copy",
+  /** Counting installs (install-count.ts), as JSON: whether it is on, this install's random ID, the last send. */
+  installCount: "install_count",
 } as const;
 
 /** Settings that getConfig does not read. */
@@ -54,6 +56,7 @@ const NOT_CONFIG = new Set<string>([
   SETTING.proxyUpdaterCheckedAt,
   SETTING.updateCheck,
   SETTING.githubCopy,
+  SETTING.installCount,
 ]);
 const CONFIG_KEYS = Object.values(SETTING).filter((k) => !NOT_CONFIG.has(k));
 

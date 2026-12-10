@@ -1,0 +1,20 @@
+{
+  "name": "@flaremail/counter",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "flaremail's install counter, which flaremail's maintainer runs; not part of a flaremail deployment",
+  "scripts": {
+    "deploy": "wrangler d1 migrations apply DB --remote && wrangler deploy",
+    "types": "wrangler types worker-configuration.d.ts",
+    "check-types": "tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
+    "test": "vitest run",
+    "lint": "oxlint src test"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.4",
+    "typescript": "7.0.2",
+    "vitest": "^5.1.2",
+    "wrangler": "^4.171.1"
+  }
+}

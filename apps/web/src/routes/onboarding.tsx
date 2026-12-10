@@ -745,6 +745,10 @@ function Done({ url }: { url: string }) {
       icon: <RefreshCw />,
       text: "To keep flaremail up to date, add the update workflow to your copy on GitHub: Admin → Overview has a button for it.",
     },
+    {
+      icon: <Info />,
+      text: "Once a day, flaremail tells the project that this install exists: a random ID and the version, nothing else. Turn it off under Admin → Overview → Install count.",
+    },
   ];
   return (
     <Centered

@@ -1,0 +1,26 @@
+// flaremail's install counter: the one service flaremail's maintainer runs.
+// Deployments send it a random ID and their version once a day, unless their
+// owner turns that off (apps/worker/src/install-count.ts). It is not part of a
+// flaremail deployment: the Deploy button builds the root wrangler.jsonc only.
+// Deploy it with `pnpm --filter @flaremail/counter run deploy`.
+{
+  "$schema": "../../node_modules/wrangler/config-schema.json",
+  "name": "flaremail-counter",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-11-20",
+
+  // Deployments send to this address, so it must not change.
+  "workers_dev": false,
+  "routes": [{ "pattern": "flaremail.sakibhasan.dev", "custom_domain": true }],
+
+  // No logs: the counter keeps nothing but what the installs table holds.
+  "observability": { "enabled": false },
+
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "flaremail-counter",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

@@ -114,7 +114,8 @@ export const ROUTE_TAGS: readonly { name: string; description: string }[] = [
   },
   {
     name: "Updates",
-    description: "Which flaremail release the deployment runs, the latest release, and the workflow that keeps the owner's copy up to date.",
+    description:
+      "Which flaremail release the deployment runs, the latest release, the workflow that keeps the owner's copy up to date, and whether the deployment is counted in flaremail's install count.",
   },
   { name: "Credentials", description: "App passwords for mail apps, and API keys. Managed from the web inbox only." },
   { name: "Webhooks", description: "Calls to your own URL when mail arrives or a sent message's delivery status changes." },
@@ -990,6 +991,29 @@ export const API_ROUTES: readonly RouteDoc[] = [
       "Reads the latest release and looks for the Update flaremail workflow in the copy now, rather than waiting for the daily check. For after the owner adds the workflow.",
     access: "owner",
     response: { type: "UpdateStatus" },
+  },
+
+  // ---------------------------------------------------------------- install count
+  {
+    method: "GET",
+    path: "/v1/install-count",
+    tag: "Updates",
+    summary: "Get the install count setting",
+    description:
+      "Whether this deployment tells flaremail's install counter that it exists, and what it sends. Once a day, after setup, it sends a random ID made for the purpose and the version it runs, nothing else. On unless the owner turned it off.",
+    access: "owner",
+    response: { type: "InstallCountStatus" },
+  },
+  {
+    method: "PUT",
+    path: "/v1/install-count",
+    tag: "Updates",
+    summary: "Turn the install count on or off",
+    description:
+      "`false` stops sending and asks the counter to delete this install. `true` sends at once, under a new ID, when setup is finished.",
+    access: "owner",
+    body: { type: "InstallCountSettings" },
+    response: { type: "InstallCountStatus" },
   },
 
   // ---------------------------------------------------------------- credentials

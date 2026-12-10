@@ -7,6 +7,7 @@ import { handleEventsBatch, type EventsMessage } from "./queues/events";
 import { handleSendingEventsBatch } from "./queues/sending-events";
 import { sweep } from "./queues/sweep";
 import { checkForUpdates } from "./updates";
+import { sendInstallCount } from "./install-count";
 
 export { Mailbox } from "./mailbox/mailbox";
 export { MailImport } from "./import/job";
@@ -32,5 +33,7 @@ export default {
     ctx.waitUntil(sweep(env).then((r) => console.log("sweep", JSON.stringify(r))));
     // Reads the latest flaremail release from GitHub, which Admin shows (updates.ts).
     ctx.waitUntil(checkForUpdates(env));
+    // Tells flaremail's install counter that this deployment exists, unless the owner turned it off (install-count.ts).
+    ctx.waitUntil(sendInstallCount(env));
   },
 } satisfies ExportedHandler<AppEnv, unknown>;

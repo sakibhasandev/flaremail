@@ -6,6 +6,6 @@
   "ignorePatterns": ["apps/proxy/**"],
   "duplicates": {
     // Generated: TanStack Router's route tree and `wrangler types`.
-    "ignore": ["apps/web/src/routeTree.gen.ts", "apps/worker/worker-configuration.d.ts"]
+    "ignore": ["apps/web/src/routeTree.gen.ts", "apps/worker/worker-configuration.d.ts", "apps/counter/worker-configuration.d.ts"]
   }
 }

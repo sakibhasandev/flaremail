@@ -1342,6 +1342,33 @@ export interface UpdateSettings {
   copy: string | null;
 }
 
+// ---------------------------------------------------------------- install count
+
+/**
+ * `GET /v1/install-count`: whether this deployment tells flaremail's install counter that it exists. Once a
+ * day, after setup, it sends `PUT <counter_url>/v1/installs/<install_id>` with `{"version": "<version>"}`, and
+ * nothing else. On unless the owner turned it off.
+ */
+export interface InstallCountStatus {
+  enabled: boolean;
+  /** The counter, run by flaremail's maintainer. Its public count is at `<counter_url>/v1/count`. */
+  counter_url: string;
+  /** This deployment's random ID, made at the first send. Null before it, and after counting is turned off. */
+  install_id: string | null;
+  /** The release sent with it: the one this deployment runs. */
+  version: string;
+  /** When it was last sent. */
+  sent_at: Millis | null;
+  /** Why the last send failed, or null when it worked. */
+  send_error: string | null;
+}
+
+/** `PUT /v1/install-count`. */
+export interface InstallCountSettings {
+  /** False stops sending and asks the counter to delete this install; true sends again, under a new ID. */
+  enabled: boolean;
+}
+
 // ---------------------------------------------------------------- helpers
 
 export const SYSTEM_FLAGS = [

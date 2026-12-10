@@ -24,7 +24,7 @@ Terms used in this document:
 Goals:
 
 - One deployment serves many domains and many mailboxes.
-- All mail and user data stay inside the owner's Cloudflare account. There is no central flaremail service, and the proxy stores nothing.
+- All mail and user data stay inside the owner's Cloudflare account. There is no central flaremail service for mail or people, and the proxy stores nothing. The one central service is the install counter, which holds a random ID and a version per deployment, and which the owner can turn off ([section 10.6](#106-install-count)).
 - The web inbox, mail apps and the HTTP API all work on the same mail.
 - Creating a mailbox or an alias changes flaremail's own database only, never Cloudflare configuration.
 - There is no cost per mailbox.
@@ -418,6 +418,7 @@ A webhook is registered for the whole deployment, one domain or one mailbox. The
 - **Cloudflare API token.** It is the Worker secret `FLAREMAIL_CF_API_TOKEN`, and flaremail keeps no other copy. The prefix keeps it apart from `CF_API_TOKEN`, which Wrangler would otherwise take as its own deploy credential if the name reached a build's environment. It sets up domains, the web hostname, Access and the proxy's DNS record, and keeps the Access policy in step with flaremail's people. It can be limited to the zones flaremail uses. Setup compares the token a visitor gives with the secret, by hash and in constant time, and counts failures: 10 per client IP address and 100 in all per 15 minutes.
 - **Passwords for imports.** The app password for an old account is sent to the owner's Worker and kept in that import's own Durable Object, never in the directory or a log, and only until the import ends. Importing needs the `manage` permission on the mailbox. The Worker connects only to the host the person names, never on port 25.
 - **HTML mail.** The web inbox sanitizes HTML, shows it in a sandboxed frame, and blocks remote images until the user allows them.
+- **Install count.** The only thing a deployment sends about itself is a random ID and its version, to the install counter, and the owner can turn that off ([section 10.6](#106-install-count)).
 - **Release check.** Once a day the Worker reads flaremail's public releases feed on GitHub, and sends nothing about the deployment. It accepts only a release with a version such as `1.2.0` and a link to a release page on github.com, and does nothing with it but show it in Admin. It also asks GitHub for two pages of the owner's copy, which GitHub hosts anyway, to see whether the copy has its update workflow. flaremail holds no GitHub credential: **Add the update workflow** only opens GitHub's own page for a new file, and the owner commits it there.
 
 ## 10. Deployment and operations
@@ -470,6 +471,15 @@ flaremail needs the Workers Paid plan. On the Free plan, Email Sending delivers 
 - Any mail app connected over IMAP can copy all mail out.
 - Each mailbox object's database can be restored to any point in the last 30 days. This is a Durable Objects feature.
 - Raw messages in R2 are not covered by that. A message removed from R2 is gone, so emptying Trash is final.
+
+### 10.6 Install count
+
+So that flaremail's maintainer knows how many people use it, each deployment tells the install counter that it exists, once a day from the cron, after setup is finished. The counter is a small Worker the maintainer runs at `flaremail.sakibhasan.dev` (`apps/counter`); it is not part of a deployment, and the Deploy button does not build it.
+
+- **What is sent.** `PUT /v1/installs/<id>` with `{"version": "1.2.0"}`. The ID is a random UUID the deployment makes at its first send and keeps in the directory's settings; it has nothing to do with the deployment's domains, people or mail. The request leaves from Cloudflare's network, so the counter does not see the owner's IP address either.
+- **What is kept.** One row per ID: the version, and when it was first and last heard from. The counter keeps no logs. `GET /v1/count` publishes the number of installs heard from in the last 7 days, by version, and the number ever counted; `GET /v1/badge` is the same number for a shields.io badge.
+- **Turning it off.** It is on unless the owner turns it off in Admin → Overview → Install count. The setup's last page says so. Turning it off sends `DELETE /v1/installs/<id>` and forgets the ID, so turning it on again counts the deployment as a new install. If the delete does not arrive, the install drops out of the 7-day count anyway.
+- **Limits.** Anyone can send a made-up ID, so the count is an estimate. It also leaves out deployments that never finish setup and those whose owner turned counting off.
 
 ## 11. Cloudflare limits that shape the design
 
@@ -534,6 +544,7 @@ apps/
   web/      web inbox: React with TanStack Router and TanStack Query, built by Vite
             into apps/web/dist, which the Worker serves as static assets
   proxy/    IMAP, POP3 and SMTP proxy in Go, shipped as a Docker image
+  counter/  the install counter that flaremail's maintainer runs; not part of a deployment
 packages/
   api/      API request and response types shared by the Worker and its clients
 docs/

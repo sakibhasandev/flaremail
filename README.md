@@ -10,6 +10,7 @@
   <br>
   <a href="https://github.com/sakibhasandev/flaremail/commits/main"><img alt="Last commit" src="https://img.shields.io/github/last-commit/sakibhasandev/flaremail"></a>
   <a href="https://github.com/sakibhasandev/flaremail/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/sakibhasandev/flaremail"></a>
+  <a href="#install-count"><img alt="Installs" src="https://img.shields.io/endpoint?url=https%3A%2F%2Fflaremail.sakibhasan.dev%2Fv1%2Fbadge"></a>
 </p>
 
 # flaremail
@@ -143,6 +144,12 @@ It pushes the latest release to your copy, and Workers Builds deploys it. To upd
 
 **Deployed from your machine** from a clone of this repository: `git pull && pnpm install && pnpm run deploy`.
 
+## Install count
+
+Once a day, after setup, your deployment tells the project that it exists, so its maintainer knows how many people use flaremail. It sends a random ID, made for this and kept in your D1 database, and the version you run. Nothing else: no domains, addresses, names or mail, and the request leaves from Cloudflare, not from your server or browser. It goes to a small Worker the maintainer runs at `flaremail.sakibhasan.dev`, whose code is in [apps/counter](apps/counter/README.md); the count is public at [flaremail.sakibhasan.dev/v1/count](https://flaremail.sakibhasan.dev/v1/count), and the **installs** badge at the top of this page shows the installs heard from in the last 7 days.
+
+To turn it off, switch off **Admin → Overview → Install count**. That also removes your install from the count.
+
 ## Develop
 
 Requirements: Node.js 22+, pnpm, and Go 1.25+ for the proxy.
@@ -191,6 +198,7 @@ apps/
   web/      the web inbox: React, TanStack Router and TanStack Query, built by Vite
     docs/   the API reference at /docs/ (Scalar), and the OpenAPI document it shows
   proxy/    IMAP, POP3 and SMTP proxy in Go, shipped as a container
+  counter/  the install counter at flaremail.sakibhasan.dev, run by the maintainer; not part of a deployment
 packages/
   api/      API request and response types shared by the Worker and the web inbox, and the
             list of endpoints (src/routes.ts) that the API reference is built from

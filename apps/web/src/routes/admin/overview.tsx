@@ -5,6 +5,7 @@ import { CheckCircle2, ChevronRight, Circle, Globe, Inbox, Users, XCircle, type 
 import { setupQuery } from "../../lib/queries";
 import { Badge, Card, ErrorBox, IconTile, Loading, PageHeader, Section } from "../../components/ui";
 import { UpdatesSection } from "../../components/Updates";
+import { InstallCountSection } from "../../components/InstallCount";
 
 export const Route = createFileRoute("/admin/overview")({
   component: Overview,
@@ -103,6 +104,7 @@ function Overview() {
       </Card>
       </Section>
       <UpdatesSection />
+      <InstallCountSection />
     </>
   );
 }
