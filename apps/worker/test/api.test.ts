@@ -5,9 +5,11 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { exports } from "cloudflare:workers";
 import type {
+  AppendResult,
   BatchResult,
   CreateApiKeyResponse,
   CreateAppPasswordResponse,
+  EmptyFolderResult,
   Folder,
   FolderUids,
   Mailbox,
@@ -518,5 +520,77 @@ describe("mailbox removal", () => {
     expect(await deliver(textMessage({ to: "tmp@example.com" }), "eve@sender.test", "tmp@example.com")).toBeNull();
     expect((await web(`/v1/mailboxes/${tmp.id}`, { method: "DELETE" })).status).toBe(204);
     expect(await deliver(textMessage({ to: "tmp@example.com" }), "eve@sender.test", "tmp@example.com")).toBe("No such user here");
+  });
+});
+
+describe("search filters and emptying Trash", () => {
+  const DAY = 86_400_000;
+  const append = (raw: Uint8Array, folder: string, receivedAt: number) =>
+    json<AppendResult>(
+      exports.default.fetch(
+        new Request(`http://localhost${mb()}/messages?folder=${folder}&received_at=${receivedAt}`, {
+          method: "POST",
+          headers: { Origin: "http://localhost", "Content-Type": "message/rfc822" },
+          body: raw,
+        }),
+      ),
+    );
+  const find = async (q: string, tz?: string) =>
+    (await json<Page<MessageSummary>>(web(`${mb()}/messages?q=${encodeURIComponent(q)}${tz ? `&tz=${encodeURIComponent(tz)}` : ""}`))).items
+      .map((m) => m.subject)
+      .filter((s) => s.startsWith("flt "))
+      .sort();
+
+  it("narrows search by attachment and by when mail came, as the filter chips do", async () => {
+    await append(textMessage({ subject: "flt old" }), "trash", Date.UTC(2025, 0, 15, 12));
+    await append(textMessage({ subject: "flt new" }), "trash", Date.now() - DAY);
+    const attached = mime([
+      "From: Bob <bob@sender.test>",
+      "To: alice@example.com",
+      "Subject: flt attached",
+      `Message-ID: <flt-attached.${Date.now()}@sender.test>`,
+      'Content-Type: multipart/mixed; boundary="b"',
+      "",
+      "--b",
+      "Content-Type: text/plain",
+      "",
+      "See attached.",
+      "--b",
+      'Content-Type: text/csv; name="r.csv"',
+      "Content-Disposition: attachment; filename=r.csv",
+      "",
+      "a,b",
+      "--b--",
+      "",
+    ]);
+    await append(attached, "trash", Date.now() - 2 * DAY);
+
+    expect(await find("in:trash has:attachment")).toEqual(["flt attached"]);
+    expect(await find("in:trash older_than:1y")).toEqual(["flt old"]);
+    expect(await find("in:trash newer_than:7d")).toEqual(["flt attached", "flt new"]);
+    expect(await find("in:trash has:attachment newer_than:1d")).toEqual([]);
+    expect(await find("in:trash after:2025/01/15 before:2025/01/16")).toEqual(["flt old"]);
+    // Days are read in the time zone given: 12:00 UTC on the 15th is already the 16th at UTC+14.
+    expect(await find("in:trash after:2025/01/15 before:2025/01/16", "Pacific/Kiritimati")).toEqual([]);
+    expect(await find("in:trash after:2025/01/16 before:2025/01/17", "Pacific/Kiritimati")).toEqual(["flt old"]);
+    // Search leaves Trash out unless asked, filters or not.
+    expect(await find("has:attachment newer_than:7d")).toEqual([]);
+    expect((await web(`${mb()}/messages?q=x&tz=Mars%2FOlympus`)).status).toBe(400);
+  });
+
+  it("empties Trash and Junk for good, and refuses other folders", async () => {
+    const trash = await json<Folder>(web(`${mb()}/folders/trash`));
+    expect(trash.total).toBeGreaterThanOrEqual(3);
+    expect((await web(`${mb()}/folders/inbox/empty`, { method: "POST" })).status).toBe(400);
+    expect(await json<EmptyFolderResult>(web(`${mb()}/folders/trash/empty`, { method: "POST" }))).toEqual({ deleted: trash.total });
+    expect((await json<Folder>(web(`${mb()}/folders/trash`))).total).toBe(0);
+    expect(await find("in:trash")).toEqual([]);
+    expect(await json<EmptyFolderResult>(web(`${mb()}/folders/trash/empty`, { method: "POST" }))).toEqual({ deleted: 0 });
+
+    // The junk delivered for the search operators above.
+    const junk = await json<Folder>(web(`${mb()}/folders/junk`));
+    expect(junk.total).toBeGreaterThan(0);
+    expect(await json<EmptyFolderResult>(web(`${mb()}/folders/junk/empty`, { method: "POST" }))).toEqual({ deleted: junk.total });
+    expect((await json<Folder>(web(`${mb()}/folders/junk`))).total).toBe(0);
   });
 });

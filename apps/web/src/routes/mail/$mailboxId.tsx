@@ -32,6 +32,7 @@ import { lastMailbox } from "../../lib/prefs";
 import { categoryPrefs, inboxType as inboxTypePref, sidebarMore } from "../../lib/display";
 import { CATEGORY_META } from "../../components/categories";
 import { useHotkeys } from "../../lib/hotkeys";
+import { onOpenSearchOptions } from "../../lib/searchQuery";
 import { useMessageActions } from "../../lib/actions";
 import { messageDrag, useDropTargets } from "../../lib/drag";
 import { findFolder, folderDepth, folderLabel, folderSlug, sortFolders, STARRED, viewQuery } from "../../lib/format";
@@ -168,10 +169,18 @@ function buildQuery(f: SearchFields): string {
   return [term("from", f.from), term("to", f.to), term("subject", f.subject), f.words.trim()].filter(Boolean).join(" ");
 }
 
-/** A panel under the search box that writes the search operators for you. */
+/** A panel under the search box that writes the search operators for you. The list's Advanced search chip opens it too. */
 function SearchOptions({ value, onSearch }: { value: string; onSearch: (term: string) => void }) {
   const [open, setOpen] = useState(false);
   const [fields, setFields] = useState(NO_FIELDS);
+  useEffect(
+    () =>
+      onOpenSearchOptions(() => {
+        setFields(parseQuery(value));
+        setOpen(true);
+      }),
+    [value],
+  );
   const field = (name: keyof SearchFields) => ({
     value: fields[name],
     onChange: (e: React.ChangeEvent<HTMLInputElement>) => setFields({ ...fields, [name]: e.target.value }),

@@ -672,6 +672,12 @@ export interface BatchResult {
   modseq: number;
 }
 
+/** What emptying Trash or Junk deleted. */
+export interface EmptyFolderResult {
+  /** How many messages were deleted for good. */
+  deleted: number;
+}
+
 export interface AppendResult {
   id: Id;
   folder_id: number;

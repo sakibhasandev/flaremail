@@ -60,7 +60,7 @@ import { api } from "../../../../lib/api";
 import { displayName, findFolder, formatBytes, fullDate, hasFlag, listDate, folderLabel, folderSlug } from "../../../../lib/format";
 import { showImagesByDefault, trustedImageSenders } from "../../../../lib/prefs";
 import { useHotkeys } from "../../../../lib/hotkeys";
-import { BodySkeleton, HtmlBody, TextBody, RemoteImagesBanner, cidResolver } from "../../../../components/MessageBody";
+import { HtmlBody, TextBody, RemoteImagesBanner, cidResolver } from "../../../../components/MessageBody";
 import { MoveMenu } from "../../../../components/MoveMenu";
 import { detailOption, useUnsubscribe } from "../../../../components/Unsubscribe";
 import { FileIcon } from "../../../../components/FileIcon";
@@ -78,6 +78,7 @@ import {
   MenuTrigger,
   PlainButton,
   Separator,
+  Spinner,
   Tip,
   useConfirm,
   useToast,
@@ -149,7 +150,7 @@ function Reader() {
         </ReaderFrame>
       )}
     >
-      <Suspense fallback={<ReaderSkeleton close={close} pager={pager} />}>
+      <Suspense fallback={<ReaderLoading close={close} pager={pager} />}>
         <OpenMessage mailboxId={mailboxId} id={id} folders={folders} pager={pager} close={close} />
       </Suspense>
     </MessageBoundary>
@@ -186,31 +187,12 @@ function ReaderFrame({ close, pager, children }: { close: () => void; pager: Ret
   );
 }
 
-/** The reader while its message loads: its subject and sender as the list has them, and lines for its text. */
-function ReaderSkeleton({ close, pager }: { close: () => void; pager: ReturnType<typeof useListPager> }) {
-  const m = pager.current;
-  const bar = "block animate-pulse rounded-full bg-subtle";
+/** The reader while its message loads: the way back and the pager at once, and a spinner. */
+function ReaderLoading({ close, pager }: { close: () => void; pager: ReturnType<typeof useListPager> }) {
   return (
     <ReaderFrame close={close} pager={pager}>
-      <div className="reader-paper flex min-h-0 flex-1 flex-col">
-        <div aria-busy="true" aria-label="Loading message" className="scroll-pane min-h-0 flex-1 animate-fade-in px-3 pb-5 sm:px-5">
-          <div className="pt-5 pb-3 sm:ml-13">
-            {m ? (
-              <p className="text-[22px] leading-snug wrap-anywhere">{m.subject || "(no subject)"}</p>
-            ) : (
-              <span className={cx(bar, "my-1.5 h-5 w-2/3")} />
-            )}
-          </div>
-          <div className="flex items-start gap-4 pt-4 pb-2">
-            {m ? <Avatar name={displayName(m.from)} /> : <span className="size-9 shrink-0 animate-pulse rounded-full bg-subtle" />}
-            <div className="flex min-w-0 flex-1 flex-col gap-2 pt-0.5">
-              {m ? <span className="truncate font-semibold">{displayName(m.from)}</span> : <span className={cx(bar, "h-3.5 w-40")} />}
-              <span className={cx(bar, "h-3 w-24")} />
-            </div>
-            {m && <span className="shrink-0 text-xs text-muted">{listDate(m.date ?? m.received_at)}</span>}
-          </div>
-          <BodySkeleton className="sm:ml-13" />
-        </div>
+      <div role="status" aria-label="Loading message" className="reader-paper flex min-h-0 flex-1 animate-fade-in justify-center pt-16">
+        <Spinner className="size-6" />
       </div>
     </ReaderFrame>
   );

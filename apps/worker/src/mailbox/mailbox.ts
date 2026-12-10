@@ -19,6 +19,7 @@ import {
   desc,
   eq,
   gt,
+  gte,
   inArray,
   isNull,
   lt,
@@ -111,6 +112,8 @@ const TOMBSTONE_TTL = 30 * DAY;
 const DELIVERY_KEY_TTL = 14 * DAY;
 const DEFAULT_PAGE = 50;
 const MAX_PAGE = 500;
+/** How many messages emptying Trash or Junk deletes in each step. */
+const EMPTY_PAGE = 500;
 /** The most messages of one change that `changesSince` sends past its page; a larger change asks for a reload. */
 const MAX_CHANGE_GROUP = 10_000;
 /** Spam examples kept of each label; older ones are deleted as new ones come. */
@@ -336,13 +339,30 @@ export interface SearchQuery {
   anywhere: boolean;
   is: MessageFilter[];
   categories: (Category | "primary")[];
+  /** `has:attachment`. */
+  attachment: boolean;
+  /** Limits on when mail was received, as written; `timeRange` reads them. */
+  times: TimeTerm[];
   /** The rest, for the full-text index. */
   text: string;
 }
 
-/** Splits Gmail's narrowing operators (`in:`, `label:`, `is:`, `category:`) from the words of a search. */
+/**
+ * Gmail's date operators: `after:` and `before:` a day (`2026/01/31`, `2026-01-31`, or
+ * seconds since 1970), and `newer_than:` and `older_than:` a span (`7d`, `2w`, `6m`, `1y`).
+ * `newer:` and `older:` are Gmail's other names for `after:` and `before:`.
+ */
+export interface TimeTerm {
+  op: "after" | "before" | "newer_than" | "older_than";
+  value: string;
+}
+
+const DAY_VALUE = /^(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}|\d{9,11})$/;
+const SPAN_VALUE = /^\d{1,4}[dwmy]$/;
+
+/** Splits Gmail's narrowing operators (`in:`, `label:`, `is:`, `category:`, `has:`, dates) from the words of a search. */
 export function parseSearchQuery(q: string): SearchQuery {
-  const out: SearchQuery = { folders: [], anywhere: false, is: [], categories: [], text: "" };
+  const out: SearchQuery = { folders: [], anywhere: false, is: [], categories: [], attachment: false, times: [], text: "" };
   const rest: string[] = [];
   for (const m of q.matchAll(/(?:(\w+):)?(?:"([^"]*)"|(\S+))/g)) {
     const op = m[1]?.toLowerCase();
@@ -352,10 +372,73 @@ export function parseSearchQuery(q: string): SearchQuery {
     else if (op === "is" && value in MESSAGE_FILTERS) out.is.push(value as MessageFilter);
     else if (op === "category" && (value === "primary" || CATEGORIES.includes(value as Category))) {
       out.categories.push(value as Category | "primary");
-    } else rest.push(m[0]);
+    } else if (op === "has" && (value === "attachment" || value === "attachments")) out.attachment = true;
+    else if ((op === "after" || op === "newer") && DAY_VALUE.test(value)) out.times.push({ op: "after", value });
+    else if ((op === "before" || op === "older") && DAY_VALUE.test(value)) out.times.push({ op: "before", value });
+    else if ((op === "newer_than" || op === "older_than") && SPAN_VALUE.test(value)) out.times.push({ op, value });
+    else rest.push(m[0]);
   }
   out.text = rest.join(" ");
   return out;
+}
+
+/** How far ahead of UTC an IANA time zone is at an instant, in milliseconds; 0 for UTC or an unknown zone. */
+function zoneOffset(timeZone: string | undefined, at: number): number {
+  if (!timeZone) return 0;
+  try {
+    const name = new Intl.DateTimeFormat("en-US", { timeZone, timeZoneName: "longOffset" })
+      .formatToParts(at)
+      .find((p) => p.type === "timeZoneName")?.value;
+    const m = name && /GMT([+-])(\d{2}):(\d{2})/.exec(name);
+    return m ? (m[1] === "-" ? -1 : 1) * (Number(m[2]) * 60 + Number(m[3])) * 60_000 : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** The start of a day as `after:` and `before:` write it, in `timeZone`; or a time in seconds. */
+function dayStart(value: string, timeZone: string | undefined): number {
+  if (/^\d+$/.test(value)) return Number(value) * 1000;
+  const [y, m, d] = value.split(/[/-]/).map(Number) as [number, number, number];
+  const utc = Date.UTC(y, m - 1, d);
+  // The zone's offset at its own midnight, which differs from UTC midnight's around a change of clocks.
+  return utc - zoneOffset(timeZone, utc - zoneOffset(timeZone, utc));
+}
+
+/** `now` less a span such as `7d` or `6m`; months and years by the calendar. */
+function spanBefore(value: string, now: number): number {
+  const n = Number(value.slice(0, -1));
+  const at = new Date(now);
+  switch (value.at(-1)) {
+    case "d":
+      return now - n * DAY;
+    case "w":
+      return now - n * 7 * DAY;
+    case "m":
+      return at.setUTCMonth(at.getUTCMonth() - n);
+    default:
+      return at.setUTCFullYear(at.getUTCFullYear() - n);
+  }
+}
+
+/**
+ * The received times that date operators allow: from `since`, and before `until`. As in
+ * Gmail, `after:` takes the day it names and `before:` stops at its start; days are read in
+ * `timeZone`, an IANA name such as `Asia/Dhaka`, or else UTC.
+ */
+export function timeRange(times: TimeTerm[], now: number, timeZone?: string): { since: number | null; until: number | null } {
+  let since: number | null = null;
+  let until: number | null = null;
+  for (const t of times) {
+    if (t.op === "after" || t.op === "newer_than") {
+      const at = t.op === "after" ? dayStart(t.value, timeZone) : spanBefore(t.value, now);
+      since = since === null ? at : Math.max(since, at);
+    } else {
+      const at = t.op === "before" ? dayStart(t.value, timeZone) : spanBefore(t.value, now);
+      until = until === null ? at : Math.min(until, at);
+    }
+  }
+  return { since, until };
 }
 
 /** Turns free text into an FTS5 query. Supports `from:`, `to:`, `subject:`, `body:` and quoted phrases. */
@@ -1272,7 +1355,14 @@ export class Mailbox extends DurableObject<AppEnv> {
     return out;
   }
 
-  search(opts: { q: string; folder?: FolderRef; limit?: number; cursor?: string }): Page<MessageSummary> {
+  search(opts: {
+    q: string;
+    folder?: FolderRef;
+    /** The IANA time zone that `after:` and `before:` days are in; UTC if left out. */
+    tz?: string;
+    limit?: number;
+    cursor?: string;
+  }): Page<MessageSummary> {
     const none = { items: [], next_cursor: null };
     const parsed = parseSearchQuery(opts.q);
     const query = buildFtsQuery(parsed.text);
@@ -1291,7 +1381,10 @@ export class Mailbox extends DurableObject<AppEnv> {
       }
     }
     if (folderIds.size > 1) return none;
-    if (!query && folderIds.size === 0 && parsed.is.length === 0 && parsed.categories.length === 0) return none;
+    const narrowed = parsed.is.length > 0 || parsed.categories.length > 0 || parsed.attachment || parsed.times.length > 0;
+    if (!query && folderIds.size === 0 && !narrowed) return none;
+    const { since, until } = timeRange(parsed.times, Date.now(), opts.tz);
+    if (since !== null && until !== null && since >= until) return none;
 
     const limit = Math.min(Math.max(opts.limit ?? DEFAULT_PAGE, 1), MAX_PAGE);
     const offset = Number(decodeCursor(opts.cursor)?.[0] ?? 0);
@@ -1306,6 +1399,9 @@ export class Mailbox extends DurableObject<AppEnv> {
     }
     for (const filter of parsed.is) where.push(MESSAGE_FILTERS[filter](messages));
     where.push(inCategories(messages, parsed.categories));
+    if (parsed.attachment) where.push(eq(messages.has_attachments, 1));
+    if (since !== null) where.push(gte(messages.received_at, since));
+    if (until !== null) where.push(lt(messages.received_at, until));
     let select = this.db.select(LIST).from(messages).$dynamic();
     if (query) select = select.innerJoin(search, eq(search.rowid, messages.seq));
     const rows = select
@@ -1677,6 +1773,30 @@ export class Mailbox extends DurableObject<AppEnv> {
   async deleteMessage(id: string): Promise<void> {
     const result = await this.batch({ action: "delete", ids: [id] });
     if (result.items.length === 0) throw notFound("Message");
+  }
+
+  /**
+   * Deletes every message in Trash or Junk for good, as Gmail's Empty Trash now does. A
+   * page at a time, each its own change, so a large folder is not one long transaction.
+   * Returns how many were deleted.
+   */
+  async emptyFolder(ref: FolderRef): Promise<number> {
+    const folder = this.folderRow(ref);
+    if (folder.role !== "trash" && folder.role !== "junk") throw badRequest("Only Trash and Junk can be emptied.");
+    let deleted = 0;
+    for (;;) {
+      const ids = this.db
+        .select({ id: messages.id })
+        .from(messages)
+        .where(eq(messages.folder_id, folder.id))
+        .limit(EMPTY_PAGE)
+        .all()
+        .map((r) => r.id);
+      if (ids.length === 0) return deleted;
+      const { items } = await this.batch({ action: "delete", ids });
+      if (items.length === 0) return deleted;
+      deleted += items.length;
+    }
   }
 
   // ---------------------------------------------------------------- drafts

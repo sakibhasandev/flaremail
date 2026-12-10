@@ -13,7 +13,7 @@ import DOMPurify from "dompurify";
 import { ImageOff } from "./icons";
 import type { AttachmentInfo } from "@flaremail/api";
 import { Collapsible } from "@base-ui/react/collapsible";
-import { Button, cx, PlainButton, Tip } from "./ui";
+import { Button, cx, PlainButton, Spinner, Tip } from "./ui";
 import { markHtml, Marked, useHighlight } from "../lib/highlight";
 import { cleanCss, urlKind } from "../lib/messageUrls";
 
@@ -244,13 +244,11 @@ function preparedQuery(key: string, html: string, opts: PrepareOptions) {
   });
 }
 
-/** Lines standing in for a message's text while it loads or is prepared. */
-export function BodySkeleton({ className }: { className?: string }) {
+/** A spinner in the message's text's place while a large body is prepared. */
+function BodyLoading() {
   return (
-    <div aria-hidden className={`flex animate-fade-in flex-col gap-2.5 py-2 ${className ?? ""}`}>
-      {[92, 100, 84, 96, 60, 0, 88, 72].map((w, i) =>
-        w === 0 ? <span key={i} className="h-2" /> : <span key={i} className="h-3 animate-pulse rounded-full bg-subtle" style={{ width: `${w}%` }} />,
-      )}
+    <div role="status" aria-label="Loading message" className="flex animate-fade-in justify-center py-10">
+      <Spinner className="size-6" />
     </div>
   );
 }
@@ -274,7 +272,7 @@ interface HtmlBodyProps {
   banner?: (blocked: number) => ReactNode;
 }
 
-/** A message's HTML in a sandboxed frame, with lines standing in for it while a large one is prepared. */
+/** A message's HTML in a sandboxed frame, with a spinner in its place while a large one is prepared. */
 export function HtmlBody(props: HtmlBodyProps) {
   const qc = useQueryClient();
   const hits = useHighlight("body");
@@ -296,9 +294,9 @@ export function HtmlBody(props: HtmlBodyProps) {
       live = false;
     };
   }, [onScreen]);
-  if (!onScreen) return <BodySkeleton />;
+  if (!onScreen) return <BodyLoading />;
   return (
-    <Suspense fallback={<BodySkeleton />}>
+    <Suspense fallback={<BodyLoading />}>
       <PreparedHtmlBody {...props} bodyKey={key} hits={hits} />
     </Suspense>
   );

@@ -6,6 +6,7 @@ import type {
   CreateFolderRequest,
   CreateSenderRuleRequest,
   EmailAddress,
+  EmptyFolderResult,
   FolderRole,
   MessageDetail,
   SaveDraftRequest,
@@ -95,6 +96,12 @@ mailRoutes.delete("/mailboxes/:mailbox/folders/:folder", async (c) => {
   return c.body(null, 204);
 });
 
+mailRoutes.post("/mailboxes/:mailbox/folders/:folder/empty", async (c) => {
+  const { stub } = await open(c, "write");
+  const result: EmptyFolderResult = { deleted: await stub.emptyFolder(folderRef(c.req.param("folder"))) };
+  return c.json(result);
+});
+
 mailRoutes.get("/mailboxes/:mailbox/folders/:folder/uids", async (c) => {
   const { stub } = await open(c, "read");
   const removedSince = optionalInt(c.req.query("removed_since"), "removed_since");
@@ -124,7 +131,7 @@ mailRoutes.get("/mailboxes/:mailbox/messages", async (c) => {
   }
   if (q.q !== undefined) {
     return c.json(
-      await stub.search({ q: q.q, folder: q.folder ? folderRef(q.folder) : undefined, limit, cursor: q.cursor }),
+      await stub.search({ q: q.q, folder: q.folder ? folderRef(q.folder) : undefined, tz: timeZoneParam(q.tz), limit, cursor: q.cursor }),
     );
   }
   if (q.thread !== undefined) return c.json(await stub.listMessages({ thread: requireString(q.thread, "thread", 64) }));
@@ -139,6 +146,16 @@ mailRoutes.get("/mailboxes/:mailbox/messages", async (c) => {
     }),
   );
 });
+
+/** An IANA time zone name, such as `Asia/Dhaka` or `UTC`. */
+function timeZoneParam(value: string | undefined): string | undefined {
+  if (value === undefined || value === "") return undefined;
+  try {
+    return new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone;
+  } catch {
+    throw badRequest("tz must be an IANA time zone, such as Europe/Berlin.");
+  }
+}
 
 function groupParam(value: string | undefined): "thread" | undefined {
   if (value === undefined || value === "") return undefined;

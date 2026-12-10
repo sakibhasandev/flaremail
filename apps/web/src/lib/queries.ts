@@ -82,13 +82,23 @@ export interface ListParams {
   group?: "thread";
 }
 
+/** The IANA time zone this browser is in, such as `Asia/Dhaka`. */
+function browserTimeZone(): string | undefined {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 export const messagesQuery = (mb: string, params: ListParams) =>
   infiniteQueryOptions({
     queryKey: [...keys.messages(mb), params] as const,
     queryFn: ({ pageParam, signal }) =>
       api<Page<MessageSummary>>(`${mbPath(mb)}/messages`, {
         query: params.q
-          ? { q: params.q, folder: params.folder === "all" ? undefined : params.folder, cursor: pageParam, limit: 50 }
+          ? // `after:` and `before:` name days on this browser's calendar.
+            { q: params.q, folder: params.folder === "all" ? undefined : params.folder, tz: browserTimeZone(), cursor: pageParam, limit: 50 }
           : { folder: params.folder, group: params.group, is: params.is, category: params.category, cursor: pageParam, limit: 50 },
         signal,
       }),

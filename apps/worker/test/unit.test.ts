@@ -9,7 +9,7 @@ import { composeMessage, encodeHeaderText } from "../src/mail/compose";
 import { makeSnippet } from "../src/mail/content";
 import { formatUidSet, inRanges, parseUidSet } from "../src/lib/uidset";
 import { deliveryAddress, normalizeAddress } from "../src/lib/address";
-import { buildFtsQuery, parseSearchQuery, threadSubject } from "../src/mailbox/mailbox";
+import { buildFtsQuery, parseSearchQuery, threadSubject, timeRange } from "../src/mailbox/mailbox";
 import { mime } from "./helpers";
 
 const text = (buf: Uint8Array, start: number, end: number) => new TextDecoder().decode(buf.subarray(start, end));
@@ -242,10 +242,48 @@ describe("search queries", () => {
       anywhere: false,
       is: ["starred"],
       categories: ["primary"],
+      attachment: false,
+      times: [],
       text: "from:bob report",
     });
     // Unknown values stay words, as before.
     expect(parseSearchQuery("is:important category:news in:anywhere")).toMatchObject({ is: [], categories: [], anywhere: true, text: "is:important category:news" });
+  });
+
+  it("reads has:attachment and Gmail's date operators, leaving malformed ones as words", () => {
+    expect(parseSearchQuery("in:trash has:attachment older_than:7d after:2026/01/31 newer:2026-02-01 before:1767225600 report")).toMatchObject({
+      attachment: true,
+      times: [
+        { op: "older_than", value: "7d" },
+        { op: "after", value: "2026/01/31" },
+        { op: "after", value: "2026-02-01" },
+        { op: "before", value: "1767225600" },
+      ],
+      text: "report",
+    });
+    expect(parseSearchQuery("has:drive older_than:soon after:yesterday")).toMatchObject({
+      attachment: false,
+      times: [],
+      text: "has:drive older_than:soon after:yesterday",
+    });
+  });
+
+  it("turns date operators into a range of received times", () => {
+    const now = Date.UTC(2026, 11, 11, 12);
+    // The latest `after:` and the earliest `before:` win.
+    expect(timeRange([{ op: "after", value: "2026/01/31" }, { op: "after", value: "2026/01/01" }, { op: "before", value: "2026/02/01" }], now)).toEqual({
+      since: Date.UTC(2026, 0, 31),
+      until: Date.UTC(2026, 1, 1),
+    });
+    // Days start at midnight in the given time zone.
+    expect(timeRange([{ op: "after", value: "2026/01/31" }], now, "Asia/Dhaka").since).toBe(Date.UTC(2026, 0, 30, 18));
+    expect(timeRange([{ op: "before", value: "2026/07/01" }], now, "America/New_York").until).toBe(Date.UTC(2026, 6, 1, 4));
+    // Spans count back from now, months and years by the calendar.
+    expect(timeRange([{ op: "older_than", value: "7d" }], now).until).toBe(now - 7 * 86_400_000);
+    expect(timeRange([{ op: "newer_than", value: "6m" }], now).since).toBe(Date.UTC(2026, 5, 11, 12));
+    expect(timeRange([{ op: "older_than", value: "1y" }], now).until).toBe(Date.UTC(2025, 11, 11, 12));
+    expect(timeRange([{ op: "after", value: "1767225600" }], now).since).toBe(1767225600_000);
+    expect(timeRange([], now)).toEqual({ since: null, until: null });
   });
 
   it("groups subjects regardless of reply prefixes", () => {

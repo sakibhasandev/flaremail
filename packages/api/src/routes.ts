@@ -240,6 +240,16 @@ export const API_ROUTES: readonly RouteDoc[] = [
     access: "manage",
   },
   {
+    method: "POST",
+    path: "/v1/mailboxes/:mailbox/folders/:folder/empty",
+    tag: "Folders",
+    summary: "Empty Trash or Junk",
+    description:
+      "Deletes every message in the folder permanently, as Gmail's Empty Trash now does. Only for Trash and Junk: `400` for any other folder. A large folder is emptied in steps, each its own change, so live updates and IMAP see it shrink as it goes.",
+    access: "manage",
+    response: { type: "EmptyFolderResult" },
+  },
+  {
     method: "GET",
     path: "/v1/mailboxes/:mailbox/folders/:folder/uids",
     tag: "Folders",
@@ -307,7 +317,12 @@ export const API_ROUTES: readonly RouteDoc[] = [
         name: "q",
         type: "string",
         description:
-          "Full-text search over sender, recipients, subject and body. Supports `from:`, `to:`, `cc:`, `subject:`, `body:` and `\"exact phrases\"`; words match as prefixes, and accents are ignored. Narrow it as in Gmail with `in:` (`inbox`, `sent`, `drafts`, `archive`, `junk` or `spam`, `trash`, `anywhere`), `label:` (a folder's name in lower case, spaces and `/` as `-`), `is:` (`unread`, `read`, `starred`, `unstarred`) and `category:` (`primary` or a category); these work without words too. Junk and Trash are left out unless the query or `folder` names them.",
+          "Full-text search over sender, recipients, subject and body. Supports `from:`, `to:`, `cc:`, `subject:`, `body:` and `\"exact phrases\"`; words match as prefixes, and accents are ignored. Narrow it as in Gmail with `in:` (`inbox`, `sent`, `drafts`, `archive`, `junk` or `spam`, `trash`, `anywhere`), `label:` (a folder's name in lower case, spaces and `/` as `-`), `is:` (`unread`, `read`, `starred`, `unstarred`), `category:` (`primary` or a category), `has:attachment`, `after:` and `before:` a day (`2026/01/31`, or seconds since 1970; `after:` includes the day, `before:` stops at its start; `newer:` and `older:` mean the same), and `newer_than:` and `older_than:` a span (`7d`, `2w`, `6m`, `1y`); these work without words too. Junk and Trash are left out unless the query or `folder` names them.",
+      },
+      {
+        name: "tz",
+        type: "string",
+        description: "With `q`: the IANA time zone, such as `Europe/Berlin`, that `after:` and `before:` days are in. Default UTC.",
       },
       { name: "thread", type: "string", description: "A message's `thread_id`: lists every message in that conversation." },
       { name: "uids", type: "string", description: "An IMAP UID set within `folder`, such as `1:*` or `1:40,42`." },

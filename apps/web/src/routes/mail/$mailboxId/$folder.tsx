@@ -1,6 +1,6 @@
 import { useContext, useEffect, useMemo, useRef, useState, type DragEvent, type KeyboardEvent, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { createFileRoute, Link, notFound, Outlet, useNavigate, useParams, useRouter } from "@tanstack/react-router";
-import { useInfiniteQuery, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
+import { useInfiniteQuery, useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import {
   Archive,
   ChevronDown,
@@ -21,11 +21,22 @@ import {
   Trash2,
   X,
 } from "../../../components/icons";
-import { CATEGORIES, UNSUBSCRIBED_KEYWORD, type AttachmentPreview, type Category, type ConversationSummary, type Folder, type FolderRole, type MessageSummary } from "@flaremail/api";
-import { fetchThread, foldersQuery, meQuery, messageQuery, messagesQuery, tabPreviewQuery, viewLists, type ListParams } from "../../../lib/queries";
+import {
+  CATEGORIES,
+  UNSUBSCRIBED_KEYWORD,
+  type AttachmentPreview,
+  type Category,
+  type ConversationSummary,
+  type EmptyFolderResult,
+  type Folder,
+  type FolderRole,
+  type MessageSummary,
+} from "@flaremail/api";
+import { api } from "../../../lib/api";
+import { fetchThread, foldersQuery, keys, mbPath, meQuery, messageQuery, messagesQuery, tabPreviewQuery, viewLists, type ListParams } from "../../../lib/queries";
 import { useMessageActions, type MessageActions } from "../../../lib/actions";
 import { listCounts, rowIds, rowIdsInFolder, rowStarred, rowUnread } from "../../../lib/conversations";
-import { displayName, findFolder, folderLabel, folderPathLabel, folderSlug, formatUsage, hasFlag, listDate, STARRED } from "../../../lib/format";
+import { displayName, findFolder, folderLabel, folderPathLabel, folderSlug, formatUsage, hasFlag, listDate, STARRED, viewQuery } from "../../../lib/format";
 import { useHotkeys } from "../../../lib/hotkeys";
 import { LiveStatusContext } from "../../../lib/live";
 import {
@@ -62,6 +73,7 @@ import {
   useToast,
 } from "../../../components/ui";
 import { MoveMenu } from "../../../components/MoveMenu";
+import { SearchChips } from "../../../components/SearchChips";
 import { useUnsubscribe } from "../../../components/Unsubscribe";
 import { endMessageDrag, startMessageDrag, useDropTargets } from "../../../lib/drag";
 import { FileIcon } from "../../../components/FileIcon";
@@ -488,9 +500,23 @@ function MessageList({
     mailboxId, folder, folders, q, category, view, density, openId, selection, actions, removeMessages, moveIds, unsubscribe, ownAddresses, open, intent,
   });
 
+  // Gmail's filter chips, on every list but the inbox and its categories. They change the
+  // view's query, such as `in:trash`, and a query back to that is the view itself again.
+  const ownQuery = viewQuery(folder).trim();
+  const showChips = Boolean(q) || folder.role !== "inbox";
+  const applyQuery = (next: string) => {
+    const query = next.trim();
+    void navigate({
+      to: "/mail/$mailboxId/$folder",
+      params: { mailboxId, folder: folderSlug(folder) },
+      search: query && query !== ownQuery ? { q: query } : {},
+    });
+  };
+
   return (
     <>
       <header className="border-b border-line px-2">
+        {showChips && <SearchChips query={q ?? ownQuery} apply={applyQuery} messages={messages} />}
         <div className="flex min-h-12 flex-wrap items-center gap-1">
           <SelectMenu selection={selection} />
           {selection.rows.length === 0 ? (
@@ -523,6 +549,15 @@ function MessageList({
 
       <HighlightSearch q={q}>
       <div className="mail-list scroll-pane flex min-h-0 flex-1 flex-col">
+        {(folder.role === "trash" || folder.role === "junk") && !q && folder.total > 0 && (
+          <EmptyFolderBar
+            mailboxId={mailboxId}
+            folder={folder}
+            role={folder.role}
+            // A message open from the folder is gone too.
+            onEmptied={() => openId !== undefined && void navigate({ to: "/mail/$mailboxId/$folder", params: { mailboxId, folder: folderSlug(folder) } })}
+          />
+        )}
         <ListBody folder={folder} q={q} category={category} view={view} pages={pages} renderRow={renderRow} />
         {/* A sectioned inbox's sections each load more at their own end. */}
         {!view.sectioned && <LoadMore list={pages.query} />}
@@ -777,7 +812,7 @@ function ListBody({
 }) {
   const { query, messages } = pages;
   if (view.sectioned) return <InboxSections folder={folder} type={view.type} pages={pages} renderRow={renderRow} />;
-  if (query.isPending) return <ListSkeleton />;
+  if (query.isPending) return <ListLoading />;
   if (query.isError) {
     return (
       <div className="p-3">
@@ -1132,21 +1167,11 @@ function AttachmentChip({ file, hideOnPhone }: { file: AttachmentPreview; hideOn
   );
 }
 
-/** Placeholder rows while the first page loads, shaped like the rows to come. */
-function ListSkeleton({ rows = 8 }: { rows?: number }) {
+/** While the first page of a list loads. */
+function ListLoading() {
   return (
-    <div role="status" aria-label="Loading messages">
-      {[44, 70, 56, 82, 38, 64, 50, 74].slice(0, rows).map((width, i) => (
-        <div key={i} className="flex h-10 items-center gap-3 border-b border-line/70 px-4">
-          <span className="size-4 shrink-0 rounded-[4px] bg-subtle" />
-          <span className="size-4 shrink-0 rounded-full bg-subtle" />
-          <span className="h-3 w-28 shrink-0 animate-pulse rounded-full bg-subtle @2xl:w-40" />
-          <span className="flex min-w-0 flex-1">
-            <span className="h-3 animate-pulse rounded-full bg-subtle" style={{ width: `${width}%` }} />
-          </span>
-          <span className="h-3 w-10 shrink-0 animate-pulse rounded-full bg-subtle" />
-        </div>
-      ))}
+    <div role="status" aria-label="Loading messages" className="flex animate-fade-in justify-center px-4 py-10">
+      <Spinner className="size-6" />
     </div>
   );
 }
@@ -1265,7 +1290,7 @@ function ListSection({
       </div>
       <Collapse open={open}>
         {query.isPending ? (
-          <ListSkeleton rows={3} />
+          <ListLoading />
         ) : query.isError ? (
           <div className="p-3">
             <ErrorBox error={query.error} onRetry={() => void query.refetch()} />
@@ -1312,6 +1337,85 @@ function FolderEmpty({ role, tab }: { role: FolderRole | "search" | "starred" | 
     >
       {body}
     </EmptyState>
+  );
+}
+
+/** What the bar over Trash and Junk says, as Gmail's over Bin and Spam. */
+const EMPTY_FOLDER = {
+  trash: {
+    note: "Messages stay in Trash until you delete them.",
+    button: "Empty Trash now",
+    title: "Empty Trash?",
+    confirm: "Empty Trash",
+    pending: "Emptying Trash…",
+  },
+  junk: {
+    note: "Messages stay in Junk until you delete them.",
+    button: "Delete all junk messages now",
+    title: "Delete all junk messages?",
+    confirm: "Delete all",
+    pending: "Deleting junk messages…",
+  },
+} as const;
+
+/**
+ * Above the messages in Trash or Junk: Gmail's Empty Bin now and Delete all spam messages
+ * now, which delete everything there for good after asking. flaremail keeps mail in both
+ * until it is deleted, so that is what the bar says.
+ */
+function EmptyFolderBar({
+  mailboxId,
+  folder,
+  role,
+  onEmptied,
+}: {
+  mailboxId: string;
+  folder: Folder;
+  role: keyof typeof EMPTY_FOLDER;
+  onEmptied: () => void;
+}) {
+  const words = EMPTY_FOLDER[role];
+  const name = folderLabel(folder);
+  const qc = useQueryClient();
+  const toast = useToast();
+  const confirm = useConfirm();
+  const empty = useMutation({
+    mutationFn: () => api<EmptyFolderResult>(`${mbPath(mailboxId)}/folders/${folder.id}/empty`, { method: "POST" }),
+    onSuccess: ({ deleted }) => {
+      onEmptied();
+      toast.info(deleted === 1 ? "1 message deleted forever." : `${deleted} messages deleted forever.`);
+    },
+    onError: (err) => toast.error(err),
+    onSettled: () => {
+      void qc.invalidateQueries({ queryKey: keys.messages(mailboxId) });
+      void qc.invalidateQueries({ queryKey: keys.folders(mailboxId) });
+    },
+  });
+  const run = async () => {
+    const ok = await confirm({
+      title: words.title,
+      description:
+        folder.total === 1
+          ? `The message in ${name} will be deleted forever. This cannot be undone.`
+          : `All ${folder.total} messages in ${name} will be deleted forever. This cannot be undone.`,
+      confirmLabel: words.confirm,
+      danger: true,
+    });
+    if (ok) empty.mutate();
+  };
+  return (
+    <div className="flex flex-wrap items-center justify-center gap-x-3 gap-y-1 border-b border-line/70 px-4 py-3 text-center text-sm text-muted">
+      <span>{words.note}</span>
+      {empty.isPending ? (
+        <span role="status" className="inline-flex items-center gap-2 font-medium text-fg">
+          <Spinner /> {words.pending}
+        </span>
+      ) : (
+        <PlainButton onClick={() => void run()} className="rounded font-medium text-accent hover:underline">
+          {words.button}
+        </PlainButton>
+      )}
+    </div>
   );
 }
 
