@@ -4,7 +4,7 @@ import { ComposeLauncher, type ComposeSearch } from "../../../lib/composeWindow"
 
 const messageId = (v: unknown) => (typeof v === "string" && /^msg_[0-9a-z]+$/.test(v) ? v : undefined);
 
-export const Route = createFileRoute("/mail/$mailboxId/compose")({
+export const Route = createFileRoute("/$mailboxId/_mail/compose")({
   validateSearch: (s: Record<string, unknown>): ComposeSearch => ({
     reply: messageId(s.reply),
     all: s.all === true || s.all === "true" ? true : undefined,

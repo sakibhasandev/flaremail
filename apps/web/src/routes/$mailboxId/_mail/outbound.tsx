@@ -6,7 +6,7 @@ import { outboundQuery } from "../../../lib/queries";
 import { listDate, fullDate } from "../../../lib/format";
 import { Badge, Button, EmptyState, ErrorBox, Loading, PageHeader, Tip } from "../../../components/ui";
 
-export const Route = createFileRoute("/mail/$mailboxId/outbound")({
+export const Route = createFileRoute("/$mailboxId/_mail/outbound")({
   component: Outbound,
 });
 

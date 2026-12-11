@@ -8,6 +8,7 @@ import { Settings, X } from "./icons";
 import { DensityOptions, InboxTypeOptions, ThemeOptions } from "./DisplaySettings";
 import { cx, IconButton, PlainButton, Tip } from "./ui";
 import { usePresence } from "../lib/motion";
+import { useCurrentMailbox } from "../lib/currentMailbox";
 
 interface QuickSettingsState {
   open: boolean;
@@ -38,6 +39,7 @@ export function QuickSettingsButton({ className }: { className: string }) {
 
 export function QuickSettingsPanel({ wide }: { wide: boolean }) {
   const { open, setOpen, button } = useContext(QuickSettingsContext);
+  const mailbox = useCurrentMailbox();
   const panel = useRef<HTMLElement>(null);
   // Kept on the page while it slides away.
   const presence = usePresence(open);
@@ -93,7 +95,7 @@ export function QuickSettingsPanel({ wide }: { wide: boolean }) {
         <div className="scroll-pane min-h-0 flex-1 px-3 pb-3">
           <div className="px-2 pb-3">
             <Link
-              to="/settings"
+              {...(mailbox ? { to: "/$mailboxId/settings", params: { mailboxId: mailbox.id } } : { to: "/settings" })}
               onClick={() => close(false)}
               className="flex h-9 w-full items-center justify-center rounded-full border border-line-strong text-sm font-medium text-accent hover:bg-accent-soft/40"
             >
@@ -106,7 +108,11 @@ export function QuickSettingsPanel({ wide }: { wide: boolean }) {
           <Section
             title="Theme"
             action={
-              <Link to="/settings/general" onClick={() => close(false)} className={link}>
+              <Link
+                {...(mailbox ? { to: "/$mailboxId/settings/general", params: { mailboxId: mailbox.id } } : { to: "/settings/general" })}
+                onClick={() => close(false)}
+                className={link}
+              >
                 View all
               </Link>
             }
@@ -116,9 +122,11 @@ export function QuickSettingsPanel({ wide }: { wide: boolean }) {
           <Section
             title="Inbox type"
             action={
-              <Link to="/settings/inbox" onClick={() => close(false)} className={link}>
-                Customise
-              </Link>
+              mailbox && (
+                <Link to="/$mailboxId/settings/inbox" params={{ mailboxId: mailbox.id }} onClick={() => close(false)} className={link}>
+                  Customise
+                </Link>
+              )
             }
           >
             <InboxTypeOptions />

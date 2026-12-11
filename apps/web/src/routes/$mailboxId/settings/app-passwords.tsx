@@ -1,11 +1,11 @@
 import { useState } from "react";
 import { createFileRoute } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { Smartphone } from "../../components/icons";
+import { Smartphone } from "../../../components/icons";
 import type { CreateAppPasswordResponse } from "@flaremail/api";
-import { useCreateCredential, useDeleteCredential } from "../../lib/credentials";
-import { appPasswordsQuery, meQuery } from "../../lib/queries";
-import { relativeTime } from "../../lib/format";
+import { useCreateCredential, useDeleteCredential } from "../../../lib/credentials";
+import { appPasswordsQuery, meQuery } from "../../../lib/queries";
+import { relativeTime } from "../../../lib/format";
 import {
   Button,
   cx,
@@ -22,36 +22,31 @@ import {
   PageHeader,
   QueryList,
   SecretField,
-  Select,
   useConfirm,
-} from "../../components/ui";
+} from "../../../components/ui";
 
-export const Route = createFileRoute("/settings/app-passwords")({
+export const Route = createFileRoute("/$mailboxId/settings/app-passwords")({
   component: AppPasswords,
 });
 
+/** The person's app passwords for this mailbox. Each opens one mailbox, so each mailbox's settings list their own. */
 function AppPasswords() {
+  const { mailboxId } = Route.useParams();
   const { data: me } = useSuspenseQuery(meQuery);
-  const list = useQuery(appPasswordsQuery);
+  const list = useQuery({ ...appPasswordsQuery, select: (items) => items.filter((p) => p.mailbox_id === mailboxId) });
   const [creating, setCreating] = useState(false);
   const confirm = useConfirm();
   const revoke = useDeleteCredential("app-passwords", "App password revoked. Apps using it are signed out within minutes.");
-  const mailboxName = (id: string) => {
-    const m = me.mailboxes.find((x) => x.id === id);
-    return m ? `${m.display_name} (${m.addresses[0] ?? ""})` : "A mailbox you can no longer open";
-  };
 
   return (
     <>
       <PageHeader
         title="Mail apps"
-        description="Use an app password to read and send mail from apps such as Apple Mail, Thunderbird, Outlook or your phone. Each password opens one mailbox, and you can revoke it at any time."
+        description="Use an app password to read and send this mailbox's mail from apps such as Apple Mail, Thunderbird, Outlook or your phone. Each password opens this mailbox only, and you can revoke it at any time."
         actions={
-          me.mailboxes.length > 0 && (
-            <Button variant="primary" onClick={() => setCreating(true)}>
-              New app password
-            </Button>
-          )
+          <Button variant="primary" onClick={() => setCreating(true)}>
+            New app password
+          </Button>
         }
       />
       {me.credential !== "access" ? (
@@ -77,7 +72,6 @@ function AppPasswords() {
                   }
                   title={p.label}
                   details={[
-                    mailboxName(p.mailbox_id),
                     `Created ${relativeTime(p.created_at)}`,
                     p.last_used_at ? `Last used ${relativeTime(p.last_used_at)}` : "Never used",
                   ]}
@@ -104,14 +98,13 @@ function AppPasswords() {
           )}
         </QueryList>
       )}
-      <CreateDialog open={creating} onClose={() => setCreating(false)} />
+      <CreateDialog mailboxId={mailboxId} open={creating} onClose={() => setCreating(false)} />
     </>
   );
 }
 
-function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+function CreateDialog({ mailboxId, open, onClose }: { mailboxId: string; open: boolean; onClose: () => void }) {
   const { data: me } = useSuspenseQuery(meQuery);
-  const [mailboxId, setMailboxId] = useState(me.mailboxes[0]?.id ?? "");
   const [label, setLabel] = useState("");
   const create = useCreateCredential<CreateAppPasswordResponse>("app-passwords", () => ({ mailbox_id: mailboxId, label: label.trim() }));
   // Cleared once the dialog has closed, so it does not change while fading out.
@@ -136,7 +129,7 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
         ) : (
           <>
             <Button onClick={close}>Cancel</Button>
-            <Button variant="primary" busy={create.isPending} disabled={!label.trim() || !mailboxId} onClick={() => create.mutate()}>
+            <Button variant="primary" busy={create.isPending} disabled={!label.trim()} onClick={() => create.mutate()}>
               Create
             </Button>
           </>
@@ -172,18 +165,12 @@ function CreateDialog({ open, onClose }: { open: boolean; onClose: () => void })
         <Form
           className="flex flex-col gap-4"
           onSubmit={() => {
-            if (label.trim() && mailboxId) create.mutate();
+            if (label.trim()) create.mutate();
           }}
         >
           <Field label="Label" hint="Something to recognize it by, such as “iPhone” or “Work laptop”.">
             <Input value={label} onChange={(e) => setLabel(e.target.value)} maxLength={100} />
           </Field>
-          <Select
-            label="Mailbox"
-            value={mailboxId || null}
-            onValueChange={setMailboxId}
-            items={me.mailboxes.map((m) => ({ value: m.id, label: `${m.display_name} (${m.addresses[0]})` }))}
-          />
           {create.error && <ErrorBox error={create.error} />}
         </Form>
       )}

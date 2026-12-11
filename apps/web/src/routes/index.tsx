@@ -9,7 +9,7 @@ export const Route = createFileRoute("/")({
     const me = await context.queryClient.ensureQueryData(meQuery);
     const last = lastMailbox.get();
     const mailbox = me.mailboxes.find((m) => m.id === last) ?? me.mailboxes[0];
-    if (mailbox) throw redirect({ to: "/mail/$mailboxId/$folder", params: { mailboxId: mailbox.id, folder: "inbox" } });
+    if (mailbox) throw redirect({ to: "/$mailboxId/$folder", params: { mailboxId: mailbox.id, folder: "inbox" } });
     return { me };
   },
   component: NoMailboxes,

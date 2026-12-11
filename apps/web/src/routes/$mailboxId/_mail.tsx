@@ -1,7 +1,7 @@
 import { ComposeWindow } from "../../components/ComposeWindow";
 import { ComposeLauncher, type ComposeSearch } from "../../lib/composeWindow";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { createFileRoute, Link, notFound, Outlet, useRouter, useRouterState, useNavigate, useParams, useSearch } from "@tanstack/react-router";
+import { createFileRoute, Link, Outlet, useRouter, useRouterState, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { useMutation, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import {
   Archive,
@@ -25,10 +25,9 @@ import {
 } from "../../components/icons";
 import { Popover } from "@base-ui/react/popover";
 import { CATEGORIES, type Category, type Folder, type FolderRole } from "@flaremail/api";
-import { foldersQuery, keys, mbPath, meQuery } from "../../lib/queries";
+import { foldersQuery, keys, mbPath } from "../../lib/queries";
 import { api } from "../../lib/api";
 import { LiveStatusContext, useLiveUpdates } from "../../lib/live";
-import { lastMailbox } from "../../lib/prefs";
 import { categoryPrefs, inboxType as inboxTypePref, sidebarMore } from "../../lib/display";
 import { CATEGORY_META } from "../../components/categories";
 import { useHotkeys } from "../../lib/hotkeys";
@@ -40,12 +39,10 @@ import { listCounts } from "../../lib/conversations";
 import { Shell, SidebarTip } from "../../components/Shell";
 import { Button, Collapse, cx, Dialog, IconButton, Field, Form, Input, PlainButton, PlainInput, Tip, useConfirm, useToast, ErrorBox } from "../../components/ui";
 
-export const Route = createFileRoute("/mail/$mailboxId")({
-  loader: async ({ context, params }) => {
-    const me = await context.queryClient.ensureQueryData(meQuery);
-    if (!me.mailboxes.some((m) => m.id === params.mailboxId)) throw notFound();
-    await context.queryClient.ensureQueryData(foldersQuery(params.mailboxId));
-  },
+// A mailbox's mail: the folders in the sidebar, the search box in the top bar. A layout without
+// a path of its own, so its pages are /mbx_…/inbox and the like, beside the mailbox's settings.
+export const Route = createFileRoute("/$mailboxId/_mail")({
+  loader: ({ context, params }) => context.queryClient.ensureQueryData(foldersQuery(params.mailboxId)),
   component: MailLayout,
 });
 
@@ -59,18 +56,17 @@ function MailLayout() {
   // saves its draft there; kept, it would come back later as it first opened, without
   // what was typed, and typing would start a second draft.
   useEffect(() => setCompose((c) => (c && c.mailboxId !== mailboxId ? null : c)), [mailboxId]);
-  const composePath = `/mail/${encodeURIComponent(mailboxId)}/compose`;
+  const composePath = `/${encodeURIComponent(mailboxId)}/compose`;
   useEffect(() => {
     if (location.pathname !== composePath) previous.current = location.href;
   }, [location, composePath]);
   const launch = useCallback((search: ComposeSearch) => {
     // Opening the same again keeps the window as it is.
     setCompose((c) => (c?.mailboxId === mailboxId && JSON.stringify(c.search) === JSON.stringify(search) ? c : { mailboxId, search }));
-    const prefix = `/mail/${encodeURIComponent(mailboxId)}/`;
+    const prefix = `/${encodeURIComponent(mailboxId)}/`;
     router.history.replace(previous.current?.startsWith(prefix) ? previous.current : prefix + "inbox");
   }, [mailboxId, router]);
   const live = useLiveUpdates(mailboxId);
-  useEffect(() => lastMailbox.set(mailboxId), [mailboxId]);
   const slug = useParams({ strict: false }).folder;
   const { q, category } = useSearch({ strict: false }) as { q?: string; category?: Category };
   const { data: folders } = useSuspenseQuery(foldersQuery(mailboxId));
@@ -115,7 +111,7 @@ function MailSearch({ mailboxId, slug, q, shown }: { mailboxId: string; slug: st
     },
   });
   const search = (term: string) => void navigate({
-    to: "/mail/$mailboxId/$folder",
+    to: "/$mailboxId/$folder",
     params: { mailboxId, folder: slug },
     search: term.trim() ? { q: term.trim() } : {},
   });
@@ -331,7 +327,7 @@ function MailSidebar({ mailboxId }: { mailboxId: string }) {
       <div key={f.id} className="group relative">
         <SidebarTip label={folderLabel(f)}>
           <Link
-            to="/mail/$mailboxId/$folder"
+            to="/$mailboxId/$folder"
             params={{ mailboxId, folder: slug }}
             className={itemClass(current === slug)}
             aria-label={folderLabel(f)}
@@ -368,7 +364,7 @@ function MailSidebar({ mailboxId }: { mailboxId: string }) {
   const starred = (
     <SidebarTip key="starred" label="Starred">
       <Link
-        to="/mail/$mailboxId/$folder"
+        to="/$mailboxId/$folder"
         params={{ mailboxId, folder: "starred" }}
         aria-label="Starred"
         aria-current={current === "starred" ? "page" : undefined}
@@ -385,7 +381,7 @@ function MailSidebar({ mailboxId }: { mailboxId: string }) {
         return (
           <SidebarTip key={c} label={meta.label}>
             <Link
-              to="/mail/$mailboxId/$folder"
+              to="/$mailboxId/$folder"
               params={{ mailboxId, folder: "inbox" }}
               search={{ category: c }}
               aria-label={meta.label}
@@ -401,7 +397,7 @@ function MailSidebar({ mailboxId }: { mailboxId: string }) {
   const outbound = (
     <SidebarTip key="outbound" label="Delivery status">
       <Link
-        to="/mail/$mailboxId/outbound"
+        to="/$mailboxId/outbound"
         params={{ mailboxId }}
         aria-label="Delivery status"
         aria-current={onOutbound ? "page" : undefined}
@@ -420,7 +416,7 @@ function MailSidebar({ mailboxId }: { mailboxId: string }) {
       <div className="px-2 pt-2 pb-4">
         <SidebarTip label="Compose">
           <Link
-            to="/mail/$mailboxId/compose"
+            to="/$mailboxId/compose"
             params={{ mailboxId }}
             aria-label="Compose"
             className="sidebar-item inline-flex h-14 items-center gap-3 rounded-2xl bg-compose pr-6 pl-4 text-sm font-semibold text-compose-ink shadow-sm transition-[box-shadow,scale] duration-200 ease-smooth hover:shadow-md active:scale-[0.97]"
@@ -535,9 +531,9 @@ function FolderDialog({
     if (!viewing || viewing.role || viewing.id === STARRED.id || rename(viewing.name) === viewing.name) return;
     const slug = folderSlug({ ...viewing, name: rename(viewing.name) });
     if (params.messageId) {
-      void navigate({ to: "/mail/$mailboxId/$folder/$messageId", params: { mailboxId, folder: slug, messageId: params.messageId }, search: (prev) => prev, replace: true });
+      void navigate({ to: "/$mailboxId/$folder/$messageId", params: { mailboxId, folder: slug, messageId: params.messageId }, search: (prev) => prev, replace: true });
     } else {
-      void navigate({ to: "/mail/$mailboxId/$folder", params: { mailboxId, folder: slug }, search: (prev) => prev, replace: true });
+      void navigate({ to: "/$mailboxId/$folder", params: { mailboxId, folder: slug }, search: (prev) => prev, replace: true });
     }
   };
   const save = useMutation({
@@ -554,7 +550,7 @@ function FolderDialog({
     mutationFn: () => api(`${mbPath(mailboxId)}/folders/${folder!.id}`, { method: "DELETE" }),
     onSuccess: () => {
       toast.info(`Deleted the label "${folder!.name}".`);
-      if (current === folderSlug(folder!)) void navigate({ to: "/mail/$mailboxId/$folder", params: { mailboxId, folder: "inbox" } });
+      if (current === folderSlug(folder!)) void navigate({ to: "/$mailboxId/$folder", params: { mailboxId, folder: "inbox" } });
       done();
     },
   });

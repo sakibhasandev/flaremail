@@ -16,11 +16,11 @@ export const queryClient = new QueryClient({
 });
 
 // A folder's slug "label/City Bank" is one route segment, so the router writes it as
-// "label%2FCity%20Bank". The address bar shows it as Gmail does: /label/City+Bank, with a
-// "/" inside the name kept as %2F (label/Projects%2F2026). The name is percent-encoded,
+// "label%2FCity%20Bank". The address bar shows it as Gmail does: /mbx_…/label/City+Bank, with
+// a "/" inside the name kept as %2F (label/Projects%2F2026). The name is percent-encoded,
 // so a "+" in it is %2B and a literal "+" always stands for a space.
-const LABEL_PUBLIC = /^(\/mail\/[^/]+\/)label\/([^/]+)/;
-const LABEL_ROUTED = /^(\/mail\/[^/]+\/)label%2F([^/]+)/i;
+const LABEL_PUBLIC = /^(\/mbx_[^/]+\/)label\/([^/]+)/;
+const LABEL_ROUTED = /^(\/mbx_[^/]+\/)label%2F([^/]+)/i;
 
 export const router = createRouter({
   routeTree,

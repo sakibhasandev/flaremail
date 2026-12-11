@@ -90,7 +90,7 @@ import {
   useToast,
 } from "../../../../components/ui";
 
-export const Route = createFileRoute("/mail/$mailboxId/$folder/$messageId")({
+export const Route = createFileRoute("/$mailboxId/_mail/$folder/$messageId")({
   loader: ({ context, params }) => {
     void context.queryClient.prefetchQuery(messageQuery(params.mailboxId, params.messageId));
   },
@@ -105,7 +105,7 @@ function ReaderError({ error, reset }: ErrorComponentProps) {
   return (
     <div className="flex flex-col items-start gap-3 p-6">
       <ErrorBox error={error} title="This message could not be shown." onRetry={reset} />
-      <Link to="/mail/$mailboxId/$folder" params={{ mailboxId, folder }} search={search} className="text-sm font-medium text-accent hover:underline">
+      <Link to="/$mailboxId/$folder" params={{ mailboxId, folder }} search={search} className="text-sm font-medium text-accent hover:underline">
         Back to list
       </Link>
     </div>
@@ -125,7 +125,7 @@ function Reader() {
   const { data: folders } = useSuspenseQuery(foldersQuery(mailboxId));
   const pager = useListPager(mailboxId, slug, id, folders);
   const { reset } = useQueryErrorResetBoundary();
-  const close = () => void navigate({ to: "/mail/$mailboxId/$folder", params: { mailboxId, folder: slug }, search });
+  const close = () => void navigate({ to: "/$mailboxId/$folder", params: { mailboxId, folder: slug }, search });
   // Escape goes back while the message loads too; the message adds the other shortcuts.
   useHotkeys({ Escape: close });
 
@@ -233,7 +233,7 @@ function OpenMessage({
 
   const compose = (mode: ComposeMode, text?: string) =>
     void navigate({
-      to: "/mail/$mailboxId/compose",
+      to: "/$mailboxId/compose",
       params: { mailboxId },
       search: mode === "forward" ? { forward: m.id } : { reply: m.id, all: mode === "all" ? true : undefined, text },
     });
@@ -344,9 +344,9 @@ function useListPager(mailboxId: string, slug: string, id: string, folders: Fold
     }
     if (!next) return;
     if (folders.some((f) => f.id === next.folder_id && f.role === "drafts")) {
-      void navigate({ to: "/mail/$mailboxId/compose", params: { mailboxId }, search: { draft: next.id } });
+      void navigate({ to: "/$mailboxId/compose", params: { mailboxId }, search: { draft: next.id } });
     } else {
-      void navigate({ to: "/mail/$mailboxId/$folder/$messageId", params: { mailboxId, folder: slug, messageId: next.id }, search });
+      void navigate({ to: "/$mailboxId/$folder/$messageId", params: { mailboxId, folder: slug, messageId: next.id }, search });
     }
   };
   // A filtered list counts what it has loaded; a whole folder knows its size, sectioned or not.
@@ -623,8 +623,8 @@ function SafetyNotice({
         text={junkReason(m, rule)}
         info={
           byFilter
-            ? { label: `Spam filter: ${spamScores(spam)}. Open AI settings.`, to: "/settings/ai" }
-            : { label: "Sender lists decide whose mail always or never goes to Junk. Open sender lists.", to: "/settings/filters" }
+            ? { label: `Spam filter: ${spamScores(spam)}. Open AI settings.`, to: "/$mailboxId/settings/ai" }
+            : { label: "Sender lists decide whose mail always or never goes to Junk. Open sender lists.", to: "/$mailboxId/settings/filters" }
         }
         mailboxId={mailboxId}
       >
@@ -639,7 +639,7 @@ function SafetyNotice({
       tone="warn"
       lead="Be careful with this message."
       text={`The spam filter thinks ${LOOKS_LIKE[likeliestThreat(spam)]}. Avoid following its links, opening its attachments or replying with personal information unless you know the sender.`}
-      info={{ label: `Spam filter: ${spamScores(spam)}. Open AI settings.`, to: "/settings/ai" }}
+      info={{ label: `Spam filter: ${spamScores(spam)}. Open AI settings.`, to: "/$mailboxId/settings/ai" }}
       mailboxId={mailboxId}
     >
       <BannerButton onClick={onJunk}>Report spam</BannerButton>
@@ -669,7 +669,7 @@ function Banner({
   tone: keyof typeof BANNER_TONES;
   lead: string;
   text: string;
-  info: { label: string; to: "/settings/ai" | "/settings/filters" };
+  info: { label: string; to: "/$mailboxId/settings/ai" | "/$mailboxId/settings/filters" };
   mailboxId: string;
   children: ReactNode;
 }) {
@@ -684,7 +684,7 @@ function Banner({
           round
           label={info.label}
           className="ml-auto text-fg"
-          render={<Link to={info.to} search={{ mailbox: mailboxId }} />}
+          render={<Link to={info.to} params={{ mailboxId }} />}
         >
           <Info className="size-5" />
         </IconButton>
@@ -799,7 +799,7 @@ function Conversation({
       <div className="flex items-start gap-2 pt-5 pb-3 sm:ml-13">
         <div className="min-w-0 flex-1">
           <h1 className="inline text-[22px] leading-snug font-normal wrap-anywhere">{m.subject ? <Marked text={m.subject} part="subject" /> : "(no subject)"}</h1>
-          {folder && <Link to="/mail/$mailboxId/$folder" params={{ mailboxId, folder: folderSlug(folder) }} className="ml-2 inline-block rounded bg-subtle px-1.5 py-0.5 align-middle text-xs text-muted hover:bg-hover">{folderLabel(folder)}</Link>}
+          {folder && <Link to="/$mailboxId/$folder" params={{ mailboxId, folder: folderSlug(folder) }} className="ml-2 inline-block rounded bg-subtle px-1.5 py-0.5 align-middle text-xs text-muted hover:bg-hover">{folderLabel(folder)}</Link>}
         </div>
         <div className="flex print:hidden">
           {(unfolded.size > 0 || opened.size > 0) && (
@@ -1170,7 +1170,7 @@ function MessageCard({
           >
             <Star filled={flagged} className={cx("size-4", flagged && "text-amber-400")} />
           </IconButton>
-          <IconButton round label="Reply to sender" onClick={() => void navigate({ to: "/mail/$mailboxId/compose", params: { mailboxId }, search: { reply: m.id } })}><Reply className="size-5" /></IconButton>
+          <IconButton round label="Reply to sender" onClick={() => void navigate({ to: "/$mailboxId/compose", params: { mailboxId }, search: { reply: m.id } })}><Reply className="size-5" /></IconButton>
           {onCollapse && <IconButton round label="Collapse message" onClick={onCollapse}><ChevronUp className="size-5" /></IconButton>}
         </div>
       </header>
@@ -1338,7 +1338,7 @@ function MoreMenu({ mailboxId, message: m }: { mailboxId: string; message: Messa
           <Ban className="size-4 text-muted" /> Send mail from @{domain} to Junk
         </MenuItem>
       )}
-      <MenuLinkItem render={<Link to="/settings/filters" />} className="text-muted">
+      <MenuLinkItem render={<Link to="/$mailboxId/settings/filters" params={{ mailboxId }} />} className="text-muted">
         Manage sender lists…
       </MenuLinkItem>
     </Menu>

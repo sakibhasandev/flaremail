@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   IMPORT_PROVIDERS,
@@ -9,12 +9,11 @@ import {
   type ImportProviderId,
   type ImportSecurity,
 } from "@flaremail/api";
-import { Download, ExternalLink, FileArchive, FolderInput } from "../../components/icons";
-import { api } from "../../lib/api";
-import { importFiles, type FileImportProgress } from "../../lib/fileImport";
-import { formatBytes, relativeTime } from "../../lib/format";
-import { importsQuery, keys, mbPath } from "../../lib/queries";
-import { MailboxPage, mailboxSearch } from "../../components/MailboxPage";
+import { Download, ExternalLink, FileArchive, FolderInput } from "../../../components/icons";
+import { api } from "../../../lib/api";
+import { importFiles, type FileImportProgress } from "../../../lib/fileImport";
+import { formatBytes, relativeTime } from "../../../lib/format";
+import { importsQuery, keys, mbPath } from "../../../lib/queries";
 import {
   Badge,
   Button,
@@ -28,6 +27,7 @@ import {
   IconTile,
   Input,
   Notice,
+  PageHeader,
   PlainButton,
   QueryList,
   Section,
@@ -35,33 +35,25 @@ import {
   cx,
   useConfirm,
   useToast,
-} from "../../components/ui";
+} from "../../../components/ui";
 
-export const Route = createFileRoute("/settings/import")({
-  validateSearch: mailboxSearch,
+export const Route = createFileRoute("/$mailboxId/settings/import")({
   component: ImportMail,
 });
 
 const count = (n: number) => n.toLocaleString();
 
 function ImportMail() {
-  const search = Route.useSearch();
-  const navigate = useNavigate();
+  const { mailboxId } = Route.useParams();
   return (
-    <MailboxPage
-      title="Import mail"
-      description="Bring your existing mail into flaremail from Gmail, Yahoo, iCloud or another provider. Folders and labels, dates, and read and starred state come along. Importing the same mail again skips what is already here."
-      none="Mail is imported into a mailbox, and you have none yet."
-      mailbox={search.mailbox}
-      onPick={(v) => void navigate({ to: "/settings/import", search: { mailbox: v } })}
-    >
-      {(mailboxId) => (
-        <>
-          <AccountImports key={`a-${mailboxId}`} mailboxId={mailboxId} />
-          <FileImport key={`f-${mailboxId}`} mailboxId={mailboxId} />
-        </>
-      )}
-    </MailboxPage>
+    <>
+      <PageHeader
+        title="Import mail"
+        description="Bring your existing mail into flaremail from Gmail, Yahoo, iCloud or another provider. Folders and labels, dates, and read and starred state come along. Importing the same mail again skips what is already here."
+      />
+      <AccountImports key={`a-${mailboxId}`} mailboxId={mailboxId} />
+      <FileImport key={`f-${mailboxId}`} mailboxId={mailboxId} />
+    </>
   );
 }
 

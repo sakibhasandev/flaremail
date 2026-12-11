@@ -10,9 +10,13 @@
 
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
+import { Route as MailboxIdRouteImport } from './routes/$mailboxId'
 import { Route as AdminRouteImport } from './routes/admin'
 import { Route as OnboardingRouteImport } from './routes/onboarding'
 import { Route as SettingsRouteImport } from './routes/settings'
+import { Route as MailboxIdIndexRouteImport } from './routes/$mailboxId/index'
+import { Route as MailboxIdMailRouteImport } from './routes/$mailboxId/_mail'
+import { Route as MailboxIdSettingsRouteImport } from './routes/$mailboxId/settings'
 import { Route as AdminIndexRouteImport } from './routes/admin/index'
 import { Route as AdminDefaultsRouteImport } from './routes/admin/defaults'
 import { Route as AdminDomainsRouteImport } from './routes/admin/domains'
@@ -20,26 +24,34 @@ import { Route as AdminMailAppsRouteImport } from './routes/admin/mail-apps'
 import { Route as AdminMailboxesRouteImport } from './routes/admin/mailboxes'
 import { Route as AdminOverviewRouteImport } from './routes/admin/overview'
 import { Route as AdminUsersRouteImport } from './routes/admin/users'
-import { Route as MailMailboxIdRouteImport } from './routes/mail/$mailboxId'
 import { Route as SettingsIndexRouteImport } from './routes/settings/index'
-import { Route as SettingsAiRouteImport } from './routes/settings/ai'
+import { Route as SettingsSectionRouteImport } from './routes/settings/$section'
 import { Route as SettingsApiKeysRouteImport } from './routes/settings/api-keys'
-import { Route as SettingsAppPasswordsRouteImport } from './routes/settings/app-passwords'
-import { Route as SettingsFiltersRouteImport } from './routes/settings/filters'
 import { Route as SettingsGeneralRouteImport } from './routes/settings/general'
-import { Route as SettingsImportRouteImport } from './routes/settings/import'
-import { Route as SettingsInboxRouteImport } from './routes/settings/inbox'
 import { Route as SettingsWebhooksRouteImport } from './routes/settings/webhooks'
-import { Route as MailMailboxIdIndexRouteImport } from './routes/mail/$mailboxId/index'
-import { Route as MailMailboxIdFolderRouteImport } from './routes/mail/$mailboxId/$folder'
-import { Route as MailMailboxIdComposeRouteImport } from './routes/mail/$mailboxId/compose'
-import { Route as MailMailboxIdOutboundRouteImport } from './routes/mail/$mailboxId/outbound'
-import { Route as MailMailboxIdFolderIndexRouteImport } from './routes/mail/$mailboxId/$folder/index'
-import { Route as MailMailboxIdFolderMessageIdRouteImport } from './routes/mail/$mailboxId/$folder/$messageId'
+import { Route as MailboxIdMailFolderRouteImport } from './routes/$mailboxId/_mail/$folder'
+import { Route as MailboxIdMailComposeRouteImport } from './routes/$mailboxId/_mail/compose'
+import { Route as MailboxIdMailOutboundRouteImport } from './routes/$mailboxId/_mail/outbound'
+import { Route as MailboxIdSettingsIndexRouteImport } from './routes/$mailboxId/settings/index'
+import { Route as MailboxIdSettingsAiRouteImport } from './routes/$mailboxId/settings/ai'
+import { Route as MailboxIdSettingsApiKeysRouteImport } from './routes/$mailboxId/settings/api-keys'
+import { Route as MailboxIdSettingsAppPasswordsRouteImport } from './routes/$mailboxId/settings/app-passwords'
+import { Route as MailboxIdSettingsFiltersRouteImport } from './routes/$mailboxId/settings/filters'
+import { Route as MailboxIdSettingsGeneralRouteImport } from './routes/$mailboxId/settings/general'
+import { Route as MailboxIdSettingsImportRouteImport } from './routes/$mailboxId/settings/import'
+import { Route as MailboxIdSettingsInboxRouteImport } from './routes/$mailboxId/settings/inbox'
+import { Route as MailboxIdSettingsWebhooksRouteImport } from './routes/$mailboxId/settings/webhooks'
+import { Route as MailboxIdMailFolderIndexRouteImport } from './routes/$mailboxId/_mail/$folder/index'
+import { Route as MailboxIdMailFolderMessageIdRouteImport } from './routes/$mailboxId/_mail/$folder/$messageId'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const MailboxIdRoute = MailboxIdRouteImport.update({
+  id: '/$mailboxId',
+  path: '/$mailboxId',
   getParentRoute: () => rootRouteImport,
 } as any)
 const AdminRoute = AdminRouteImport.update({
@@ -56,6 +68,20 @@ const SettingsRoute = SettingsRouteImport.update({
   id: '/settings',
   path: '/settings',
   getParentRoute: () => rootRouteImport,
+} as any)
+const MailboxIdIndexRoute = MailboxIdIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => MailboxIdRoute,
+} as any)
+const MailboxIdMailRoute = MailboxIdMailRouteImport.update({
+  id: '/_mail',
+  getParentRoute: () => MailboxIdRoute,
+} as any)
+const MailboxIdSettingsRoute = MailboxIdSettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => MailboxIdRoute,
 } as any)
 const AdminIndexRoute = AdminIndexRouteImport.update({
   id: '/',
@@ -92,19 +118,14 @@ const AdminUsersRoute = AdminUsersRouteImport.update({
   path: '/users',
   getParentRoute: () => AdminRoute,
 } as any)
-const MailMailboxIdRoute = MailMailboxIdRouteImport.update({
-  id: '/mail/$mailboxId',
-  path: '/mail/$mailboxId',
-  getParentRoute: () => rootRouteImport,
-} as any)
 const SettingsIndexRoute = SettingsIndexRouteImport.update({
   id: '/',
   path: '/',
   getParentRoute: () => SettingsRoute,
 } as any)
-const SettingsAiRoute = SettingsAiRouteImport.update({
-  id: '/ai',
-  path: '/ai',
+const SettingsSectionRoute = SettingsSectionRouteImport.update({
+  id: '/$section',
+  path: '/$section',
   getParentRoute: () => SettingsRoute,
 } as any)
 const SettingsApiKeysRoute = SettingsApiKeysRouteImport.update({
@@ -112,29 +133,9 @@ const SettingsApiKeysRoute = SettingsApiKeysRouteImport.update({
   path: '/api-keys',
   getParentRoute: () => SettingsRoute,
 } as any)
-const SettingsAppPasswordsRoute = SettingsAppPasswordsRouteImport.update({
-  id: '/app-passwords',
-  path: '/app-passwords',
-  getParentRoute: () => SettingsRoute,
-} as any)
-const SettingsFiltersRoute = SettingsFiltersRouteImport.update({
-  id: '/filters',
-  path: '/filters',
-  getParentRoute: () => SettingsRoute,
-} as any)
 const SettingsGeneralRoute = SettingsGeneralRouteImport.update({
   id: '/general',
   path: '/general',
-  getParentRoute: () => SettingsRoute,
-} as any)
-const SettingsImportRoute = SettingsImportRouteImport.update({
-  id: '/import',
-  path: '/import',
-  getParentRoute: () => SettingsRoute,
-} as any)
-const SettingsInboxRoute = SettingsInboxRouteImport.update({
-  id: '/inbox',
-  path: '/inbox',
   getParentRoute: () => SettingsRoute,
 } as any)
 const SettingsWebhooksRoute = SettingsWebhooksRouteImport.update({
@@ -142,215 +143,296 @@ const SettingsWebhooksRoute = SettingsWebhooksRouteImport.update({
   path: '/webhooks',
   getParentRoute: () => SettingsRoute,
 } as any)
-const MailMailboxIdIndexRoute = MailMailboxIdIndexRouteImport.update({
-  id: '/',
-  path: '/',
-  getParentRoute: () => MailMailboxIdRoute,
-} as any)
-const MailMailboxIdFolderRoute = MailMailboxIdFolderRouteImport.update({
+const MailboxIdMailFolderRoute = MailboxIdMailFolderRouteImport.update({
   id: '/$folder',
   path: '/$folder',
-  getParentRoute: () => MailMailboxIdRoute,
+  getParentRoute: () => MailboxIdMailRoute,
 } as any)
-const MailMailboxIdComposeRoute = MailMailboxIdComposeRouteImport.update({
+const MailboxIdMailComposeRoute = MailboxIdMailComposeRouteImport.update({
   id: '/compose',
   path: '/compose',
-  getParentRoute: () => MailMailboxIdRoute,
+  getParentRoute: () => MailboxIdMailRoute,
 } as any)
-const MailMailboxIdOutboundRoute = MailMailboxIdOutboundRouteImport.update({
+const MailboxIdMailOutboundRoute = MailboxIdMailOutboundRouteImport.update({
   id: '/outbound',
   path: '/outbound',
-  getParentRoute: () => MailMailboxIdRoute,
+  getParentRoute: () => MailboxIdMailRoute,
 } as any)
-const MailMailboxIdFolderIndexRoute =
-  MailMailboxIdFolderIndexRouteImport.update({
+const MailboxIdSettingsIndexRoute = MailboxIdSettingsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => MailboxIdSettingsRoute,
+} as any)
+const MailboxIdSettingsAiRoute = MailboxIdSettingsAiRouteImport.update({
+  id: '/ai',
+  path: '/ai',
+  getParentRoute: () => MailboxIdSettingsRoute,
+} as any)
+const MailboxIdSettingsApiKeysRoute =
+  MailboxIdSettingsApiKeysRouteImport.update({
+    id: '/api-keys',
+    path: '/api-keys',
+    getParentRoute: () => MailboxIdSettingsRoute,
+  } as any)
+const MailboxIdSettingsAppPasswordsRoute =
+  MailboxIdSettingsAppPasswordsRouteImport.update({
+    id: '/app-passwords',
+    path: '/app-passwords',
+    getParentRoute: () => MailboxIdSettingsRoute,
+  } as any)
+const MailboxIdSettingsFiltersRoute =
+  MailboxIdSettingsFiltersRouteImport.update({
+    id: '/filters',
+    path: '/filters',
+    getParentRoute: () => MailboxIdSettingsRoute,
+  } as any)
+const MailboxIdSettingsGeneralRoute =
+  MailboxIdSettingsGeneralRouteImport.update({
+    id: '/general',
+    path: '/general',
+    getParentRoute: () => MailboxIdSettingsRoute,
+  } as any)
+const MailboxIdSettingsImportRoute = MailboxIdSettingsImportRouteImport.update({
+  id: '/import',
+  path: '/import',
+  getParentRoute: () => MailboxIdSettingsRoute,
+} as any)
+const MailboxIdSettingsInboxRoute = MailboxIdSettingsInboxRouteImport.update({
+  id: '/inbox',
+  path: '/inbox',
+  getParentRoute: () => MailboxIdSettingsRoute,
+} as any)
+const MailboxIdSettingsWebhooksRoute =
+  MailboxIdSettingsWebhooksRouteImport.update({
+    id: '/webhooks',
+    path: '/webhooks',
+    getParentRoute: () => MailboxIdSettingsRoute,
+  } as any)
+const MailboxIdMailFolderIndexRoute =
+  MailboxIdMailFolderIndexRouteImport.update({
     id: '/',
     path: '/',
-    getParentRoute: () => MailMailboxIdFolderRoute,
+    getParentRoute: () => MailboxIdMailFolderRoute,
   } as any)
-const MailMailboxIdFolderMessageIdRoute =
-  MailMailboxIdFolderMessageIdRouteImport.update({
+const MailboxIdMailFolderMessageIdRoute =
+  MailboxIdMailFolderMessageIdRouteImport.update({
     id: '/$messageId',
     path: '/$messageId',
-    getParentRoute: () => MailMailboxIdFolderRoute,
+    getParentRoute: () => MailboxIdMailFolderRoute,
   } as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
+  '/$mailboxId': typeof MailboxIdRouteWithChildren
   '/admin': typeof AdminRouteWithChildren
   '/onboarding': typeof OnboardingRoute
   '/settings': typeof SettingsRouteWithChildren
+  '/$mailboxId/settings': typeof MailboxIdSettingsRouteWithChildren
   '/admin/defaults': typeof AdminDefaultsRoute
   '/admin/domains': typeof AdminDomainsRoute
   '/admin/mail-apps': typeof AdminMailAppsRoute
   '/admin/mailboxes': typeof AdminMailboxesRoute
   '/admin/overview': typeof AdminOverviewRoute
   '/admin/users': typeof AdminUsersRoute
-  '/mail/$mailboxId': typeof MailMailboxIdRouteWithChildren
-  '/settings/ai': typeof SettingsAiRoute
+  '/settings/$section': typeof SettingsSectionRoute
   '/settings/api-keys': typeof SettingsApiKeysRoute
-  '/settings/app-passwords': typeof SettingsAppPasswordsRoute
-  '/settings/filters': typeof SettingsFiltersRoute
   '/settings/general': typeof SettingsGeneralRoute
-  '/settings/import': typeof SettingsImportRoute
-  '/settings/inbox': typeof SettingsInboxRoute
   '/settings/webhooks': typeof SettingsWebhooksRoute
+  '/$mailboxId/': typeof MailboxIdIndexRoute
   '/admin/': typeof AdminIndexRoute
   '/settings/': typeof SettingsIndexRoute
-  '/mail/$mailboxId/$folder': typeof MailMailboxIdFolderRouteWithChildren
-  '/mail/$mailboxId/compose': typeof MailMailboxIdComposeRoute
-  '/mail/$mailboxId/outbound': typeof MailMailboxIdOutboundRoute
-  '/mail/$mailboxId/': typeof MailMailboxIdIndexRoute
-  '/mail/$mailboxId/$folder/$messageId': typeof MailMailboxIdFolderMessageIdRoute
-  '/mail/$mailboxId/$folder/': typeof MailMailboxIdFolderIndexRoute
+  '/$mailboxId/$folder': typeof MailboxIdMailFolderRouteWithChildren
+  '/$mailboxId/compose': typeof MailboxIdMailComposeRoute
+  '/$mailboxId/outbound': typeof MailboxIdMailOutboundRoute
+  '/$mailboxId/settings/ai': typeof MailboxIdSettingsAiRoute
+  '/$mailboxId/settings/api-keys': typeof MailboxIdSettingsApiKeysRoute
+  '/$mailboxId/settings/app-passwords': typeof MailboxIdSettingsAppPasswordsRoute
+  '/$mailboxId/settings/filters': typeof MailboxIdSettingsFiltersRoute
+  '/$mailboxId/settings/general': typeof MailboxIdSettingsGeneralRoute
+  '/$mailboxId/settings/import': typeof MailboxIdSettingsImportRoute
+  '/$mailboxId/settings/inbox': typeof MailboxIdSettingsInboxRoute
+  '/$mailboxId/settings/webhooks': typeof MailboxIdSettingsWebhooksRoute
+  '/$mailboxId/settings/': typeof MailboxIdSettingsIndexRoute
+  '/$mailboxId/$folder/$messageId': typeof MailboxIdMailFolderMessageIdRoute
+  '/$mailboxId/$folder/': typeof MailboxIdMailFolderIndexRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/onboarding': typeof OnboardingRoute
+  '/$mailboxId': typeof MailboxIdIndexRoute
   '/admin/defaults': typeof AdminDefaultsRoute
   '/admin/domains': typeof AdminDomainsRoute
   '/admin/mail-apps': typeof AdminMailAppsRoute
   '/admin/mailboxes': typeof AdminMailboxesRoute
   '/admin/overview': typeof AdminOverviewRoute
   '/admin/users': typeof AdminUsersRoute
-  '/settings/ai': typeof SettingsAiRoute
+  '/settings/$section': typeof SettingsSectionRoute
   '/settings/api-keys': typeof SettingsApiKeysRoute
-  '/settings/app-passwords': typeof SettingsAppPasswordsRoute
-  '/settings/filters': typeof SettingsFiltersRoute
   '/settings/general': typeof SettingsGeneralRoute
-  '/settings/import': typeof SettingsImportRoute
-  '/settings/inbox': typeof SettingsInboxRoute
   '/settings/webhooks': typeof SettingsWebhooksRoute
   '/admin': typeof AdminIndexRoute
   '/settings': typeof SettingsIndexRoute
-  '/mail/$mailboxId/compose': typeof MailMailboxIdComposeRoute
-  '/mail/$mailboxId/outbound': typeof MailMailboxIdOutboundRoute
-  '/mail/$mailboxId': typeof MailMailboxIdIndexRoute
-  '/mail/$mailboxId/$folder/$messageId': typeof MailMailboxIdFolderMessageIdRoute
-  '/mail/$mailboxId/$folder': typeof MailMailboxIdFolderIndexRoute
+  '/$mailboxId/compose': typeof MailboxIdMailComposeRoute
+  '/$mailboxId/outbound': typeof MailboxIdMailOutboundRoute
+  '/$mailboxId/settings/ai': typeof MailboxIdSettingsAiRoute
+  '/$mailboxId/settings/api-keys': typeof MailboxIdSettingsApiKeysRoute
+  '/$mailboxId/settings/app-passwords': typeof MailboxIdSettingsAppPasswordsRoute
+  '/$mailboxId/settings/filters': typeof MailboxIdSettingsFiltersRoute
+  '/$mailboxId/settings/general': typeof MailboxIdSettingsGeneralRoute
+  '/$mailboxId/settings/import': typeof MailboxIdSettingsImportRoute
+  '/$mailboxId/settings/inbox': typeof MailboxIdSettingsInboxRoute
+  '/$mailboxId/settings/webhooks': typeof MailboxIdSettingsWebhooksRoute
+  '/$mailboxId/settings': typeof MailboxIdSettingsIndexRoute
+  '/$mailboxId/$folder/$messageId': typeof MailboxIdMailFolderMessageIdRoute
+  '/$mailboxId/$folder': typeof MailboxIdMailFolderIndexRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
+  '/$mailboxId': typeof MailboxIdRouteWithChildren
   '/admin': typeof AdminRouteWithChildren
   '/onboarding': typeof OnboardingRoute
   '/settings': typeof SettingsRouteWithChildren
+  '/$mailboxId/_mail': typeof MailboxIdMailRouteWithChildren
+  '/$mailboxId/settings': typeof MailboxIdSettingsRouteWithChildren
   '/admin/defaults': typeof AdminDefaultsRoute
   '/admin/domains': typeof AdminDomainsRoute
   '/admin/mail-apps': typeof AdminMailAppsRoute
   '/admin/mailboxes': typeof AdminMailboxesRoute
   '/admin/overview': typeof AdminOverviewRoute
   '/admin/users': typeof AdminUsersRoute
-  '/mail/$mailboxId': typeof MailMailboxIdRouteWithChildren
-  '/settings/ai': typeof SettingsAiRoute
+  '/settings/$section': typeof SettingsSectionRoute
   '/settings/api-keys': typeof SettingsApiKeysRoute
-  '/settings/app-passwords': typeof SettingsAppPasswordsRoute
-  '/settings/filters': typeof SettingsFiltersRoute
   '/settings/general': typeof SettingsGeneralRoute
-  '/settings/import': typeof SettingsImportRoute
-  '/settings/inbox': typeof SettingsInboxRoute
   '/settings/webhooks': typeof SettingsWebhooksRoute
+  '/$mailboxId/': typeof MailboxIdIndexRoute
   '/admin/': typeof AdminIndexRoute
   '/settings/': typeof SettingsIndexRoute
-  '/mail/$mailboxId/$folder': typeof MailMailboxIdFolderRouteWithChildren
-  '/mail/$mailboxId/compose': typeof MailMailboxIdComposeRoute
-  '/mail/$mailboxId/outbound': typeof MailMailboxIdOutboundRoute
-  '/mail/$mailboxId/': typeof MailMailboxIdIndexRoute
-  '/mail/$mailboxId/$folder/$messageId': typeof MailMailboxIdFolderMessageIdRoute
-  '/mail/$mailboxId/$folder/': typeof MailMailboxIdFolderIndexRoute
+  '/$mailboxId/_mail/$folder': typeof MailboxIdMailFolderRouteWithChildren
+  '/$mailboxId/_mail/compose': typeof MailboxIdMailComposeRoute
+  '/$mailboxId/_mail/outbound': typeof MailboxIdMailOutboundRoute
+  '/$mailboxId/settings/ai': typeof MailboxIdSettingsAiRoute
+  '/$mailboxId/settings/api-keys': typeof MailboxIdSettingsApiKeysRoute
+  '/$mailboxId/settings/app-passwords': typeof MailboxIdSettingsAppPasswordsRoute
+  '/$mailboxId/settings/filters': typeof MailboxIdSettingsFiltersRoute
+  '/$mailboxId/settings/general': typeof MailboxIdSettingsGeneralRoute
+  '/$mailboxId/settings/import': typeof MailboxIdSettingsImportRoute
+  '/$mailboxId/settings/inbox': typeof MailboxIdSettingsInboxRoute
+  '/$mailboxId/settings/webhooks': typeof MailboxIdSettingsWebhooksRoute
+  '/$mailboxId/settings/': typeof MailboxIdSettingsIndexRoute
+  '/$mailboxId/_mail/$folder/$messageId': typeof MailboxIdMailFolderMessageIdRoute
+  '/$mailboxId/_mail/$folder/': typeof MailboxIdMailFolderIndexRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
+    | '/$mailboxId'
     | '/admin'
     | '/onboarding'
     | '/settings'
+    | '/$mailboxId/settings'
     | '/admin/defaults'
     | '/admin/domains'
     | '/admin/mail-apps'
     | '/admin/mailboxes'
     | '/admin/overview'
     | '/admin/users'
-    | '/mail/$mailboxId'
-    | '/settings/ai'
+    | '/settings/$section'
     | '/settings/api-keys'
-    | '/settings/app-passwords'
-    | '/settings/filters'
     | '/settings/general'
-    | '/settings/import'
-    | '/settings/inbox'
     | '/settings/webhooks'
+    | '/$mailboxId/'
     | '/admin/'
     | '/settings/'
-    | '/mail/$mailboxId/$folder'
-    | '/mail/$mailboxId/compose'
-    | '/mail/$mailboxId/outbound'
-    | '/mail/$mailboxId/'
-    | '/mail/$mailboxId/$folder/$messageId'
-    | '/mail/$mailboxId/$folder/'
+    | '/$mailboxId/$folder'
+    | '/$mailboxId/compose'
+    | '/$mailboxId/outbound'
+    | '/$mailboxId/settings/ai'
+    | '/$mailboxId/settings/api-keys'
+    | '/$mailboxId/settings/app-passwords'
+    | '/$mailboxId/settings/filters'
+    | '/$mailboxId/settings/general'
+    | '/$mailboxId/settings/import'
+    | '/$mailboxId/settings/inbox'
+    | '/$mailboxId/settings/webhooks'
+    | '/$mailboxId/settings/'
+    | '/$mailboxId/$folder/$messageId'
+    | '/$mailboxId/$folder/'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/onboarding'
+    | '/$mailboxId'
     | '/admin/defaults'
     | '/admin/domains'
     | '/admin/mail-apps'
     | '/admin/mailboxes'
     | '/admin/overview'
     | '/admin/users'
-    | '/settings/ai'
+    | '/settings/$section'
     | '/settings/api-keys'
-    | '/settings/app-passwords'
-    | '/settings/filters'
     | '/settings/general'
-    | '/settings/import'
-    | '/settings/inbox'
     | '/settings/webhooks'
     | '/admin'
     | '/settings'
-    | '/mail/$mailboxId/compose'
-    | '/mail/$mailboxId/outbound'
-    | '/mail/$mailboxId'
-    | '/mail/$mailboxId/$folder/$messageId'
-    | '/mail/$mailboxId/$folder'
+    | '/$mailboxId/compose'
+    | '/$mailboxId/outbound'
+    | '/$mailboxId/settings/ai'
+    | '/$mailboxId/settings/api-keys'
+    | '/$mailboxId/settings/app-passwords'
+    | '/$mailboxId/settings/filters'
+    | '/$mailboxId/settings/general'
+    | '/$mailboxId/settings/import'
+    | '/$mailboxId/settings/inbox'
+    | '/$mailboxId/settings/webhooks'
+    | '/$mailboxId/settings'
+    | '/$mailboxId/$folder/$messageId'
+    | '/$mailboxId/$folder'
   id:
     | '__root__'
     | '/'
+    | '/$mailboxId'
     | '/admin'
     | '/onboarding'
     | '/settings'
+    | '/$mailboxId/_mail'
+    | '/$mailboxId/settings'
     | '/admin/defaults'
     | '/admin/domains'
     | '/admin/mail-apps'
     | '/admin/mailboxes'
     | '/admin/overview'
     | '/admin/users'
-    | '/mail/$mailboxId'
-    | '/settings/ai'
+    | '/settings/$section'
     | '/settings/api-keys'
-    | '/settings/app-passwords'
-    | '/settings/filters'
     | '/settings/general'
-    | '/settings/import'
-    | '/settings/inbox'
     | '/settings/webhooks'
+    | '/$mailboxId/'
     | '/admin/'
     | '/settings/'
-    | '/mail/$mailboxId/$folder'
-    | '/mail/$mailboxId/compose'
-    | '/mail/$mailboxId/outbound'
-    | '/mail/$mailboxId/'
-    | '/mail/$mailboxId/$folder/$messageId'
-    | '/mail/$mailboxId/$folder/'
+    | '/$mailboxId/_mail/$folder'
+    | '/$mailboxId/_mail/compose'
+    | '/$mailboxId/_mail/outbound'
+    | '/$mailboxId/settings/ai'
+    | '/$mailboxId/settings/api-keys'
+    | '/$mailboxId/settings/app-passwords'
+    | '/$mailboxId/settings/filters'
+    | '/$mailboxId/settings/general'
+    | '/$mailboxId/settings/import'
+    | '/$mailboxId/settings/inbox'
+    | '/$mailboxId/settings/webhooks'
+    | '/$mailboxId/settings/'
+    | '/$mailboxId/_mail/$folder/$messageId'
+    | '/$mailboxId/_mail/$folder/'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
+  MailboxIdRoute: typeof MailboxIdRouteWithChildren
   AdminRoute: typeof AdminRouteWithChildren
   OnboardingRoute: typeof OnboardingRoute
   SettingsRoute: typeof SettingsRouteWithChildren
-  MailMailboxIdRoute: typeof MailMailboxIdRouteWithChildren
 }
 
 declare module '@tanstack/react-router' {
@@ -360,6 +442,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/'
       preLoaderRoute: typeof IndexRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/$mailboxId': {
+      id: '/$mailboxId'
+      path: '/$mailboxId'
+      fullPath: '/$mailboxId'
+      preLoaderRoute: typeof MailboxIdRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/admin': {
@@ -382,6 +471,27 @@ declare module '@tanstack/react-router' {
       fullPath: '/settings'
       preLoaderRoute: typeof SettingsRouteImport
       parentRoute: typeof rootRouteImport
+    }
+    '/$mailboxId/': {
+      id: '/$mailboxId/'
+      path: '/'
+      fullPath: '/$mailboxId/'
+      preLoaderRoute: typeof MailboxIdIndexRouteImport
+      parentRoute: typeof MailboxIdRoute
+    }
+    '/$mailboxId/_mail': {
+      id: '/$mailboxId/_mail'
+      path: ''
+      fullPath: '/$mailboxId'
+      preLoaderRoute: typeof MailboxIdMailRouteImport
+      parentRoute: typeof MailboxIdRoute
+    }
+    '/$mailboxId/settings': {
+      id: '/$mailboxId/settings'
+      path: '/settings'
+      fullPath: '/$mailboxId/settings'
+      preLoaderRoute: typeof MailboxIdSettingsRouteImport
+      parentRoute: typeof MailboxIdRoute
     }
     '/admin/': {
       id: '/admin/'
@@ -432,13 +542,6 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AdminUsersRouteImport
       parentRoute: typeof AdminRoute
     }
-    '/mail/$mailboxId': {
-      id: '/mail/$mailboxId'
-      path: '/mail/$mailboxId'
-      fullPath: '/mail/$mailboxId'
-      preLoaderRoute: typeof MailMailboxIdRouteImport
-      parentRoute: typeof rootRouteImport
-    }
     '/settings/': {
       id: '/settings/'
       path: '/'
@@ -446,11 +549,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsIndexRouteImport
       parentRoute: typeof SettingsRoute
     }
-    '/settings/ai': {
-      id: '/settings/ai'
-      path: '/ai'
-      fullPath: '/settings/ai'
-      preLoaderRoute: typeof SettingsAiRouteImport
+    '/settings/$section': {
+      id: '/settings/$section'
+      path: '/$section'
+      fullPath: '/settings/$section'
+      preLoaderRoute: typeof SettingsSectionRouteImport
       parentRoute: typeof SettingsRoute
     }
     '/settings/api-keys': {
@@ -460,39 +563,11 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsApiKeysRouteImport
       parentRoute: typeof SettingsRoute
     }
-    '/settings/app-passwords': {
-      id: '/settings/app-passwords'
-      path: '/app-passwords'
-      fullPath: '/settings/app-passwords'
-      preLoaderRoute: typeof SettingsAppPasswordsRouteImport
-      parentRoute: typeof SettingsRoute
-    }
-    '/settings/filters': {
-      id: '/settings/filters'
-      path: '/filters'
-      fullPath: '/settings/filters'
-      preLoaderRoute: typeof SettingsFiltersRouteImport
-      parentRoute: typeof SettingsRoute
-    }
     '/settings/general': {
       id: '/settings/general'
       path: '/general'
       fullPath: '/settings/general'
       preLoaderRoute: typeof SettingsGeneralRouteImport
-      parentRoute: typeof SettingsRoute
-    }
-    '/settings/import': {
-      id: '/settings/import'
-      path: '/import'
-      fullPath: '/settings/import'
-      preLoaderRoute: typeof SettingsImportRouteImport
-      parentRoute: typeof SettingsRoute
-    }
-    '/settings/inbox': {
-      id: '/settings/inbox'
-      path: '/inbox'
-      fullPath: '/settings/inbox'
-      preLoaderRoute: typeof SettingsInboxRouteImport
       parentRoute: typeof SettingsRoute
     }
     '/settings/webhooks': {
@@ -502,50 +577,178 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SettingsWebhooksRouteImport
       parentRoute: typeof SettingsRoute
     }
-    '/mail/$mailboxId/': {
-      id: '/mail/$mailboxId/'
-      path: '/'
-      fullPath: '/mail/$mailboxId/'
-      preLoaderRoute: typeof MailMailboxIdIndexRouteImport
-      parentRoute: typeof MailMailboxIdRoute
-    }
-    '/mail/$mailboxId/$folder': {
-      id: '/mail/$mailboxId/$folder'
+    '/$mailboxId/_mail/$folder': {
+      id: '/$mailboxId/_mail/$folder'
       path: '/$folder'
-      fullPath: '/mail/$mailboxId/$folder'
-      preLoaderRoute: typeof MailMailboxIdFolderRouteImport
-      parentRoute: typeof MailMailboxIdRoute
+      fullPath: '/$mailboxId/$folder'
+      preLoaderRoute: typeof MailboxIdMailFolderRouteImport
+      parentRoute: typeof MailboxIdMailRoute
     }
-    '/mail/$mailboxId/compose': {
-      id: '/mail/$mailboxId/compose'
+    '/$mailboxId/_mail/compose': {
+      id: '/$mailboxId/_mail/compose'
       path: '/compose'
-      fullPath: '/mail/$mailboxId/compose'
-      preLoaderRoute: typeof MailMailboxIdComposeRouteImport
-      parentRoute: typeof MailMailboxIdRoute
+      fullPath: '/$mailboxId/compose'
+      preLoaderRoute: typeof MailboxIdMailComposeRouteImport
+      parentRoute: typeof MailboxIdMailRoute
     }
-    '/mail/$mailboxId/outbound': {
-      id: '/mail/$mailboxId/outbound'
+    '/$mailboxId/_mail/outbound': {
+      id: '/$mailboxId/_mail/outbound'
       path: '/outbound'
-      fullPath: '/mail/$mailboxId/outbound'
-      preLoaderRoute: typeof MailMailboxIdOutboundRouteImport
-      parentRoute: typeof MailMailboxIdRoute
+      fullPath: '/$mailboxId/outbound'
+      preLoaderRoute: typeof MailboxIdMailOutboundRouteImport
+      parentRoute: typeof MailboxIdMailRoute
     }
-    '/mail/$mailboxId/$folder/': {
-      id: '/mail/$mailboxId/$folder/'
+    '/$mailboxId/settings/': {
+      id: '/$mailboxId/settings/'
       path: '/'
-      fullPath: '/mail/$mailboxId/$folder/'
-      preLoaderRoute: typeof MailMailboxIdFolderIndexRouteImport
-      parentRoute: typeof MailMailboxIdFolderRoute
+      fullPath: '/$mailboxId/settings/'
+      preLoaderRoute: typeof MailboxIdSettingsIndexRouteImport
+      parentRoute: typeof MailboxIdSettingsRoute
     }
-    '/mail/$mailboxId/$folder/$messageId': {
-      id: '/mail/$mailboxId/$folder/$messageId'
+    '/$mailboxId/settings/ai': {
+      id: '/$mailboxId/settings/ai'
+      path: '/ai'
+      fullPath: '/$mailboxId/settings/ai'
+      preLoaderRoute: typeof MailboxIdSettingsAiRouteImport
+      parentRoute: typeof MailboxIdSettingsRoute
+    }
+    '/$mailboxId/settings/api-keys': {
+      id: '/$mailboxId/settings/api-keys'
+      path: '/api-keys'
+      fullPath: '/$mailboxId/settings/api-keys'
+      preLoaderRoute: typeof MailboxIdSettingsApiKeysRouteImport
+      parentRoute: typeof MailboxIdSettingsRoute
+    }
+    '/$mailboxId/settings/app-passwords': {
+      id: '/$mailboxId/settings/app-passwords'
+      path: '/app-passwords'
+      fullPath: '/$mailboxId/settings/app-passwords'
+      preLoaderRoute: typeof MailboxIdSettingsAppPasswordsRouteImport
+      parentRoute: typeof MailboxIdSettingsRoute
+    }
+    '/$mailboxId/settings/filters': {
+      id: '/$mailboxId/settings/filters'
+      path: '/filters'
+      fullPath: '/$mailboxId/settings/filters'
+      preLoaderRoute: typeof MailboxIdSettingsFiltersRouteImport
+      parentRoute: typeof MailboxIdSettingsRoute
+    }
+    '/$mailboxId/settings/general': {
+      id: '/$mailboxId/settings/general'
+      path: '/general'
+      fullPath: '/$mailboxId/settings/general'
+      preLoaderRoute: typeof MailboxIdSettingsGeneralRouteImport
+      parentRoute: typeof MailboxIdSettingsRoute
+    }
+    '/$mailboxId/settings/import': {
+      id: '/$mailboxId/settings/import'
+      path: '/import'
+      fullPath: '/$mailboxId/settings/import'
+      preLoaderRoute: typeof MailboxIdSettingsImportRouteImport
+      parentRoute: typeof MailboxIdSettingsRoute
+    }
+    '/$mailboxId/settings/inbox': {
+      id: '/$mailboxId/settings/inbox'
+      path: '/inbox'
+      fullPath: '/$mailboxId/settings/inbox'
+      preLoaderRoute: typeof MailboxIdSettingsInboxRouteImport
+      parentRoute: typeof MailboxIdSettingsRoute
+    }
+    '/$mailboxId/settings/webhooks': {
+      id: '/$mailboxId/settings/webhooks'
+      path: '/webhooks'
+      fullPath: '/$mailboxId/settings/webhooks'
+      preLoaderRoute: typeof MailboxIdSettingsWebhooksRouteImport
+      parentRoute: typeof MailboxIdSettingsRoute
+    }
+    '/$mailboxId/_mail/$folder/': {
+      id: '/$mailboxId/_mail/$folder/'
+      path: '/'
+      fullPath: '/$mailboxId/$folder/'
+      preLoaderRoute: typeof MailboxIdMailFolderIndexRouteImport
+      parentRoute: typeof MailboxIdMailFolderRoute
+    }
+    '/$mailboxId/_mail/$folder/$messageId': {
+      id: '/$mailboxId/_mail/$folder/$messageId'
       path: '/$messageId'
-      fullPath: '/mail/$mailboxId/$folder/$messageId'
-      preLoaderRoute: typeof MailMailboxIdFolderMessageIdRouteImport
-      parentRoute: typeof MailMailboxIdFolderRoute
+      fullPath: '/$mailboxId/$folder/$messageId'
+      preLoaderRoute: typeof MailboxIdMailFolderMessageIdRouteImport
+      parentRoute: typeof MailboxIdMailFolderRoute
     }
   }
 }
+
+interface MailboxIdMailFolderRouteChildren {
+  MailboxIdMailFolderMessageIdRoute: typeof MailboxIdMailFolderMessageIdRoute
+  MailboxIdMailFolderIndexRoute: typeof MailboxIdMailFolderIndexRoute
+}
+
+const MailboxIdMailFolderRouteChildren: MailboxIdMailFolderRouteChildren = {
+  MailboxIdMailFolderMessageIdRoute: MailboxIdMailFolderMessageIdRoute,
+  MailboxIdMailFolderIndexRoute: MailboxIdMailFolderIndexRoute,
+}
+
+const MailboxIdMailFolderRouteWithChildren =
+  MailboxIdMailFolderRoute._addFileChildren(MailboxIdMailFolderRouteChildren)
+
+interface MailboxIdMailRouteChildren {
+  MailboxIdMailFolderRoute: typeof MailboxIdMailFolderRouteWithChildren
+  MailboxIdMailComposeRoute: typeof MailboxIdMailComposeRoute
+  MailboxIdMailOutboundRoute: typeof MailboxIdMailOutboundRoute
+}
+
+const MailboxIdMailRouteChildren: MailboxIdMailRouteChildren = {
+  MailboxIdMailFolderRoute: MailboxIdMailFolderRouteWithChildren,
+  MailboxIdMailComposeRoute: MailboxIdMailComposeRoute,
+  MailboxIdMailOutboundRoute: MailboxIdMailOutboundRoute,
+}
+
+const MailboxIdMailRouteWithChildren = MailboxIdMailRoute._addFileChildren(
+  MailboxIdMailRouteChildren,
+)
+
+interface MailboxIdSettingsRouteChildren {
+  MailboxIdSettingsAiRoute: typeof MailboxIdSettingsAiRoute
+  MailboxIdSettingsApiKeysRoute: typeof MailboxIdSettingsApiKeysRoute
+  MailboxIdSettingsAppPasswordsRoute: typeof MailboxIdSettingsAppPasswordsRoute
+  MailboxIdSettingsFiltersRoute: typeof MailboxIdSettingsFiltersRoute
+  MailboxIdSettingsGeneralRoute: typeof MailboxIdSettingsGeneralRoute
+  MailboxIdSettingsImportRoute: typeof MailboxIdSettingsImportRoute
+  MailboxIdSettingsInboxRoute: typeof MailboxIdSettingsInboxRoute
+  MailboxIdSettingsWebhooksRoute: typeof MailboxIdSettingsWebhooksRoute
+  MailboxIdSettingsIndexRoute: typeof MailboxIdSettingsIndexRoute
+}
+
+const MailboxIdSettingsRouteChildren: MailboxIdSettingsRouteChildren = {
+  MailboxIdSettingsAiRoute: MailboxIdSettingsAiRoute,
+  MailboxIdSettingsApiKeysRoute: MailboxIdSettingsApiKeysRoute,
+  MailboxIdSettingsAppPasswordsRoute: MailboxIdSettingsAppPasswordsRoute,
+  MailboxIdSettingsFiltersRoute: MailboxIdSettingsFiltersRoute,
+  MailboxIdSettingsGeneralRoute: MailboxIdSettingsGeneralRoute,
+  MailboxIdSettingsImportRoute: MailboxIdSettingsImportRoute,
+  MailboxIdSettingsInboxRoute: MailboxIdSettingsInboxRoute,
+  MailboxIdSettingsWebhooksRoute: MailboxIdSettingsWebhooksRoute,
+  MailboxIdSettingsIndexRoute: MailboxIdSettingsIndexRoute,
+}
+
+const MailboxIdSettingsRouteWithChildren =
+  MailboxIdSettingsRoute._addFileChildren(MailboxIdSettingsRouteChildren)
+
+interface MailboxIdRouteChildren {
+  MailboxIdMailRoute: typeof MailboxIdMailRouteWithChildren
+  MailboxIdSettingsRoute: typeof MailboxIdSettingsRouteWithChildren
+  MailboxIdIndexRoute: typeof MailboxIdIndexRoute
+}
+
+const MailboxIdRouteChildren: MailboxIdRouteChildren = {
+  MailboxIdMailRoute: MailboxIdMailRouteWithChildren,
+  MailboxIdSettingsRoute: MailboxIdSettingsRouteWithChildren,
+  MailboxIdIndexRoute: MailboxIdIndexRoute,
+}
+
+const MailboxIdRouteWithChildren = MailboxIdRoute._addFileChildren(
+  MailboxIdRouteChildren,
+)
 
 interface AdminRouteChildren {
   AdminDefaultsRoute: typeof AdminDefaultsRoute
@@ -570,25 +773,17 @@ const AdminRouteChildren: AdminRouteChildren = {
 const AdminRouteWithChildren = AdminRoute._addFileChildren(AdminRouteChildren)
 
 interface SettingsRouteChildren {
-  SettingsAiRoute: typeof SettingsAiRoute
+  SettingsSectionRoute: typeof SettingsSectionRoute
   SettingsApiKeysRoute: typeof SettingsApiKeysRoute
-  SettingsAppPasswordsRoute: typeof SettingsAppPasswordsRoute
-  SettingsFiltersRoute: typeof SettingsFiltersRoute
   SettingsGeneralRoute: typeof SettingsGeneralRoute
-  SettingsImportRoute: typeof SettingsImportRoute
-  SettingsInboxRoute: typeof SettingsInboxRoute
   SettingsWebhooksRoute: typeof SettingsWebhooksRoute
   SettingsIndexRoute: typeof SettingsIndexRoute
 }
 
 const SettingsRouteChildren: SettingsRouteChildren = {
-  SettingsAiRoute: SettingsAiRoute,
+  SettingsSectionRoute: SettingsSectionRoute,
   SettingsApiKeysRoute: SettingsApiKeysRoute,
-  SettingsAppPasswordsRoute: SettingsAppPasswordsRoute,
-  SettingsFiltersRoute: SettingsFiltersRoute,
   SettingsGeneralRoute: SettingsGeneralRoute,
-  SettingsImportRoute: SettingsImportRoute,
-  SettingsInboxRoute: SettingsInboxRoute,
   SettingsWebhooksRoute: SettingsWebhooksRoute,
   SettingsIndexRoute: SettingsIndexRoute,
 }
@@ -597,43 +792,12 @@ const SettingsRouteWithChildren = SettingsRoute._addFileChildren(
   SettingsRouteChildren,
 )
 
-interface MailMailboxIdFolderRouteChildren {
-  MailMailboxIdFolderMessageIdRoute: typeof MailMailboxIdFolderMessageIdRoute
-  MailMailboxIdFolderIndexRoute: typeof MailMailboxIdFolderIndexRoute
-}
-
-const MailMailboxIdFolderRouteChildren: MailMailboxIdFolderRouteChildren = {
-  MailMailboxIdFolderMessageIdRoute: MailMailboxIdFolderMessageIdRoute,
-  MailMailboxIdFolderIndexRoute: MailMailboxIdFolderIndexRoute,
-}
-
-const MailMailboxIdFolderRouteWithChildren =
-  MailMailboxIdFolderRoute._addFileChildren(MailMailboxIdFolderRouteChildren)
-
-interface MailMailboxIdRouteChildren {
-  MailMailboxIdFolderRoute: typeof MailMailboxIdFolderRouteWithChildren
-  MailMailboxIdComposeRoute: typeof MailMailboxIdComposeRoute
-  MailMailboxIdOutboundRoute: typeof MailMailboxIdOutboundRoute
-  MailMailboxIdIndexRoute: typeof MailMailboxIdIndexRoute
-}
-
-const MailMailboxIdRouteChildren: MailMailboxIdRouteChildren = {
-  MailMailboxIdFolderRoute: MailMailboxIdFolderRouteWithChildren,
-  MailMailboxIdComposeRoute: MailMailboxIdComposeRoute,
-  MailMailboxIdOutboundRoute: MailMailboxIdOutboundRoute,
-  MailMailboxIdIndexRoute: MailMailboxIdIndexRoute,
-}
-
-const MailMailboxIdRouteWithChildren = MailMailboxIdRoute._addFileChildren(
-  MailMailboxIdRouteChildren,
-)
-
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
+  MailboxIdRoute: MailboxIdRouteWithChildren,
   AdminRoute: AdminRouteWithChildren,
   OnboardingRoute: OnboardingRoute,
   SettingsRoute: SettingsRouteWithChildren,
-  MailMailboxIdRoute: MailMailboxIdRouteWithChildren,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

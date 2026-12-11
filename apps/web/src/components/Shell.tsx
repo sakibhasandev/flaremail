@@ -74,6 +74,7 @@ export function Shell({
   sidebar,
   header,
   title,
+  subtitle,
   children,
 }: {
   sidebar: ReactNode;
@@ -81,6 +82,8 @@ export function Shell({
   header?: ReactNode;
   /** Shown at the start of a wide top bar that has no header, such as "Settings". */
   title?: string;
+  /** Shown after the title, smaller: whose settings they are. */
+  subtitle?: string;
   children: ReactNode;
 }) {
   const wide = useMediaQuery(WIDE);
@@ -163,7 +166,13 @@ export function Shell({
         {wide ? (
           <div className="app-chrome flex h-16 shrink-0 items-center gap-3 pr-3">
             <div className="flex min-w-0 max-w-[720px] flex-1">
-              {header ?? (title && <p className="chrome-title px-2 text-[22px] leading-8 text-fg">{title}</p>)}
+              {header ??
+                (title && (
+                  <p className="chrome-title flex min-w-0 items-baseline gap-3 px-2 text-[22px] leading-8 text-fg">
+                    {title}
+                    {subtitle && <span className="truncate text-sm text-muted">{subtitle}</span>}
+                  </p>
+                ))}
             </div>
             <AccountBar />
           </div>
@@ -222,16 +231,18 @@ const navItem =
 /** A link in a settings or admin sidebar, shaped like the mail sidebar's folders. */
 export function NavLink({
   to,
+  params,
   icon: Icon,
   children,
 }: {
   to: LinkProps["to"];
+  params?: LinkProps["params"];
   icon: IconComponent;
   children: string;
 }) {
   return (
     <SidebarTip label={children}>
-      <Link to={to} aria-label={children} className={navItem} activeProps={{ className: "bg-selected font-semibold" }}>
+      <Link to={to} params={params} aria-label={children} className={navItem} activeProps={{ className: "bg-selected font-semibold" }}>
         {({ isActive }) => (
           <>
             {/* Solid for the page open, as in Gmail's sidebar. */}

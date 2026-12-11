@@ -81,12 +81,17 @@ function isWebHost(config: Config, hostname: string): boolean {
   return Boolean(config.webHostname) && hostname === config.webHostname;
 }
 
+/** A mailbox's pages in the web inbox, such as /mbx_…/inbox and /mbx_…/settings/ai. */
+const MAILBOX_PAGE = /^\/mbx_[^/]+(\/|$)/;
+
 /** A file of the web inbox, with the headers every page of it gets. */
 async function serveAsset(env: HonoEnv["Bindings"], url: URL, request: Request): Promise<Response> {
-  // Every /mail/ path is the inbox app's one page. Ask for the page itself: a folder's name in
+  // A mailbox's pages were once under /mail/, as in /mail/mbx_…/inbox: links to them still work.
+  if (url.pathname.startsWith("/mail/mbx_")) return Response.redirect(new URL(url.pathname.slice("/mail".length) + url.search, url).href, 301);
+  // Every mailbox page is the inbox app's one page. Ask for the page itself: a folder's name in
   // the path (/label/City+Bank, /label/Projects%2F2026) would otherwise be redirected by the
   // assets handler to an encoding that names a different route.
-  const asset = url.pathname.startsWith("/mail/") ? new Request(new URL("/", url), request) : request;
+  const asset = MAILBOX_PAGE.test(url.pathname) ? new Request(new URL("/", url), request) : request;
   const res = await env.ASSETS.fetch(asset);
   const headers = new Headers(res.headers);
   headers.set("X-Content-Type-Options", "nosniff");

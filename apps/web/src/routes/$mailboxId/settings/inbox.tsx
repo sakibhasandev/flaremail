@@ -2,12 +2,12 @@ import { createFileRoute } from "@tanstack/react-router";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import { Radio } from "@base-ui/react/radio";
 import { CATEGORIES, type Category } from "@flaremail/api";
-import { categoryPrefs, inboxType, TAB_CATEGORIES, type CategoryPrefs } from "../../lib/display";
-import { InboxTypeOptions } from "../../components/DisplaySettings";
-import { CATEGORY_META } from "../../components/categories";
-import { Card, CheckboxControl, cx, Notice, PageHeader, Section } from "../../components/ui";
+import { categoryPrefs, inboxType, TAB_CATEGORIES, type CategoryPrefs } from "../../../lib/display";
+import { InboxTypeOptions } from "../../../components/DisplaySettings";
+import { CATEGORY_META } from "../../../components/categories";
+import { Card, CheckboxControl, cx, Notice, PageHeader, Section } from "../../../components/ui";
 
-export const Route = createFileRoute("/settings/inbox")({
+export const Route = createFileRoute("/$mailboxId/settings/inbox")({
   component: InboxSettings,
 });
 

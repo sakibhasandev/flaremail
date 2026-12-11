@@ -1,49 +1,18 @@
-import { createFileRoute, Outlet } from "@tanstack/react-router";
-import { Filter, FolderInput, Inbox, KeyRound, SlidersHorizontal, Smartphone, Sparkles, Webhook } from "../components/icons";
-import { NavLink, SectionNav, Shell } from "../components/Shell";
+import { createFileRoute, redirect } from "@tanstack/react-router";
+import { meQuery } from "../lib/queries";
+import { lastMailbox } from "../lib/prefs";
+import { SettingsLayout } from "../components/SettingsLayout";
 
+// Settings belong to a mailbox, under its ID: /settings/ai opens /mbx_…/settings/ai for the
+// mailbox in ?mailbox=, or the one last opened. Only people with no mailbox stay here, with the
+// settings that are theirs rather than a mailbox's.
 export const Route = createFileRoute("/settings")({
+  beforeLoad: async ({ context, location }) => {
+    const me = await context.queryClient.ensureQueryData(meQuery);
+    const asked = (location.search as { mailbox?: unknown }).mailbox;
+    const mailbox =
+      me.mailboxes.find((m) => m.id === asked) ?? me.mailboxes.find((m) => m.id === lastMailbox.get()) ?? me.mailboxes[0];
+    if (mailbox) throw redirect({ href: `/${mailbox.id}${location.pathname}`, replace: true });
+  },
   component: SettingsLayout,
 });
-
-function SettingsLayout() {
-  return (
-    <Shell
-      title="Settings"
-      sidebar={
-        <SectionNav label="Settings">
-          <NavLink to="/settings/general" icon={SlidersHorizontal}>
-            General
-          </NavLink>
-          <NavLink to="/settings/inbox" icon={Inbox}>
-            Inbox
-          </NavLink>
-          <NavLink to="/settings/import" icon={FolderInput}>
-            Import
-          </NavLink>
-          <NavLink to="/settings/app-passwords" icon={Smartphone}>
-            Mail apps
-          </NavLink>
-          <NavLink to="/settings/filters" icon={Filter}>
-            Sender lists
-          </NavLink>
-          <NavLink to="/settings/ai" icon={Sparkles}>
-            AI
-          </NavLink>
-          <NavLink to="/settings/api-keys" icon={KeyRound}>
-            API keys
-          </NavLink>
-          <NavLink to="/settings/webhooks" icon={Webhook}>
-            Webhooks
-          </NavLink>
-        </SectionNav>
-      }
-    >
-      <div className="pane-solid scroll-pane flex-1 bg-surface">
-        <div className="page-enter mx-auto max-w-4xl px-4 py-6 sm:px-8 sm:py-8">
-          <Outlet />
-        </div>
-      </div>
-    </Shell>
-  );
-}

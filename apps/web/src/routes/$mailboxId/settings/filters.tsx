@@ -1,32 +1,27 @@
 import { useState } from "react";
-import { createFileRoute, useNavigate } from "@tanstack/react-router";
+import { createFileRoute } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, Filter, ShieldCheck } from "../../components/icons";
+import { Ban, Filter, ShieldCheck } from "../../../components/icons";
 import type { SenderAction, SenderRule } from "@flaremail/api";
-import { api } from "../../lib/api";
-import { mbPath, sendersQuery } from "../../lib/queries";
-import { relativeTime } from "../../lib/format";
-import { MailboxPage, mailboxSearch } from "../../components/MailboxPage";
-import { Button, Card, EmptyState, ErrorBox, Field, Form, IconTile, Input, Item, ItemList, QueryList, Select, useToast } from "../../components/ui";
+import { api } from "../../../lib/api";
+import { mbPath, sendersQuery } from "../../../lib/queries";
+import { relativeTime } from "../../../lib/format";
+import { Button, Card, EmptyState, ErrorBox, Field, Form, IconTile, Input, Item, ItemList, PageHeader, QueryList, Select, useToast } from "../../../components/ui";
 
-export const Route = createFileRoute("/settings/filters")({
-  validateSearch: mailboxSearch,
+export const Route = createFileRoute("/$mailboxId/settings/filters")({
   component: SenderLists,
 });
 
 function SenderLists() {
-  const search = Route.useSearch();
-  const navigate = useNavigate();
+  const { mailboxId } = Route.useParams();
   return (
-    <MailboxPage
-      title="Sender lists"
-      description="Mail from blocked senders goes to Junk. Mail from allowed senders always reaches the Inbox, even when it fails sender checks. Use a whole domain as @example.com."
-      none="Sender lists belong to a mailbox, and you have none yet."
-      mailbox={search.mailbox}
-      onPick={(v) => void navigate({ to: "/settings/filters", search: { mailbox: v } })}
-    >
-      {(mailboxId) => <Rules key={mailboxId} mailboxId={mailboxId} />}
-    </MailboxPage>
+    <>
+      <PageHeader
+        title="Sender lists"
+        description="Mail from blocked senders goes to Junk. Mail from allowed senders always reaches the Inbox, even when it fails sender checks. Use a whole domain as @example.com."
+      />
+      <Rules key={mailboxId} mailboxId={mailboxId} />
+    </>
   );
 }
 

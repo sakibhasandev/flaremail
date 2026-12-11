@@ -85,7 +85,7 @@ interface ListSearch {
   category?: Category;
 }
 
-export const Route = createFileRoute("/mail/$mailboxId/$folder")({
+export const Route = createFileRoute("/$mailboxId/_mail/$folder")({
   validateSearch: (search: Record<string, unknown>): ListSearch => ({
     q: typeof search.q === "string" && search.q.trim() ? search.q : undefined,
     category: CATEGORIES.includes(search.category as Category) ? (search.category as Category) : undefined,
@@ -339,7 +339,7 @@ function useLoadOnIntent(mailboxId: string) {
   const qc = useQueryClient();
   const router = useRouter();
   useEffect(() => {
-    void router.loadRouteChunk(router.routesById["/mail/$mailboxId/$folder/$messageId"]);
+    void router.loadRouteChunk(router.routesById["/$mailboxId/_mail/$folder/$messageId"]);
   }, [router]);
   const timer = useRef<number | undefined>(undefined);
   useEffect(() => () => window.clearTimeout(timer.current), []);
@@ -470,11 +470,11 @@ function MessageList({
 
   const open = (m: MessageSummary) => {
     if (findFolder(folders, "drafts")?.id === m.folder_id) {
-      void navigate({ to: "/mail/$mailboxId/compose", params: { mailboxId }, search: { draft: m.id } });
+      void navigate({ to: "/$mailboxId/compose", params: { mailboxId }, search: { draft: m.id } });
       return;
     }
     void navigate({
-      to: "/mail/$mailboxId/$folder/$messageId",
+      to: "/$mailboxId/$folder/$messageId",
       params: { mailboxId, folder: folderSlug(folder), messageId: m.id },
       search: (prev) => prev,
     });
@@ -490,7 +490,7 @@ function MessageList({
       const prev = messages[openIndex - 1];
       if (prev) open(prev);
     },
-    c: () => void navigate({ to: "/mail/$mailboxId/compose", params: { mailboxId } }),
+    c: () => void navigate({ to: "/$mailboxId/compose", params: { mailboxId } }),
     x: () => {
       if (openId !== undefined) selection.toggle(openId);
     },
@@ -507,7 +507,7 @@ function MessageList({
   const applyQuery = (next: string) => {
     const query = next.trim();
     void navigate({
-      to: "/mail/$mailboxId/$folder",
+      to: "/$mailboxId/$folder",
       params: { mailboxId, folder: folderSlug(folder) },
       search: query && query !== ownQuery ? { q: query } : {},
     });
@@ -555,7 +555,7 @@ function MessageList({
             folder={folder}
             role={folder.role}
             // A message open from the folder is gone too.
-            onEmptied={() => openId !== undefined && void navigate({ to: "/mail/$mailboxId/$folder", params: { mailboxId, folder: folderSlug(folder) } })}
+            onEmptied={() => openId !== undefined && void navigate({ to: "/$mailboxId/$folder", params: { mailboxId, folder: folderSlug(folder) } })}
           />
         )}
         <ListBody folder={folder} q={q} category={category} view={view} pages={pages} renderRow={renderRow} />
@@ -1210,7 +1210,7 @@ function CategoryTabs({
         return (
           <Link
             key={c}
-            to="/mail/$mailboxId/$folder"
+            to="/$mailboxId/$folder"
             params={{ mailboxId, folder: "inbox" }}
             search={c === "primary" ? {} : { category: c }}
             aria-current={active ? "page" : undefined}

@@ -3,13 +3,14 @@
 // one and signing out, then settings, the theme and the open mailbox's storage.
 
 import { useState } from "react";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useRouterState } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Popover } from "@base-ui/react/popover";
 import type { Mailbox } from "@flaremail/api";
 import { ChevronDown, LogOut, Moon, Plus, Settings, X } from "./icons";
 import { foldersQuery, meQuery } from "../lib/queries";
-import { lastMailbox, mailboxListPreference } from "../lib/prefs";
+import { mailboxListPreference } from "../lib/prefs";
+import { useCurrentMailbox } from "../lib/currentMailbox";
 import { useTheme } from "../lib/theme";
 import { chooseLook, chooseTextBackground, useLook } from "../lib/display";
 import { formatUsage } from "../lib/format";
@@ -29,7 +30,8 @@ const iconBox = "grid size-8 shrink-0 place-items-center text-muted";
 
 export function AccountPanel() {
   const { data: me } = useSuspenseQuery(meQuery);
-  const routeMailbox = useParams({ strict: false }).mailboxId;
+  // On a mailbox's settings page, another mailbox opens at the same page; elsewhere, at its inbox.
+  const settingsPage = useRouterState({ select: (s) => s.matches[s.matches.length - 1]?.fullPath });
   const [open, setOpen] = useState(false);
   const [listOpen, setListOpen] = useState(() => mailboxListPreference.get() !== "collapsed");
   const theme = useTheme();
@@ -38,8 +40,7 @@ export function AccountPanel() {
   // Over a background, the theme is the mail panel's color: switching it keeps the background.
   const toggleTheme = () => (look === theme ? chooseLook : chooseTextBackground)(dark ? "light" : "dark");
   const email = me.user?.email ?? null;
-  // The mailbox open, or away from mail (settings, admin) the one last opened.
-  const current = me.mailboxes.find((m) => m.id === (routeMailbox ?? lastMailbox.get())) ?? me.mailboxes[0];
+  const current = useCurrentMailbox();
   const others = me.mailboxes.filter((m) => m !== current);
   const name = current?.display_name ?? email ?? "Signed in";
   const address = current?.addresses[0];
@@ -122,8 +123,9 @@ export function AccountPanel() {
                   {others.map((m) => (
                     <Link
                       key={m.id}
-                      to="/mail/$mailboxId/$folder"
-                      params={{ mailboxId: m.id, folder: "inbox" }}
+                      {...(isSettingsPage(settingsPage)
+                        ? { to: settingsPage, params: { mailboxId: m.id } }
+                        : { to: "/$mailboxId/$folder", params: { mailboxId: m.id, folder: "inbox" } })}
                       onClick={close}
                       className={cx(row, "mt-0.5 py-2.5")}
                     >
@@ -155,7 +157,11 @@ export function AccountPanel() {
             </div>
 
             <div className="mt-3 flex flex-col gap-2">
-              <Link to="/settings" onClick={close} className={pill}>
+              <Link
+                {...(current ? { to: "/$mailboxId/settings", params: { mailboxId: current.id } } : { to: "/settings" })}
+                onClick={close}
+                className={pill}
+              >
                 <span className={iconBox}>
                   <Settings className="size-5" />
                 </span>
@@ -194,6 +200,11 @@ export function AccountPanel() {
       </Popover.Portal>
     </Popover.Root>
   );
+}
+
+/** A page of a mailbox's settings, as a route's path. Not the settings' index, which only redirects. */
+function isSettingsPage<T extends string>(path: T | undefined): path is Exclude<Extract<T, `/$mailboxId/settings/${string}`>, "/$mailboxId/settings/"> {
+  return !!path?.startsWith("/$mailboxId/settings/") && path !== "/$mailboxId/settings/";
 }
 
 /** The open mailbox's storage against its quota, with a ring that fills as it does. */

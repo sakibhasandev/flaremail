@@ -2,7 +2,7 @@ import { createFileRoute } from "@tanstack/react-router";
 import { Mail } from "../../../../components/icons";
 import { EmptyState } from "../../../../components/ui";
 
-export const Route = createFileRoute("/mail/$mailboxId/$folder/")({
+export const Route = createFileRoute("/$mailboxId/_mail/$folder/")({
   component: () => (
     <EmptyState icon={<Mail className="size-10" />} title="No message selected">
       <p>Choose a message to read it.</p>
