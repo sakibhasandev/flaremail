@@ -361,8 +361,13 @@ adminRoutes.patch("/mailboxes/:mailbox", async (c) => {
   // Only admins turn AI features on: the deployment's Cloudflare account pays for them.
   if (body.ai !== undefined) set.ai = { ...aiSettings(current.ai), ...readAiChange(body.ai, "ai") };
   if (Object.keys(set).length) await db(c.env).update(mailboxes).set(set).where(eq(mailboxes.id, id));
-  // The spam filter's examples are kept only while it is on.
-  if (set.ai && !set.ai.spam_filter) await mailboxStub(c.env, id).clearSpamExamples();
+  if (set.ai) {
+    const stub = mailboxStub(c.env, id);
+    // The spam filter's examples, and what the writing model made, are kept only while their feature is on.
+    if (!set.ai.spam_filter) await stub.clearSpamExamples();
+    const off = [...(set.ai.summaries ? [] : (["summary"] as const)), ...(set.ai.writing_help ? [] : (["replies"] as const))];
+    if (off.length) await stub.clearAiAnswers(off);
+  }
   if (body.user_ids !== undefined) {
     const userIds = stringArray(body.user_ids, "user_ids");
     for (const u of userIds) if (!(await getUser(db(c.env), u))) throw badRequest(`User ${u} does not exist.`);

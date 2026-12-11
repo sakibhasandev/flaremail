@@ -36,7 +36,7 @@ A deployment-scoped key with `manage` acts as the owner.
 - Times are milliseconds since the Unix epoch, UTC.
 - IDs are strings with a prefix (`mbx_…`, `dom_…`, `usr_…`, `msg_…`), except folders and sent-message records (`outbound_id`), which are integers within their mailbox. A message keeps its `id` when it moves to another folder; its IMAP `uid` changes. A copy gets a new `id`.
 - Lists return `Page<T>`: `{ "items": [...], "next_cursor": "…" | null }`. The message list and sent mail (`…/outbound`) are paged: pass `?cursor=` to continue, and `limit` defaults to 50, at most 500, unless an endpoint says otherwise. The others return everything in one page, with `next_cursor: null`.
-- Errors return `{ "error": { "code": "…", "message": "…" } }` with a matching HTTP status. Codes: `bad_request` 400, `unauthorized` 401, `forbidden` 403, `not_found` 404, `conflict` 409, `payload_too_large` 413, `sender_not_allowed` 403, `recipient_suppressed` 422, `mailbox_full` 507, `rate_limited` and `send_limit_reached` and `cloudflare_limit_reached` 429, `sending_failed`, `connection_failed` and `cloudflare_api_error` 502, `not_configured` 503, `internal` 500.
+- Errors return `{ "error": { "code": "…", "message": "…" } }` with a matching HTTP status. Codes: `bad_request` 400, `unauthorized` 401, `forbidden` 403, `not_found` 404, `conflict` 409, `payload_too_large` 413, `sender_not_allowed` 403, `recipient_suppressed` 422, `mailbox_full` 507, `rate_limited` and `send_limit_reached` and `cloudflare_limit_reached` 429, `sending_failed`, `connection_failed` and `cloudflare_api_error` 502, `not_configured` and `ai_unavailable` 503, `internal` 500.
 - A folder in a path or `?folder=` is either its numeric ID or its role: `inbox`, `drafts`, `sent`, `archive`, `junk`, `trash`.
 - Each message has a `category`, chosen from its header when it is stored (or by the mailbox's smart tabs, when they are on and the header says nothing), as in Gmail's inbox tabs: `social`, `promotions`, `updates`, `forums`, `purchases`, or `null` for mail in none, such as personal mail. The inbox folder carries `categories`: message and unread counts for each category that has mail. The batch action `categorize` moves messages to another category, as dragging onto an inbox tab does.
 - Messages are limited to 25 MiB and 50 recipients.
@@ -136,7 +136,11 @@ Each mailbox's AI features run on Workers AI in the deployment's own Cloudflare 
 
 | Method and path | Needs | Purpose |
 | --- | --- | --- |
-| `GET …/ai` | read | `MailboxAiSettings`: `{ "spam_filter": false, "smart_tabs": false }`. Also in `Mailbox.ai`. |
+| `GET …/ai` | read | `MailboxAiSettings`: `{ "spam_filter": false, "smart_tabs": false, "summaries": false, "writing_help": false }`. Also in `Mailbox.ai`. |
+| `POST …/threads/{thread}/summary` | read | `ThreadSummary`: two to four `bullets` on a conversation, and the `message_ids` they cover. Needs `summaries`. `?tz=` names the time zone dates are shown to the model in. |
+| `GET …/threads/{thread}/summary` | read | The summary made since the conversation last changed, or `404`. Never calls the model. Needs `summaries`. |
+| `POST …/messages/{id}/replies` | read | `SuggestedReplies`: up to three short `replies`, or none for mail that does not call for one. Needs `writing_help`. |
+| `POST …/assist` | read | `{ "action": "draft" \| "shorter" \| "formal" \| "friendly" \| "proofread", "text": "…", "reply_to"?: "msg_…" }` → `AssistResult` with the new `text`. Needs `writing_help`. |
 
 The spam filter (`spam_filter`) checks arriving mail from senders the mailbox does not know. It skips mail that a sender list or failed authentication already decides, mail from addresses the mailbox has sent to (through flaremail, or in Sent), replies to the mailbox's own mail, and retried deliveries, and it never checks imports, drafts, Sent copies or IMAP `APPEND`. For each message it checks, it sends the model the sender, Reply-To, subject, Cloudflare's authentication results, whether there is a `List-Unsubscribe` header, the hosts of up to 20 links, up to 5 attachment names and up to 3,000 characters of text, and gets a probability for each of `legitimate`, `spam`, `phishing` and `scam`:
 
@@ -151,6 +155,14 @@ An allowed sender always reaches the Inbox, so allowing a sender (the web inbox'
 While the filter is on, the mailbox keeps examples of spam and of good mail for it to learn from. A message becomes an example of spam when it is moved into Junk or gets `$Junk`, and of good mail when it is moved out of Junk (except to Trash) or gets `$NotJunk`, through the API or a mail app alike. A job on the queue then embeds its sender, subject and first 2,000 characters with `@cf/baai/bge-m3`. The mailbox keeps the newest 500 of each, after their messages are deleted too, and deletes them all when the filter is turned off. The filter does not use them yet ([ai-features.md, 4.2](ai-features.md#42-learning-from-report-spam-and-not-junk)).
 
 Smart tabs (`smart_tabs`) sort arriving mail that the header rules leave in Primary into a tab. They skip mail the header rules already sort, mail from addresses the mailbox has sent to, replies to the mailbox's own mail, mail that goes to Junk because of a block rule or failed authentication, and retried deliveries. The model sees what the spam filter sees, in the same request when both are on, and gives a probability for each of `primary`, `promotions`, `social`, `updates`, `forums` and `purchases`. The message goes in the likeliest tab when that is a category with 0.8 or more (`applied: true`); otherwise it stays in Primary. When Workers AI fails, the message is delivered as if smart tabs were off.
+
+Summaries (`summaries`) and writing help (`writing_help`) run only when asked, with `@cf/google/gemma-4-26b-a4b-it`. With either off for the mailbox, its endpoints answer `403`; when Workers AI fails or is slow (25 seconds for a summary, 20 for replies, 40 for `assist`), they answer `503` with the code `ai_unavailable`, and nothing is kept.
+
+- A summary reads the conversation's newest 30 messages outside Junk, Trash and Drafts, without the earlier mail each quotes, up to about 24,000 characters, newest first. It is kept until the conversation changes, so asking again returns it without calling the model, and deleted when a message it covers is deleted, after 30 days, or when `summaries` is turned off.
+- Suggested replies read the message and the two before it in its conversation, and are kept with the message until it is deleted, for 30 days, or until `writing_help` is turned off.
+- `assist` reads `text` (plain, up to 20,000 characters) and, with `reply_to`, the message being answered. `draft` turns notes into a message; `shorter`, `formal` and `friendly` rewrite it; `proofread` fixes only spelling, grammar and punctuation. Nothing is kept.
+
+Mail goes to the model marked as written by its sender, with instructions to treat it as data, and what the model writes is only ever shown or returned: nothing is sent, saved or acted on unless someone does it.
 
 ### Importing mail
 

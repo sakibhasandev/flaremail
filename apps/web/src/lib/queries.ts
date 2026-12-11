@@ -25,12 +25,14 @@ import type {
   ProxyUpdateStatus,
   SenderRule,
   SetupStatus,
+  SuggestedReplies,
+  ThreadSummary,
   UpdateStatus,
   User,
   Webhook,
 } from "@flaremail/api";
 import { CATEGORIES, type Category } from "@flaremail/api";
-import { api } from "./api";
+import { api, ApiError } from "./api";
 import { STARRED } from "./format";
 import { setDeploymentDefaults, type InboxType } from "./display";
 
@@ -196,6 +198,44 @@ export const threadQuery = (mb: string, threadId: string) =>
   queryOptions({
     queryKey: [...keys.messages(mb), "thread", threadId] as const,
     queryFn: () => fetchThread(mb, threadId),
+  });
+
+/** The browser's time zone, which dates are shown to the writing model in. */
+const timeZone = () => Intl.DateTimeFormat().resolvedOptions().timeZone;
+
+/**
+ * A conversation's summary, if one was made since it last changed; null otherwise. Reading it
+ * never calls the model. It sits under the mailbox's key, so a change to the mailbox reads it again.
+ */
+export const threadSummaryQuery = (mb: string, threadId: string) =>
+  queryOptions({
+    queryKey: [...keys.mailbox(mb), "summary", threadId] as const,
+    queryFn: async () => {
+      try {
+        return await api<ThreadSummary>(`${mbPath(mb)}/threads/${encodeURIComponent(threadId)}/summary`);
+      } catch (err) {
+        if (err instanceof ApiError && err.status === 404) return null;
+        throw err;
+      }
+    },
+    retry: false,
+  });
+
+/** Summarizes a conversation, or returns the summary made since it last changed. */
+export const summarizeThread = (mb: string, threadId: string) =>
+  api<ThreadSummary>(`${mbPath(mb)}/threads/${encodeURIComponent(threadId)}/summary`, { method: "POST", query: { tz: timeZone() } });
+
+/**
+ * Short replies to a message. The server makes them once and keeps them with the message,
+ * so they never go stale; the key is outside the mailbox's, which live updates read again.
+ */
+export const suggestedRepliesQuery = (mb: string, id: string) =>
+  queryOptions({
+    queryKey: ["ai", mb, "replies", id] as const,
+    queryFn: () => api<SuggestedReplies>(`${mbPath(mb)}/messages/${encodeURIComponent(id)}/replies`, { method: "POST", query: { tz: timeZone() } }),
+    staleTime: Infinity,
+    gcTime: 30 * 60_000,
+    retry: false,
   });
 
 export const mailboxDetailQuery = (mb: string) =>

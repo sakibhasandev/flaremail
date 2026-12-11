@@ -11,6 +11,7 @@ export const Route = createFileRoute("/mail/$mailboxId/compose")({
     forward: messageId(s.forward),
     draft: messageId(s.draft),
     to: typeof s.to === "string" ? s.to : undefined,
+    text: typeof s.text === "string" && s.text.trim() ? s.text.slice(0, 1000) : undefined,
   }),
   component: LaunchCompose,
 });

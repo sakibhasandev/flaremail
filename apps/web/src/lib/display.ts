@@ -151,6 +151,14 @@ export const paneSize = pref<Record<Exclude<ReadingPane, "none">, number>>("flar
 /** Whether the sidebar's More is open, showing the folders Gmail keeps under it. */
 export const sidebarMore = pref<boolean>("flaremail:sidebar-more", () => false, (raw) => (raw === "true" ? true : raw === "false" ? false : undefined));
 
+/**
+ * Whether messages show replies the writing model suggests, when the mailbox has writing
+ * help on. Suggestions are made as a message opens, so each person can turn them off here.
+ */
+export const suggestedReplies = pref<boolean>("flaremail:suggested-replies", () => true, (raw) =>
+  raw === "true" ? true : raw === "false" ? false : undefined,
+);
+
 // ---------------------------------------------------------------- inbox type
 
 export type InboxType = "default" | "unread" | "starred";

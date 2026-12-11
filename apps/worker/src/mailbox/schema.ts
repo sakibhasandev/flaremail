@@ -8,6 +8,7 @@
 import { sql } from "drizzle-orm";
 import { customType, index, integer, primaryKey, sqliteTable, text, unique } from "drizzle-orm/sqlite-core";
 import type { Category, DeliveryStatus, FolderRole, MessageAi, SenderAction } from "@flaremail/api";
+import type { AiAnswerContent } from "./types";
 
 /** Counters and markers: modseq, storage_bytes, tombstone_floor and the like. */
 export const meta = sqliteTable("meta", {
@@ -136,6 +137,26 @@ export const spamExamples = sqliteTable("spam_examples", {
   model: text(),
   vector: float32Blob(),
 });
+
+/**
+ * What the writing model made for someone who asked (docs/ai-features.md, 4.5 and 4.6):
+ * a conversation's `summary`, keyed by thread ID, and a message's suggested `replies`,
+ * keyed by message ID. `covers` names the messages it was made from (their `seq`s), so
+ * a summary is made again once the conversation changes. Deleting a message deletes
+ * what was made from it; the daily alarm deletes what is older than 30 days, and
+ * turning the feature off deletes it all.
+ */
+export const aiAnswers = sqliteTable(
+  "ai_answers",
+  {
+    kind: text().$type<"summary" | "replies">().notNull(),
+    key: text().notNull(),
+    covers: text().notNull(),
+    content: text({ mode: "json" }).$type<AiAnswerContent>().notNull(),
+    created_at: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.kind, t.key] }), index("ai_answers_created").on(t.created_at)],
+);
 
 export const senderRules = sqliteTable("sender_rules", {
   pattern: text().primaryKey(),

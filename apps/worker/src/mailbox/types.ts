@@ -159,3 +159,23 @@ export type DeliveryEventResult =
       notify_failure: boolean;
       original_message_id: string | null;
     };
+
+/** A message as the writing model reads it, for summaries and writing help (docs/ai-features.md, 4.5 and 4.6). */
+export interface AiSourceMessage {
+  id: string;
+  /** Its place in the order messages were stored, which names it in what a summary covers. */
+  seq: number;
+  from: EmailAddress | null;
+  to: EmailAddress[];
+  cc: EmailAddress[];
+  /** When it was written, or else when it arrived. */
+  date: number;
+  subject: string;
+  /** Its text, from the search index, cut short. */
+  body: string;
+}
+
+export type AiAnswerKind = "summary" | "replies";
+
+/** What the writing model made, as kept: a summary's bullets and the messages they cover, or suggested replies. */
+export type AiAnswerContent = { bullets: string[]; message_ids: string[] } | { replies: string[] };

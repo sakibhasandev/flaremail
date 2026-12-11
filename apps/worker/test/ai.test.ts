@@ -206,7 +206,7 @@ describe("the spam filter", () => {
   });
 
   it("is off until turned on, and then checks nothing", async () => {
-    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false });
+    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false, summaries: false, writing_help: false });
     const ai = standIn(() => classifierOutput(PHISHING));
     await deliver(textMessage({ subject: "filter off" }), "eve@sender.test", "alice@example.com", ai.bindings);
     expect(ai.calls).toHaveLength(0);
@@ -225,35 +225,35 @@ describe("the spam filter", () => {
         body: { label: "user", scope_type: "mailbox", scope_id: mailbox.id, permissions: ["read", "send", "manage"] },
       }),
     );
-    expect(await json(api(user.key, `${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false });
+    expect(await json(api(user.key, `${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false, summaries: false, writing_help: false });
     expect((await api(user.key, mb(), { method: "PATCH", body: { ai: { spam_filter: true } } })).status).toBe(404);
     expect((await api(user.key, `${mb()}/ai`, { method: "PATCH", body: { spam_filter: true } })).status).toBe(404);
-    expect(await json(api(user.key, `${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false });
+    expect(await json(api(user.key, `${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false, summaries: false, writing_help: false });
 
-    expect(await setFilter(true)).toEqual({ spam_filter: true, smart_tabs: false });
-    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: true, smart_tabs: false });
+    expect(await setFilter(true)).toEqual({ spam_filter: true, smart_tabs: false, summaries: false, writing_help: false });
+    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: true, smart_tabs: false, summaries: false, writing_help: false });
     const me = await json<Me>(web("/v1/me"));
-    expect(me.mailboxes.find((m) => m.id === mailbox.id)?.ai).toEqual({ spam_filter: true, smart_tabs: false });
+    expect(me.mailboxes.find((m) => m.id === mailbox.id)?.ai).toEqual({ spam_filter: true, smart_tabs: false, summaries: false, writing_help: false });
     // A change that leaves AI out keeps it.
-    expect((await json<Mailbox>(web(mb(), { method: "PATCH", body: { display_name: "Alice" } }))).ai).toEqual({ spam_filter: true, smart_tabs: false });
+    expect((await json<Mailbox>(web(mb(), { method: "PATCH", body: { display_name: "Alice" } }))).ai).toEqual({ spam_filter: true, smart_tabs: false, summaries: false, writing_help: false });
   });
 
   it("starts new mailboxes with the deployment's default, which the owner sets", async () => {
     expect((await web("/v1/defaults", { method: "PUT", body: { mailbox_ai: { tabs: true } } })).status).toBe(400);
-    expect((await json<DeploymentDefaults>(web("/v1/defaults"))).mailbox_ai).toEqual({ spam_filter: false, smart_tabs: false });
+    expect((await json<DeploymentDefaults>(web("/v1/defaults"))).mailbox_ai).toEqual({ spam_filter: false, smart_tabs: false, summaries: false, writing_help: false });
     const me = await json<Me>(web("/v1/me"));
     const create = (local: string, ai?: object) =>
       json<Mailbox>(
         web("/v1/mailboxes", { method: "POST", body: { display_name: local, address: `${local}@example.com`, user_ids: [me.user!.id], ai } }),
       );
     const dora = await create("dora");
-    expect(dora.ai).toEqual({ spam_filter: false, smart_tabs: false });
-    expect((await create("erin", { spam_filter: true })).ai).toEqual({ spam_filter: true, smart_tabs: false });
+    expect(dora.ai).toEqual({ spam_filter: false, smart_tabs: false, summaries: false, writing_help: false });
+    expect((await create("erin", { spam_filter: true })).ai).toEqual({ spam_filter: true, smart_tabs: false, summaries: false, writing_help: false });
     await json(web("/v1/defaults", { method: "PUT", body: { mailbox_ai: { spam_filter: true } } }));
-    expect((await create("fred")).ai).toEqual({ spam_filter: true, smart_tabs: false });
-    expect((await create("gina", { spam_filter: false })).ai).toEqual({ spam_filter: false, smart_tabs: false });
+    expect((await create("fred")).ai).toEqual({ spam_filter: true, smart_tabs: false, summaries: false, writing_help: false });
+    expect((await create("gina", { spam_filter: false })).ai).toEqual({ spam_filter: false, smart_tabs: false, summaries: false, writing_help: false });
     // Mailboxes made before keep their setting.
-    expect(await json(web(`/v1/mailboxes/${dora.id}/ai`))).toEqual({ spam_filter: false, smart_tabs: false });
+    expect(await json(web(`/v1/mailboxes/${dora.id}/ai`))).toEqual({ spam_filter: false, smart_tabs: false, summaries: false, writing_help: false });
     await json(web("/v1/defaults", { method: "PUT", body: { mailbox_ai: { spam_filter: false } } }));
   });
 
@@ -451,13 +451,13 @@ describe("smart tabs", () => {
   });
 
   it("is off until an admin turns it on", async () => {
-    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false });
+    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false, summaries: false, writing_help: false });
     const ai = standIn(answering({ tab: tabProbabilities("promotions", 0.95) }));
     await deliver(textMessage({ to: "tina@example.com", subject: "tabs off" }), "shop@store.test", "tina@example.com", ai.bindings);
     expect(ai.calls).toHaveLength(0);
     expect((await find("tabs off"))?.category).toBeNull();
     expect((await web(mb(), { method: "PATCH", body: { ai: { smart_tabs: "yes" } } })).status).toBe(400);
-    expect(await setAi({ smart_tabs: true })).toEqual({ spam_filter: false, smart_tabs: true });
+    expect(await setAi({ smart_tabs: true })).toEqual({ spam_filter: false, smart_tabs: true, summaries: false, writing_help: false });
   });
 
   it("sorts mail the header rules leave in Primary, when the model is sure", async () => {

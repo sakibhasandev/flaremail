@@ -28,6 +28,7 @@ export type ErrorCode =
   | "cloudflare_api_error"
   | "connection_failed"
   | "not_configured"
+  | "ai_unavailable"
   | "internal";
 
 export interface ApiErrorBody {
@@ -798,6 +799,17 @@ export interface MailboxAiSettings {
    * mailbox does not know, into an inbox tab when the model is sure of one.
    */
   smart_tabs: boolean;
+  /**
+   * Summarizes a conversation in a few bullets when someone asks, with
+   * `POST /v1/mailboxes/{mailbox}/threads/{thread}/summary`. Nothing is sent to a
+   * model until then.
+   */
+  summaries: boolean;
+  /**
+   * Suggests short replies to a message, and drafts or rewrites what someone is
+   * writing, when they ask. Nothing it writes is sent or saved without them.
+   */
+  writing_help: boolean;
 }
 
 /** Turns features on or off; those left out keep their setting. */
@@ -834,6 +846,47 @@ export interface SmartTabsResult {
    * probability of 0.8 or more. Otherwise the message stayed in Primary.
    */
   applied: boolean;
+}
+
+/**
+ * `POST …/threads/{thread}/summary`: a conversation in a few bullets, made by Workers AI from the
+ * text of its messages outside Junk, Trash and Drafts. Kept until the conversation changes, so
+ * asking again returns the same summary without calling the model.
+ */
+export interface ThreadSummary {
+  thread_id: string;
+  /** Two to four sentences: what the conversation is about, what was decided, and what is left to do and by when. Plain text. */
+  bullets: string[];
+  /** The messages it covers, oldest first. */
+  message_ids: Id[];
+  created_at: Millis;
+}
+
+/** `POST …/messages/{id}/replies`: short replies to a message, for someone to start a reply with. */
+export interface SuggestedReplies {
+  /** Up to three, each a sentence or two of plain text. Empty when the message does not call for a reply. */
+  replies: string[];
+}
+
+/** What `POST /v1/mailboxes/{mailbox}/assist` does with the text. */
+export type AssistAction = "draft" | "shorter" | "formal" | "friendly" | "proofread";
+export const ASSIST_ACTIONS: readonly AssistAction[] = ["draft", "shorter", "formal", "friendly", "proofread"];
+
+export interface AssistRequest {
+  /**
+   * `draft` turns notes into a whole message; `shorter`, `formal` and `friendly` rewrite it;
+   * `proofread` fixes spelling, grammar and punctuation and changes nothing else.
+   */
+  action: AssistAction;
+  /** What the person wrote, as plain text. Up to 20,000 characters. */
+  text: string;
+  /** The message being answered, which the model reads for context. */
+  reply_to?: Id;
+}
+
+export interface AssistResult {
+  /** The new text, plain. Nothing is sent or saved. */
+  text: string;
 }
 
 /** What a mailbox's AI features worked out about a message when it arrived. Only the features that ran are present. */
@@ -1131,7 +1184,7 @@ export const DEFAULT_DEPLOYMENT_DEFAULTS: DeploymentDefaults = {
   show_images: true,
   mailbox_quota_bytes: null,
   mailbox_daily_send_limit: 500,
-  mailbox_ai: { spam_filter: false, smart_tabs: false },
+  mailbox_ai: { spam_filter: false, smart_tabs: false, summaries: false, writing_help: false },
 };
 
 // ---------------------------------------------------------------- onboarding

@@ -4,7 +4,7 @@
 import type { AttachmentInfo, EmailAddress, Mailbox, MessageDetail } from "@flaremail/api";
 import { request } from "./api";
 import { formatAddressList } from "./format";
-import { forwardQuote, replyQuote, splitDraft } from "./richtext";
+import { forwardQuote, replyQuote, splitDraft, textToHtml } from "./richtext";
 
 export interface ComposeAttachment {
   key: string;
@@ -54,7 +54,8 @@ function receivingAddress(m: MessageDetail, mailbox: Mailbox): string {
   return mailbox.addresses[0] ?? "";
 }
 
-export function replyState(m: MessageDetail, mailbox: Mailbox, all: boolean): ComposeState {
+/** A reply to `m`, starting with `text` when given, such as a suggested reply. */
+export function replyState(m: MessageDetail, mailbox: Mailbox, all: boolean, text?: string): ComposeState {
   const mine = new Set(mailbox.addresses.map((a) => a.toLowerCase()));
   const isMine = (a: EmailAddress) => mine.has(a.address.toLowerCase());
   // Replying to a message you sent continues to its recipients.
@@ -78,7 +79,7 @@ export function replyState(m: MessageDetail, mailbox: Mailbox, all: boolean): Co
     cc: formatAddressList(cc),
     bcc: "",
     subject: prefixed(m.subject, "Re"),
-    html: EMPTY_LINE,
+    html: text ? `<div>${textToHtml(text)}</div>${EMPTY_LINE}` : EMPTY_LINE,
     quote: replyQuote(m),
     attachments: [],
     inReplyTo: m.message_id ?? undefined,

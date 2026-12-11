@@ -4,7 +4,7 @@
 
 import { useId, type ComponentType } from "react";
 import type { MailboxAiSettings } from "@flaremail/api";
-import { Inbox, ShieldAlert } from "./icons";
+import { Inbox, PenLine, ShieldAlert, Sparkles } from "./icons";
 import { cx, Switch } from "./ui";
 
 export interface AiFeature {
@@ -29,6 +29,20 @@ export const AI_FEATURES: AiFeature[] = [
     icon: Inbox,
     summary:
       "Sorts new mail from senders the mailbox does not know into Promotions, Social, Updates, Forums or Purchases when the header alone does not say. About $0.02 per 1,000 messages sorted, or $0.01 with the spam filter on.",
+  },
+  {
+    key: "summaries",
+    title: "Conversation summaries",
+    icon: Sparkles,
+    summary:
+      "Summarizes a conversation in a few bullets when someone clicks Summarize, and keeps the summary until the conversation changes. About $0.10 to $0.80 per 1,000 summaries, by length.",
+  },
+  {
+    key: "writing_help",
+    title: "Writing help",
+    icon: PenLine,
+    summary:
+      "Suggests short replies under messages people open, and drafts or rewrites what they write when they ask. Nothing is sent without them. About $0.05 to $0.20 per 1,000 messages opened, and as much per 1,000 rewrites.",
   },
 ];
 

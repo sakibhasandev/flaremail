@@ -1,7 +1,10 @@
-// A mailbox's mail: folders, messages, drafts, sending, live updates, sender lists, AI settings.
+// A mailbox's mail: folders, messages, drafts, sending, live updates, sender lists, AI settings,
+// thread summaries and writing help.
 
 import { Hono } from "hono";
 import type {
+  AssistRequest,
+  AssistResult,
   BatchRequest,
   CreateFolderRequest,
   CreateSenderRuleRequest,
@@ -11,14 +14,20 @@ import type {
   MessageDetail,
   SaveDraftRequest,
   SendRequest,
+  SuggestedReplies,
+  ThreadSummary,
   UpdateFolderRequest,
   UpdateMessageRequest,
 } from "@flaremail/api";
+import { ASSIST_ACTIONS } from "@flaremail/api";
 import { CATEGORIES, MAX_MESSAGE_BYTES, UNSUBSCRIBED_KEYWORD, type Category, type UnsubscribeInfo, type UnsubscribeResult } from "@flaremail/api";
 import { mailboxStub } from "../../env";
 import { requireMailbox, type MailboxNeed } from "../../auth/context";
 import { mailboxAddresses, type MailboxRow } from "../../directory/directory";
 import { aiSettings } from "../../ai/settings";
+import { summarize } from "../../ai/summary";
+import { assist, MAX_ASSIST_TEXT, suggestReplies } from "../../ai/writing";
+import type { Reader } from "../../ai/write";
 import { db } from "../../directory/db";
 import { normalizeAddress, splitAddress } from "../../lib/address";
 import { base64Decode } from "../../lib/crypto";
@@ -30,7 +39,7 @@ import { deleteUnreferenced, indexMessage, putRaw } from "../../mail/ingest";
 import { parseHeaderFields, type HeaderField } from "../../mail/mime";
 import { sendFields, sendRaw } from "../../mail/send";
 import { findUnsubscribe, parseMailto, postOneClick } from "../../mail/unsubscribe";
-import type { BatchOptions, FolderRef } from "../../mailbox/types";
+import type { AiAnswerContent, AiSourceMessage, BatchOptions, FolderRef } from "../../mailbox/types";
 import type { MessageFilter } from "../../mailbox/mailbox";
 import { intParam, optionalInt, readJson, requireString, type Ctx, type HonoEnv } from "../util";
 
@@ -493,4 +502,95 @@ mailRoutes.delete("/mailboxes/:mailbox/senders/:pattern", async (c) => {
 mailRoutes.get("/mailboxes/:mailbox/ai", async (c) => {
   const { mailbox } = await open(c, "read");
   return c.json(aiSettings(mailbox.ai));
+});
+
+// ---------------------------------------------------------------- summaries and writing help
+
+const AI_OFF = {
+  summaries: "Thread summaries are off for this mailbox. An admin can turn them on in Admin → Mailboxes.",
+  writing_help: "Writing help is off for this mailbox. An admin can turn it on in Admin → Mailboxes.",
+} as const;
+
+/** Opens the mailbox for an AI feature, which must be on for it. */
+async function openAi(c: Ctx, feature: keyof typeof AI_OFF) {
+  const opened = await open(c, "read");
+  if (!aiSettings(opened.mailbox.ai)[feature]) throw forbidden(AI_OFF[feature]);
+  return opened;
+}
+
+/** Who "you" is when the model reads the mailbox's mail, with dates in the `tz` the request names. */
+async function readerOf(c: Ctx, mailbox: MailboxRow): Promise<Reader> {
+  const addresses = (await mailboxAddresses(db(c.env), [mailbox.id])).get(mailbox.id) ?? [];
+  return { name: mailbox.display_name, addresses: addresses.map((a) => a.toLowerCase()), timeZone: timeZoneParam(c.req.query("tz")) };
+}
+
+const aiUnavailable = () => new ApiError(503, "ai_unavailable", "Workers AI did not answer. Try again in a moment.");
+
+/** The most messages of a conversation a summary reads: the newest. */
+const SUMMARY_MESSAGES = 30;
+/** Earlier messages of the conversation the model reads before the one to reply to. */
+const REPLY_CONTEXT = 2;
+
+const covers = (sources: Pick<AiSourceMessage, "seq">[]) => sources.map((m) => m.seq).join(",");
+
+function storedSummary(threadId: string, kept: { content: AiAnswerContent; created_at: number }): ThreadSummary {
+  const content = "bullets" in kept.content ? kept.content : { bullets: [], message_ids: [] };
+  return { thread_id: threadId, bullets: content.bullets, message_ids: content.message_ids, created_at: kept.created_at };
+}
+
+/** The conversation's summary, if one was made since it last changed. */
+mailRoutes.get("/mailboxes/:mailbox/threads/:thread/summary", async (c) => {
+  const { stub } = await openAi(c, "summaries");
+  const threadId = requireString(c.req.param("thread"), "thread", 64);
+  const now = await stub.aiThreadCovers(threadId, SUMMARY_MESSAGES);
+  if (!now) throw notFound("Conversation");
+  const kept = await stub.aiAnswer("summary", threadId, now);
+  if (!kept) throw notFound("Summary");
+  return c.json(storedSummary(threadId, kept));
+});
+
+/** Summarizes the conversation, or returns the summary made since it last changed. */
+mailRoutes.post("/mailboxes/:mailbox/threads/:thread/summary", async (c) => {
+  const { mailbox, stub } = await openAi(c, "summaries");
+  const threadId = requireString(c.req.param("thread"), "thread", 64);
+  const sources = await stub.aiThread(threadId, SUMMARY_MESSAGES);
+  if (!sources.length) throw notFound("Conversation");
+  const kept = await stub.aiAnswer("summary", threadId, covers(sources));
+  if (kept) return c.json(storedSummary(threadId, kept));
+  const made = await summarize(c.env, sources, await readerOf(c, mailbox), c.req.raw.signal);
+  if (!made) throw aiUnavailable();
+  const createdAt = await stub.saveAiAnswer("summary", threadId, covers(sources), made);
+  return c.json({ thread_id: threadId, ...made, created_at: createdAt } satisfies ThreadSummary);
+});
+
+/** Short replies to a message, made once and kept with it. */
+mailRoutes.post("/mailboxes/:mailbox/messages/:id/replies", async (c) => {
+  const { mailbox, stub } = await openAi(c, "writing_help");
+  const id = c.req.param("id")!;
+  const sources = await stub.aiMessage(id, REPLY_CONTEXT);
+  const message = sources.at(-1);
+  if (!message) throw notFound("Message");
+  const kept = await stub.aiAnswer("replies", id, String(message.seq));
+  if (kept && "replies" in kept.content) return c.json({ replies: kept.content.replies } satisfies SuggestedReplies);
+  const replies = await suggestReplies(c.env, sources, await readerOf(c, mailbox), c.req.raw.signal);
+  if (!replies) throw aiUnavailable();
+  await stub.saveAiAnswer("replies", id, String(message.seq), { replies });
+  return c.json({ replies } satisfies SuggestedReplies);
+});
+
+/** Drafts or rewrites what someone is writing. Nothing is sent or saved. */
+mailRoutes.post("/mailboxes/:mailbox/assist", async (c) => {
+  const body = await readJson<AssistRequest>(c);
+  const { mailbox, stub } = await openAi(c, "writing_help");
+  if (!ASSIST_ACTIONS.includes(body.action)) throw badRequest(`action must be one of ${ASSIST_ACTIONS.join(", ")}.`);
+  if (typeof body.text !== "string" || !body.text.trim()) throw badRequest("text is required.");
+  if (body.text.length > MAX_ASSIST_TEXT) throw badRequest(`text can be at most ${MAX_ASSIST_TEXT.toLocaleString("en-US")} characters.`);
+  let answering: AiSourceMessage[] = [];
+  if (body.reply_to !== undefined) {
+    answering = await stub.aiMessage(requireString(body.reply_to, "reply_to", 64), 0);
+    if (!answering.length) throw notFound("Message");
+  }
+  const text = await assist(c.env, { action: body.action, text: body.text, answering }, await readerOf(c, mailbox), c.req.raw.signal);
+  if (!text) throw aiUnavailable();
+  return c.json({ text } satisfies AssistResult);
 });

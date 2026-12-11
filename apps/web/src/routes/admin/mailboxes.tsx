@@ -80,6 +80,8 @@ function Mailboxes() {
                   m.quota_bytes ? `${formatBytes(m.quota_bytes)} quota` : null,
                   m.ai.spam_filter ? "Spam filter on" : null,
                   m.ai.smart_tabs ? "Smart tabs on" : null,
+                  m.ai.summaries ? "Summaries on" : null,
+                  m.ai.writing_help ? "Writing help on" : null,
                 ]}
               />
             ))}

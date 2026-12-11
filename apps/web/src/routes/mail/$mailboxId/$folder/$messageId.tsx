@@ -25,8 +25,10 @@ import {
   Reply,
   ReplyAll,
   ShieldAlert,
+  Sparkles,
   Star,
   Trash2,
+  X,
 } from "../../../../components/icons";
 import {
   UNSUBSCRIBED_KEYWORD,
@@ -40,6 +42,7 @@ import {
   type SpamVerdict,
 } from "@flaremail/api";
 import {
+  aiSettingsQuery,
   foldersQuery,
   keepInPlace,
   meQuery,
@@ -48,13 +51,16 @@ import {
   messageQuery,
   pinAt,
   sendersQuery,
+  suggestedRepliesQuery,
+  summarizeThread,
   threadQuery,
+  threadSummaryQuery,
   viewLists,
   type ListParams,
   type PagerPin,
 } from "../../../../lib/queries";
 import { listCounts, lookAtOpen, type Looked } from "../../../../lib/conversations";
-import { categoryPrefs, inboxType as inboxTypePref, TAB_CATEGORIES } from "../../../../lib/display";
+import { categoryPrefs, inboxType as inboxTypePref, suggestedReplies as suggestedRepliesPref, TAB_CATEGORIES } from "../../../../lib/display";
 import { useMessageActions, type MessageActions } from "../../../../lib/actions";
 import { api } from "../../../../lib/api";
 import { displayName, findFolder, formatBytes, fullDate, hasFlag, listDate, folderLabel, folderSlug } from "../../../../lib/format";
@@ -225,12 +231,13 @@ function OpenMessage({
   const ids = [m.id, ...inFolder.map((t) => t.id).filter((x) => x !== m.id)];
   useMarkRead(m, inFolder, actions, { message: !message.isFetching, thread: thread.isSuccess && !thread.isFetching });
 
-  const compose = (mode: ComposeMode) =>
+  const compose = (mode: ComposeMode, text?: string) =>
     void navigate({
       to: "/mail/$mailboxId/compose",
       params: { mailboxId },
-      search: mode === "forward" ? { forward: m.id } : { reply: m.id, all: mode === "all" ? true : undefined },
+      search: mode === "forward" ? { forward: m.id } : { reply: m.id, all: mode === "all" ? true : undefined, text },
     });
+  const suggest = useSuggestReplies(mailboxId, m, folder, thread.data);
 
   useHotkeys({
     r: () => compose("reply"),
@@ -266,7 +273,7 @@ function OpenMessage({
             />
           </HighlightSearch>
         </div>
-        <ReplyBar message={m} compose={compose} />
+        <ReplyBar mailboxId={mailboxId} message={m} compose={compose} suggest={suggest} />
       </div>
     </div>
   );
@@ -439,15 +446,71 @@ function ReaderToolbar({
   );
 }
 
-/** Under the open message: Reply, Reply all when it went to others too, and Forward. */
-function ReplyBar({ message: m, compose }: { message: MessageDetail; compose: (mode: ComposeMode) => void }) {
+/** Under the open message: replies the writing model suggests, then Reply, Reply all when it went to others too, and Forward. */
+function ReplyBar({
+  mailboxId,
+  message: m,
+  compose,
+  suggest,
+}: {
+  mailboxId: string;
+  message: MessageDetail;
+  compose: (mode: ComposeMode, text?: string) => void;
+  /** Whether to suggest replies to the message. */
+  suggest: boolean;
+}) {
   return (
     <div className="flex shrink-0 flex-wrap gap-2 border-t border-line px-3 py-3 sm:pl-[72px] print:hidden">
+      {suggest && <SuggestedReplies key={m.id} mailboxId={mailboxId} id={m.id} onPick={(text) => compose("reply", text)} />}
       <ComposeButton icon={<Reply className="size-4" />} label="Reply" onClick={() => compose("reply")} />
       {m.to.length + m.cc.length > 1 && (
         <ComposeButton icon={<ReplyAll className="size-4" />} label="Reply all" onClick={() => compose("all")} />
       )}
       <ComposeButton icon={<Forward className="size-4" />} label="Forward" onClick={() => compose("forward")} />
+    </div>
+  );
+}
+
+/** Senders whose mail is not answered: no-reply addresses, notifications and bounces. */
+const NO_REPLY = /^(no-?reply|do-?not-?reply|notifications?|notify|alerts?|mailer-daemon|postmaster|bounces?)([+.@-]|$)/i;
+
+/**
+ * Whether to suggest replies to the open message: when the mailbox has writing help on and this
+ * browser shows suggestions, for personal mail from someone else that has not been answered and
+ * is the newest in its conversation. Not for lists, notifications, Junk or doubtful mail.
+ */
+function useSuggestReplies(mailboxId: string, m: MessageDetail, folder: Folder | undefined, thread: MessageSummary[] | undefined): boolean {
+  const ai = useQuery(aiSettingsQuery(mailboxId));
+  const wanted = suggestedRepliesPref.use();
+  const { data: me } = useSuspenseQuery(meQuery);
+  if (!ai.data?.writing_help || !wanted || !thread) return false;
+  const own = new Set(me.mailboxes.find((x) => x.id === mailboxId)?.addresses.map((a) => a.toLowerCase()));
+  const from = m.from?.address.toLowerCase();
+  const auth = m.authentication;
+  if (!from || own.has(from) || NO_REPLY.test(from)) return false;
+  if (folder?.role === "junk" || folder?.role === "trash" || folder?.role === "drafts" || folder?.role === "sent") return false;
+  if (m.category !== null || m.unsubscribe !== null || hasFlag(m.flags, "\\Answered") || spamFlagged(m)) return false;
+  if (auth && (auth.dmarc === "fail" || (auth.spf === "fail" && auth.dkim !== "pass"))) return false;
+  // A later message, such as the reply already sent, answers it.
+  return !thread.some((t) => t.id !== m.id && t.received_at > m.received_at);
+}
+
+/** Gmail's suggested replies: each starts a reply with its text. Nothing shows while they load, or if there are none. */
+function SuggestedReplies({ mailboxId, id, onPick }: { mailboxId: string; id: string; onPick: (text: string) => void }) {
+  const query = useQuery(suggestedRepliesQuery(mailboxId, id));
+  const replies = query.data?.replies ?? [];
+  if (replies.length === 0) return null;
+  return (
+    <div role="group" aria-label="Suggested replies, written by AI" className="flex w-full animate-fade-in flex-wrap items-center gap-2 pb-2">
+      {replies.map((text) => (
+        <PlainButton
+          key={text}
+          onClick={() => onPick(text)}
+          className="h-9 max-w-full truncate rounded-lg border border-faint bg-surface px-4 text-sm font-medium text-accent transition-[background-color,scale] duration-150 ease-smooth hover:bg-accent-soft/50 active:scale-[0.97]"
+        >
+          {text}
+        </PlainButton>
+      ))}
     </div>
   );
 }
@@ -749,10 +812,107 @@ function Conversation({
         </div>
       </div>
       <SafetyNotice mailboxId={mailboxId} message={m} inJunk={folder?.role === "junk"} onNotJunk={onNotJunk} onJunk={onJunk} />
+      <ConversationSummary key={m.thread_id} mailboxId={mailboxId} message={m} folder={folder} thread={thread} folders={folders} />
       {rows(earlier)}
       <MessageCard mailboxId={mailboxId} message={m} folders={folders} expanded />
       {rows(later)}
     </>
+  );
+}
+
+/** A message this long, in characters of text, is worth a summary on its own. */
+const LONG_MESSAGE = 3000;
+
+/** About how much text a message has, without its HTML's markup and styles. */
+function textLength(m: MessageDetail): number {
+  if (m.text) return m.text.length;
+  if (!m.html) return 0;
+  return m.html
+    .replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, "")
+    .replace(/<[^>]+>/g, "")
+    .replace(/\s+/g, " ").length;
+}
+
+/**
+ * Summarize, above a conversation of three or more messages or a long one, when the mailbox
+ * has summaries on: a summary made since the conversation last changed shows at once, and
+ * otherwise a click asks for one. Not for Junk, Trash, Drafts or doubtful mail.
+ */
+function ConversationSummary({
+  mailboxId,
+  message: m,
+  folder,
+  thread,
+  folders,
+}: {
+  mailboxId: string;
+  message: MessageDetail;
+  folder: Folder | undefined;
+  thread: MessageSummary[];
+  folders: Folder[];
+}) {
+  const ai = useQuery(aiSettingsQuery(mailboxId));
+  const [hidden, setHidden] = useState(false);
+  const role = folder?.role;
+  // What a summary reads: the conversation outside Junk, Trash and Drafts.
+  const counted = thread.filter((t) => {
+    const r = folders.find((f) => f.id === t.folder_id)?.role;
+    return r !== "junk" && r !== "trash" && r !== "drafts";
+  }).length;
+  const offered =
+    ai.data?.summaries === true &&
+    role !== "junk" &&
+    role !== "trash" &&
+    role !== "drafts" &&
+    !spamFlagged(m) &&
+    (counted >= 3 || textLength(m) >= LONG_MESSAGE);
+  const kept = useQuery({ ...threadSummaryQuery(mailboxId, m.thread_id), enabled: offered });
+  const qc = useQueryClient();
+  const toast = useToast();
+  const make = useMutation({
+    mutationFn: () => summarizeThread(mailboxId, m.thread_id),
+    onSuccess: (summary) => {
+      qc.setQueryData(threadSummaryQuery(mailboxId, m.thread_id).queryKey, summary);
+      setHidden(false);
+    },
+    onError: (err) => toast.error(err),
+  });
+
+  if (!offered || kept.isPending) return null;
+  const summary = kept.data;
+  if (summary && !hidden) {
+    const n = summary.message_ids.length;
+    return (
+      <section aria-label="Summary" className="mb-4 animate-fade-in rounded-xl border border-line bg-subtle px-4 pt-2.5 pb-3 sm:ml-13 print:hidden">
+        <div className="flex items-center gap-2">
+          <Sparkles className="size-4 text-accent" />
+          <h2 className="text-sm font-medium">Summary</h2>
+          <IconButton round label="Hide summary" className="ml-auto" onClick={() => setHidden(true)}>
+            <X className="size-4" />
+          </IconButton>
+        </div>
+        <ul className="mt-1 list-disc space-y-1 pl-5 text-sm leading-relaxed">
+          {summary.bullets.map((b, i) => (
+            <li key={i}>{b}</li>
+          ))}
+        </ul>
+        <p className="mt-2 text-xs text-muted">
+          Written by AI from {n === 1 ? "this message" : `${n} messages`}. It can be wrong, so check the messages before you act on it.
+        </p>
+      </section>
+    );
+  }
+  return (
+    <div className="mb-4 sm:ml-13 print:hidden">
+      <PlainButton
+        onClick={() => (summary ? setHidden(false) : make.mutate())}
+        disabled={make.isPending}
+        className="inline-flex h-8 items-center gap-2 rounded-full border border-line-strong px-3 text-sm font-medium transition-[background-color,scale] duration-150 ease-smooth hover:bg-subtle active:scale-[0.97] disabled:opacity-70"
+      >
+        {make.isPending ? <Spinner className="text-accent" /> : <Sparkles className="size-4 text-accent" />}
+        {make.isPending ? "Summarizing…" : summary ? "Show summary" : counted > 1 ? "Summarize this conversation" : "Summarize this message"}
+      </PlainButton>
+    </div>
   );
 }
 

@@ -1,10 +1,11 @@
-import type { ReactNode } from "react";
+import { useId, type ReactNode } from "react";
 import { createFileRoute, Link, useNavigate } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { Inbox, ShieldAlert } from "../../components/icons";
+import { Inbox, PenLine, ShieldAlert, Sparkles } from "../../components/icons";
 import { aiSettingsQuery, meQuery } from "../../lib/queries";
 import { MailboxPage, mailboxSearch } from "../../components/MailboxPage";
-import { Badge, Card, ErrorBox, IconTile, Loading } from "../../components/ui";
+import { Badge, Card, ErrorBox, IconTile, Loading, Switch } from "../../components/ui";
+import { suggestedReplies } from "../../lib/display";
 
 export const Route = createFileRoute("/settings/ai")({
   validateSearch: mailboxSearch,
@@ -68,6 +69,30 @@ function Features({ mailboxId }: { mailboxId: string }) {
           about $0.02 per 1,000 messages sorted, or $0.01 with the spam filter on.
         </p>
       </Feature>
+      <Feature icon={<Sparkles />} title="Conversation summaries" on={query.data.summaries}>
+        <p>
+          Click Summarize above a long conversation to sum it up in a few bullets: what it is about, what was decided, and what you still
+          have to do and by when. It reads the newest messages outside Junk, Trash and Drafts, without the earlier mail each one quotes.
+          Nothing is sent to a model until you click.
+        </p>
+        <p>
+          The summary is kept with the mailbox until the conversation changes, so opening it again shows it at once, and it is deleted with
+          its messages, after 30 days, or when an admin turns summaries off. Summaries are written by a model and can be wrong: check the
+          messages before you act on one. Each costs about $0.0001 to $0.0008, by length.
+        </p>
+      </Feature>
+      <Feature icon={<PenLine />} title="Writing help" on={query.data.writing_help}>
+        <p>
+          Suggests three short replies under a message you open that calls for one; clicking one starts your reply with it. In the compose
+          window, Help me write turns notes into a message, or makes what you wrote shorter, more formal, more friendly, or free of typos.
+          Nothing is sent or saved until you do it.
+        </p>
+        <p>
+          Suggestions send Workers AI the message and the two before it in the conversation, and are kept with the message. Rewriting sends
+          what you wrote, and the message you are answering. Each costs about $0.0001.
+        </p>
+        {query.data.writing_help && <SuggestionsSwitch />}
+      </Feature>
       <p className="mt-4 text-[13px] text-muted">
         {me.can_admin ? (
           <>
@@ -82,6 +107,20 @@ function Features({ mailboxId }: { mailboxId: string }) {
         )}
       </p>
     </>
+  );
+}
+
+/** Each person can hide suggested replies in this browser, since they are made as messages open. */
+function SuggestionsSwitch() {
+  const on = suggestedReplies.use();
+  const id = useId();
+  return (
+    <div className="mt-1 flex items-center gap-3 rounded-md border border-line px-3 py-2.5 text-fg">
+      <span id={id} className="flex-1 text-[13px]">
+        Suggest replies under messages I open, in this browser
+      </span>
+      <Switch aria-labelledby={id} checked={on} onCheckedChange={(v) => suggestedReplies.set(v)} />
+    </div>
   );
 }
 

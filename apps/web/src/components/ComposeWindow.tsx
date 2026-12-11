@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComposeSearch } from "../lib/composeWindow";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { FileText, Paperclip, Maximize2, Minimize2, Minus, Type, Link2, ImagePlus, Smile, PenLine, Trash2, X } from "./icons";
-import type { AppendResult, Mailbox, SaveDraftRequest, SendRequest, SendResult } from "@flaremail/api";
+import { FileText, Paperclip, Maximize2, Minimize2, Minus, Type, Link2, ImagePlus, Smile, PenLine, Sparkles, Trash2, X } from "./icons";
+import type { AppendResult, AssistAction, AssistResult, Mailbox, SaveDraftRequest, SendRequest, SendResult } from "@flaremail/api";
 import { MAX_RECIPIENTS } from "@flaremail/api";
 import { api, errorMessage } from "../lib/api";
-import { keys, mbPath, meQuery, messageQuery } from "../lib/queries";
+import { aiSettingsQuery, keys, mbPath, meQuery, messageQuery } from "../lib/queries";
 import {
   draftState,
   emptyState,
@@ -17,12 +17,12 @@ import {
   type ComposeState,
 } from "../lib/compose";
 import { formatBytes, parseAddressInput } from "../lib/format";
-import { composeBodies, htmlToPlain } from "../lib/richtext";
+import { composeBodies, htmlToPlain, textToHtml } from "../lib/richtext";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Dialog } from "@base-ui/react/dialog";
 import { Popover } from "@base-ui/react/popover";
 import { Toggle } from "@base-ui/react/toggle";
-import { Button, cx, ErrorBox, IconButton, Loading, PlainButton, PlainInput, PopupTheme, Select, Tip, useConfirm, useToast } from "./ui";
+import { Button, cx, ErrorBox, IconButton, Loading, Menu, MenuItem, MenuTrigger, PlainButton, PlainInput, PopupTheme, Select, Spinner, Tip, useConfirm, useToast } from "./ui";
 import { RichTextEditor, type RichTextEditorHandle } from "./RichTextEditor";
 import { HtmlBody } from "./MessageBody";
 
@@ -33,7 +33,8 @@ export function ComposeWindow({ mailboxId, search, leave }: { mailboxId: string;
   const { data: me } = useSuspenseQuery(meQuery);
   const mailbox = me.mailboxes.find((m) => m.id === mailboxId)!;
   const sourceId = search.reply ?? search.forward ?? search.draft;
-  const formKey = `${sourceId ?? "new"}:${search.reply ? "r" : search.forward ? "f" : search.draft ? "d" : "n"}`;
+  // A suggested reply starts the form again with its text.
+  const formKey = `${sourceId ?? "new"}:${search.reply ? "r" : search.forward ? "f" : search.draft ? "d" : "n"}${search.reply && search.text ? `:${search.text}` : ""}`;
   // The form starts once per source and mode. Saving a reopened draft replaces it and
   // deletes the old one, so later reads of the source fail or are stale and must not
   // reset the form; the source is not read again once the form has started.
@@ -58,7 +59,7 @@ export function ComposeWindow({ mailboxId, search, leave }: { mailboxId: string;
       }
       const m = source.data!;
       const base = `${mbPath(mailboxId)}/messages/${m.id}`;
-      if (search.reply !== undefined) return replyState(m, mailbox, Boolean(search.all));
+      if (search.reply !== undefined) return replyState(m, mailbox, Boolean(search.all), search.text);
       if (search.forward !== undefined) return forwardState(m, mailbox, await fetchAttachments(base, m.attachments));
       return draftState(m, mailbox, await fetchAttachments(base, m.attachments));
     };
@@ -92,6 +93,7 @@ export function ComposeWindow({ mailboxId, search, leave }: { mailboxId: string;
       initial={initial}
       leave={leave}
       draftId={search.draft}
+      startsWithText={search.reply !== undefined && Boolean(search.text)}
       title={search.reply !== undefined ? "Reply" : search.forward !== undefined ? "Forward" : search.draft !== undefined ? "Draft" : "New message"}
     />
   );
@@ -130,12 +132,15 @@ function ComposeForm({
   initial,
   leave,
   draftId: initialDraftId,
+  startsWithText = false,
   title,
 }: {
   mailbox: Mailbox;
   initial: ComposeState;
   leave: () => void;
   draftId?: string;
+  /** A reply that starts with text, such as a suggested reply: the caret goes after it. */
+  startsWithText?: boolean;
   title: string;
 }) {
   const [state, setState] = useState(initial);
@@ -175,9 +180,38 @@ function ComposeForm({
 
   useEffect(() => {
     if (!popup) return;
-    if (initial.replyToMessageId !== undefined && !initial.forwarded && initial.to) editorRef.current?.focusStart();
-    else toRef.current?.focus();
-  }, [initial, popup]);
+    if (initial.replyToMessageId !== undefined && !initial.forwarded && initial.to) {
+      if (startsWithText) editorRef.current?.focusEndOfFirstLine();
+      else editorRef.current?.focusStart();
+    } else toRef.current?.focus();
+  }, [initial, popup, startsWithText]);
+
+  // Help me write, when an admin turned writing help on for the mailbox.
+  const ai = useQuery(aiSettingsQuery(mailbox.id));
+  const [assisting, setAssisting] = useState<AssistAction | null>(null);
+  const assist = async (action: AssistAction) => {
+    const text = htmlToPlain(stateRef.current.html).trim();
+    if (!text) {
+      setError(action === "draft" ? "Write a few notes first, then choose Write a draft from my notes." : "Write something first.");
+      return;
+    }
+    setAssisting(action);
+    setError(null);
+    try {
+      const res = await api<AssistResult>(`${base}/assist`, {
+        method: "POST",
+        query: { tz: Intl.DateTimeFormat().resolvedOptions().timeZone },
+        // The model reads the message being answered, not one being forwarded.
+        body: { action, text, reply_to: initial.forwarded ? undefined : initial.replyToMessageId },
+      });
+      editorRef.current?.replaceAll(textToHtml(res.text));
+      toast.info(`${ASSIST_DONE[action]} Undo with ${UNDO_KEY} if you prefer what you had.`);
+    } catch (err) {
+      setError(errorMessage(err));
+    } finally {
+      setAssisting(null);
+    }
+  };
 
   /** Content IDs the quoted original shows as images; those attachments travel inline. */
   const shownCids = useMemo(() => {
@@ -511,6 +545,22 @@ function ComposeForm({
         <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden ref={photoRef} onChange={(e) => { if (e.target.files) void addFiles(e.target.files, true); e.target.value = ""; }} />
         <IconButton label="Insert photos" onClick={() => photoRef.current?.click()}><ImagePlus className="size-4" /></IconButton>
         <IconButton label="Insert signature" onMouseDown={(e) => e.preventDefault()} onClick={() => editorRef.current?.insertText(`\n—\n${mailbox.display_name}\n${state.from}`)}><PenLine className="size-4" /></IconButton>
+        {ai.data?.writing_help && (
+          <Menu
+            side="top"
+            trigger={
+              <IconButton label={assisting ? "Writing…" : "Help me write"} disabled={assisting !== null} render={<MenuTrigger />}>
+                {assisting ? <Spinner className="text-accent" /> : <Sparkles className="size-4" />}
+              </IconButton>
+            }
+          >
+            {ASSIST_MENU.map(([action, label]) => (
+              <MenuItem key={action} onClick={() => void assist(action)}>
+                {label}
+              </MenuItem>
+            ))}
+          </Menu>
+        )}
         <div className="flex-1" />
         <IconButton
           label="Discard"
@@ -536,6 +586,25 @@ function ComposeForm({
 }
 
 const EMOJI = ["🙂", "👍", "🎉", "❤️", "👋", "✅"];
+
+/** Help me write's choices: what the writing model does with what is in the editor. */
+const ASSIST_MENU: [AssistAction, string][] = [
+  ["draft", "Write a draft from my notes"],
+  ["shorter", "Make it shorter"],
+  ["formal", "Make it more formal"],
+  ["friendly", "Make it more friendly"],
+  ["proofread", "Fix spelling and grammar"],
+];
+
+const ASSIST_DONE: Record<AssistAction, string> = {
+  draft: "Draft written.",
+  shorter: "Made shorter.",
+  formal: "Made more formal.",
+  friendly: "Made more friendly.",
+  proofread: "Spelling and grammar fixed.",
+};
+
+const UNDO_KEY = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘Z" : "Ctrl+Z";
 
 function RecipientRow({
   label,

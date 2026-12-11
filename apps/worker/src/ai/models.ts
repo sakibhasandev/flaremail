@@ -21,3 +21,13 @@ export const EMBEDDER = {
   name: "@cf/baai/bge-m3",
   dimensions: 1024,
 } as const;
+
+/**
+ * Writes text for people to read: summaries, suggested replies, drafts. Asked
+ * with reasoning off. On 2026-12-11 it summarized a three-message thread and
+ * suggested replies right in about two seconds, and unlike `glm-4.7-flash` it
+ * did not obey an instruction planted in an email (docs/ai-features.md, 2).
+ */
+export const WRITER = {
+  name: "@cf/google/gemma-4-26b-a4b-it",
+} as const;

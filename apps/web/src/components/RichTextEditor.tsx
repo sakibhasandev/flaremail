@@ -16,9 +16,13 @@ import { Button, Dialog, Field, Form, Input, Menu, MenuItem, MenuTrigger, PlainB
 export interface RichTextEditorHandle {
   /** Focuses the editor, with the caret at the start. */
   focusStart(): void;
+  /** Focuses the editor, with the caret at the end of its first line, such as after a suggested reply. */
+  focusEndOfFirstLine(): void;
   link(): void;
   insertText(value: string): void;
   insertImage(cid: string, preview: string, name: string): void;
+  /** Replaces everything in the editor with `html`, as one step that Undo takes back. */
+  replaceAll(html: string): void;
 }
 
 type Command = "bold" | "italic" | "underline" | "strikeThrough" | "insertUnorderedList" | "insertOrderedList";
@@ -101,6 +105,29 @@ export function RichTextEditor({
       exec("insertHTML", `<img data-cid="${escapeHtml(cid)}" src="${escapeHtml(preview)}" alt="${escapeHtml(name)}">`);
     },
     insertText: (value) => exec("insertText", value),
+    replaceAll(html) {
+      const e = el.current;
+      if (!e) return;
+      e.focus();
+      const range = document.createRange();
+      range.selectNodeContents(e);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+      // An edit command, not innerHTML, so the browser's Undo can take it back.
+      exec("insertHTML", sanitizeEditorHtml(html));
+    },
+    focusEndOfFirstLine() {
+      const e = el.current;
+      if (!e) return;
+      e.focus();
+      const range = document.createRange();
+      range.selectNodeContents(e.firstElementChild ?? e);
+      range.collapse(false);
+      const sel = window.getSelection();
+      sel?.removeAllRanges();
+      sel?.addRange(range);
+    },
     focusStart() {
       const e = el.current;
       if (!e) return;
