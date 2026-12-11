@@ -9,6 +9,7 @@
 
 import { createApiReference } from "@scalar/api-reference";
 import "@scalar/api-reference/style.css";
+import "./page.css";
 
 createApiReference("#api-reference", {
   url: new URL("openapi.json", document.baseURI).href,

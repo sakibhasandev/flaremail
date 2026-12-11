@@ -1,0 +1,7 @@
+/* Scalar styles only its own panel, so the page's body would keep the
+   browser's 8px margin and white canvas around it, which shows in dark mode.
+   Scalar puts light-mode or dark-mode on the body, which sets this color. */
+body {
+  margin: 0;
+  background-color: var(--scalar-background-1);
+}
