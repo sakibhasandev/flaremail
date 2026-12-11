@@ -101,6 +101,11 @@ async function serveAsset(env: HonoEnv["Bindings"], url: URL, request: Request):
   return new Response(res.body, { status: res.status, headers });
 }
 
+/** The assets handler's answer to a request that carries the file's current ETag. */
+function isNotModified(res: Response): boolean {
+  return res.status === 304;
+}
+
 /**
  * The proxy's install script and source, for `curl … | sudo sh` on the owner's server, and
  * whether its updater should update it. Served on API hostnames without a credential: they hold
@@ -117,7 +122,7 @@ async function proxyFile(env: HonoEnv["Bindings"], config: Config, url: URL, met
   if (url.pathname === "/proxy/source.tar.gz") {
     const res = await env.ASSETS.fetch(new Request(url, { method }));
     // A build without it would get the inbox's page from the single-page fallback.
-    if (!res.ok || res.headers.get("Content-Type")?.startsWith("text/html")) {
+    if (!isNotModified(res) && (!res.ok || res.headers.get("Content-Type")?.startsWith("text/html"))) {
       return errorResponse(new ApiError(404, "not_found", "This deployment was built without the proxy's source."));
     }
     return res;
@@ -137,8 +142,9 @@ async function docsFile(env: HonoEnv["Bindings"], url: URL, request: Request): P
   const page = path === "/docs/" || path === "/docs/index.html";
   if (!page && path !== "/docs/openapi.json" && !path.startsWith("/docs/assets/")) return null;
   const res = await env.ASSETS.fetch(request);
-  // A missing file gets the inbox's page from the single-page fallback.
-  if (!res.ok || (!page && res.headers.get("Content-Type")?.startsWith("text/html"))) {
+  // A missing file gets the inbox's page from the single-page fallback. A browser that already
+  // has the file asks with its ETag and gets 304 Not Modified, which is not a missing file.
+  if (!isNotModified(res) && (!res.ok || (!page && res.headers.get("Content-Type")?.startsWith("text/html")))) {
     return errorResponse(new ApiError(404, "not_found", "This deployment was built without the API reference."));
   }
   const headers = new Headers(res.headers);

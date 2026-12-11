@@ -49,6 +49,16 @@ describe("API reference page", () => {
     expect(spec.paths["/v1/me"]).toBeTruthy();
   });
 
+  it("answers a browser's repeat visit with 304, not 404", async () => {
+    for (const path of ["/docs/", "/docs/openapi.json"]) {
+      const first = await get(`${API}${path}`);
+      const etag = first.headers.get("ETag");
+      expect(etag, path).toBeTruthy();
+      const again = await get(`${API}${path}`, { headers: { "If-None-Match": etag! } });
+      expect(again.status, path).toBe(304);
+    }
+  });
+
   it("redirects /docs and refuses files that do not exist", async () => {
     const bare = await get(`${API}/docs`);
     expect(bare.status).toBe(301);
