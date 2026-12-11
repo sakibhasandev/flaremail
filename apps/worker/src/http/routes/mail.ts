@@ -6,12 +6,14 @@ import type {
   AssistRequest,
   AssistResult,
   BatchRequest,
+  Contact,
   CreateFolderRequest,
   CreateSenderRuleRequest,
   EmailAddress,
   EmptyFolderResult,
   FolderRole,
   MessageDetail,
+  Page,
   SaveDraftRequest,
   SendRequest,
   SuggestedReplies,
@@ -19,7 +21,7 @@ import type {
   UpdateFolderRequest,
   UpdateMessageRequest,
 } from "@flaremail/api";
-import { ASSIST_ACTIONS } from "@flaremail/api";
+import { ASSIST_ACTIONS, MAX_CONTACTS } from "@flaremail/api";
 import { CATEGORIES, MAX_MESSAGE_BYTES, UNSUBSCRIBED_KEYWORD, type Category, type UnsubscribeInfo, type UnsubscribeResult } from "@flaremail/api";
 import { mailboxStub } from "../../env";
 import { requireMailbox, type MailboxNeed } from "../../auth/context";
@@ -493,6 +495,17 @@ mailRoutes.delete("/mailboxes/:mailbox/senders/:pattern", async (c) => {
     throw notFound("Sender rule");
   }
   return c.body(null, 204);
+});
+
+// ---------------------------------------------------------------- contacts
+
+/** Recipients to suggest. The mailbox's own addresses are left out: mail imported from Gmail labels can name them as a sender. */
+mailRoutes.get("/mailboxes/:mailbox/contacts", async (c) => {
+  const { mailbox, stub } = await open(c, "read");
+  const q = c.req.query("q")?.slice(0, 320);
+  const limit = Math.min(Math.max(optionalInt(c.req.query("limit"), "limit") ?? 20, 1), MAX_CONTACTS);
+  const own = (await mailboxAddresses(db(c.env), [mailbox.id])).get(mailbox.id) ?? [];
+  return c.json({ items: await stub.contacts({ q, limit, exclude: own.map((a) => a.toLowerCase()) }), next_cursor: null } satisfies Page<Contact>);
 });
 
 // ---------------------------------------------------------------- AI settings

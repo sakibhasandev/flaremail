@@ -7,6 +7,7 @@ import type {
   ApiKey,
   AppPassword,
   CloudflareZone,
+  Contact,
   DeploymentDefaults,
   Domain,
   Folder,
@@ -31,7 +32,7 @@ import type {
   User,
   Webhook,
 } from "@flaremail/api";
-import { CATEGORIES, type Category } from "@flaremail/api";
+import { CATEGORIES, MAX_CONTACTS, type Category } from "@flaremail/api";
 import { api, ApiError } from "./api";
 import { STARRED } from "./format";
 import { setDeploymentDefaults, type InboxType } from "./display";
@@ -42,6 +43,8 @@ export const keys = {
   folders: (mb: string) => ["mailbox", mb, "folders"] as const,
   messages: (mb: string) => ["mailbox", mb, "messages"] as const,
   message: (mb: string, id: string) => ["mailbox", mb, "message", id] as const,
+  /** Apart from the mailbox's keys, which every change to its mail refetches. */
+  contacts: (mb: string) => ["contacts", mb] as const,
   admin: ["admin"] as const,
   credentials: ["credentials"] as const,
 };
@@ -248,6 +251,22 @@ export const sendersQuery = (mb: string) =>
   queryOptions({
     queryKey: [...keys.mailbox(mb), "senders"] as const,
     queryFn: async () => (await api<Page<SenderRule>>(`${mbPath(mb)}/senders`)).items,
+  });
+
+/** The best recipients to suggest, read once when compose opens and filtered as one types. */
+export const contactsQuery = (mb: string) =>
+  queryOptions({
+    queryKey: keys.contacts(mb),
+    queryFn: async () => (await api<Page<Contact>>(`${mbPath(mb)}/contacts`, { query: { limit: MAX_CONTACTS } })).items,
+    staleTime: 5 * 60_000,
+  });
+
+/** Recipients matching what was typed, for a mailbox with more contacts than `contactsQuery` reads. */
+export const contactSearchQuery = (mb: string, q: string, limit: number) =>
+  queryOptions({
+    queryKey: [...keys.contacts(mb), q, limit] as const,
+    queryFn: async ({ signal }) => (await api<Page<Contact>>(`${mbPath(mb)}/contacts`, { query: { q, limit }, signal })).items,
+    staleTime: 5 * 60_000,
   });
 
 export const aiSettingsQuery = (mb: string) =>

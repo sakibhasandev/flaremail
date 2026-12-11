@@ -34,12 +34,13 @@ import {
 import { drizzle, type DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
 import { migrate } from "drizzle-orm/durable-sqlite/migrator";
 import { alias, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
-import { CATEGORIES, labelSearchName } from "@flaremail/api";
+import { CATEGORIES, contactMatches, labelSearchName } from "@flaremail/api";
 import type {
   Category,
   AppendResult,
   ConversationCounts,
   ConversationSummary,
+  Contact,
   BatchItem,
   BatchRequest,
   BatchResult,
@@ -66,7 +67,7 @@ import type { AppEnv } from "../env";
 import { ApiError, badRequest, conflict, notFound } from "../lib/errors";
 import { formatUidSet, parseUidSet, type UidRange } from "../lib/uidset";
 import { applyFlagChange, flagsToColumns, rowFlags, sameFlags } from "./flags";
-import { attachmentPreview } from "../mail/mime";
+import { attachmentPreview, flattenAddresses } from "../mail/mime";
 import { categorize } from "../mail/categories";
 import { failureNoticeKey } from "../mail/notice";
 import { unsubscribeFromHeader } from "../mail/unsubscribe";
@@ -74,6 +75,7 @@ import { randomId } from "../lib/crypto";
 import migrations from "../../migrations/mailbox/migrations.js";
 import {
   aiAnswers,
+  contacts,
   deliveries,
   folders,
   imported,
@@ -87,6 +89,7 @@ import {
   spamExamples,
 } from "./schema";
 import { search } from "./search";
+import { addSighting, CONTACTS_VERSION, contactSightings, type ContactSighting } from "./contacts";
 import type {
   AiAnswerContent,
   AiAnswerKind,
@@ -1014,7 +1017,72 @@ export class Mailbox extends DurableObject<AppEnv> {
       .run();
     folder.uid_next = uid + 1;
     this.addStorage(obj.size);
+    const { from, to, cc, envelope } = obj.index;
+    this.noteContacts(contactSightings(folder.role, { from, to, cc, bcc: flattenAddresses(envelope.bcc) }), obj.received_at);
     return { id, uid };
+  }
+
+  // ---------------------------------------------------------------- contacts
+
+  /** Counts one more message, which arrived or was sent `at`, for the people it names. Call inside a transaction. */
+  private noteContacts(sightings: ContactSighting[], at: number): void {
+    for (const s of sightings) {
+      const row = this.db.select().from(contacts).where(eq(contacts.address, s.address)).get();
+      const next = addSighting(row, s, at);
+      this.db.insert(contacts).values(next).onConflictDoUpdate({ target: contacts.address, set: next }).run();
+    }
+  }
+
+  /**
+   * Builds the contacts from the mail already stored, once for a mailbox made before
+   * them, and again when the rules that pick them change (CONTACTS_VERSION).
+   */
+  private buildContacts(): void {
+    if (this.metaNumber("contacts_version") === CONTACTS_VERSION) return;
+    this.ctx.storage.transactionSync(() => {
+      const built = new Map<string, Contact>();
+      // A raw cursor reads one row at a time, where Drizzle would hold every message at once.
+      const rows = this.ctx.storage.sql.exec<{ role: FolderRole | null; from_json: string | null; to_json: string; cc_json: string; envelope: string | null; received_at: number }>(
+        `SELECT f.role, m.from_json, m.to_json, m.cc_json, CASE WHEN f.role = 'sent' THEN m.envelope END AS envelope, m.received_at
+         FROM messages m JOIN folders f ON f.id = m.folder_id
+         WHERE f.role IS NULL OR f.role NOT IN ('drafts', 'junk', 'trash')`,
+      );
+      for (const r of rows) {
+        const sightings = contactSightings(r.role, {
+          from: r.from_json ? (JSON.parse(r.from_json) as EmailAddress) : null,
+          to: JSON.parse(r.to_json) as EmailAddress[],
+          cc: JSON.parse(r.cc_json) as EmailAddress[],
+          bcc: r.envelope ? flattenAddresses((JSON.parse(r.envelope) as IndexFields["envelope"]).bcc) : [],
+        });
+        for (const s of sightings) built.set(s.address, addSighting(built.get(s.address), s, r.received_at));
+      }
+      this.db.delete(contacts).run();
+      for (const c of built.values()) this.db.insert(contacts).values(c).run();
+      this.setMeta("contacts_version", CONTACTS_VERSION);
+    });
+  }
+
+  /**
+   * The contacts matching `q`, or all of them, best first: those written to often and
+   * lately, then those heard from. Leaves out `exclude`, the mailbox's own addresses.
+   */
+  contacts(opts: { q?: string; limit: number; exclude?: string[] }): Contact[] {
+    this.buildContacts();
+    const q = opts.q?.trim() ?? "";
+    const exclude = new Set(opts.exclude);
+    // Each message written to them counts four times one from them, of which at most ten
+    // count, so a mailing list does not outrank people; the score halves after 60 days.
+    const score = sql`(${contacts.sent_count} * 4 + min(${contacts.received_count}, 10)) / (1.0 + max(0, ${Date.now()} - ${contacts.last_at}) * 1.0 / ${60 * DAY})`;
+    const query = this.db.select().from(contacts).orderBy(desc(score), desc(contacts.last_at), asc(contacts.address));
+    // Without a query the best are the first rows; with one, they are checked in order until enough match.
+    const rows = q ? query.all() : query.limit(opts.limit + exclude.size).all();
+    const out: Contact[] = [];
+    for (const r of rows) {
+      if (exclude.has(r.address) || (q && !contactMatches(r, q))) continue;
+      out.push(r);
+      if (out.length >= opts.limit) break;
+    }
+    return out;
   }
 
   private senderRule(sender: string | null): SenderAction | null {

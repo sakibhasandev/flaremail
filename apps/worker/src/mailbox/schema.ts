@@ -158,6 +158,21 @@ export const aiAnswers = sqliteTable(
   (t) => [primaryKey({ columns: [t.kind, t.key] }), index("ai_answers_created").on(t.created_at)],
 );
 
+/**
+ * People the mailbox wrote to or heard from, kept from its mail as it is stored, to
+ * suggest as recipients (`Contact` in the API). A mailbox made before this table builds
+ * it from its mail the first time it is read; meta `contacts_version` records that.
+ * Deleting mail leaves its contacts.
+ */
+export const contacts = sqliteTable("contacts", {
+  /** In lower case. */
+  address: text().primaryKey(),
+  name: text(),
+  sent_count: integer().notNull().default(0),
+  received_count: integer().notNull().default(0),
+  last_at: integer().notNull(),
+});
+
 export const senderRules = sqliteTable("sender_rules", {
   pattern: text().primaryKey(),
   action: text().$type<SenderAction>().notNull(),

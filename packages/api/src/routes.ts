@@ -102,6 +102,7 @@ export const ROUTE_TAGS: readonly { name: string; description: string }[] = [
   { name: "Drafts and sending", description: "Saving drafts, sending mail, and each sent message's delivery status." },
   { name: "Live updates", description: "A WebSocket that tells a client when a mailbox changes." },
   { name: "Sender lists", description: "Senders whose mail always goes to Junk, or always skips it." },
+  { name: "Contacts", description: "People a mailbox wrote to or heard from, to suggest as recipients." },
   { name: "AI", description: "A mailbox's AI features, which run on Workers AI in the deployment's own Cloudflare account. Each is off until an admin turns it on with Update a mailbox (`ai`)." },
   { name: "Imports", description: "Copying mail from another provider over IMAP, or uploading it from export files." },
   { name: "Domains", description: "The domains flaremail receives and sends mail for, and their Cloudflare setup." },
@@ -593,6 +594,27 @@ export const API_ROUTES: readonly RouteDoc[] = [
     summary: "Remove a sender rule",
     description: "`404` when there is no rule for the pattern.",
     access: "manage",
+  },
+
+  // ---------------------------------------------------------------- contacts
+  {
+    method: "GET",
+    path: "/v1/mailboxes/:mailbox/contacts",
+    tag: "Contacts",
+    summary: "Suggest recipients",
+    description:
+      "People the mailbox wrote to or heard from, kept from its own mail, as the web inbox suggests them while you type a recipient: the To, Cc and Bcc of mail in Sent, and the sender of mail in other folders but Drafts, Junk and Trash. Addresses that take no replies, such as `no-reply@` or `mailer-daemon@`, are left out. The best first: those written to often and lately, then those heard from. Without `q`, the best of all of them. One page; `next_cursor` is always null.",
+    access: "read",
+    query: [
+      {
+        name: "q",
+        type: "string",
+        description:
+          "What was typed: matches the start of the address (`sakib@n`), or each word starting a word of the name or address (`hasan s` matches \"Sakib Hasan\"), ignoring case and accents.",
+      },
+      { name: "limit", type: "integer", description: "At most this many; default 20, at most 1000." },
+    ],
+    response: { type: "Page<Contact>" },
   },
 
   // ---------------------------------------------------------------- AI

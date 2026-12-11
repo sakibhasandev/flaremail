@@ -24,7 +24,7 @@ const WORD = "[\\p{L}\\p{N}_]";
 const BETWEEN = "[^\\p{L}\\p{N}_]+";
 
 /** Lower case without accents, as the search index compares words. */
-const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+export const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
 /** What a search query marks in each part of a message, or null when it marks nothing. */

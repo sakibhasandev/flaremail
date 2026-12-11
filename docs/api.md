@@ -130,6 +130,14 @@ Send the text `ping` to get `pong` back; do so about every 30 seconds. After a `
 | `POST …/senders` | manage | `{ "pattern": "someone@example.com" \| "@example.com", "action": "block" \| "allow" }`. Blocked senders go to Junk; allowed senders skip Junk, except mail that fails DMARC. |
 | `DELETE …/senders/{pattern}` | manage | Removes a rule. URL-encode the pattern. |
 
+### Contacts
+
+| Method and path | Needs | Purpose |
+| --- | --- | --- |
+| `GET …/contacts[?q=…][&limit=N]` | read | `Page<Contact>`: recipients to suggest while someone types one, best first. `q` matches the start of the address (`sakib@n`), or each word typed starting a word of the name or address (`hasan s` matches "Sakib Hasan"), ignoring case and accents. Without `q`, the best of all. `limit` is 20 by default, at most 1000. |
+
+The mailbox keeps its contacts from its own mail as it is stored: the To, Cc and Bcc of mail in Sent, and the sender of mail in any other folder but Drafts, Junk and Trash. Each has `sent_count`, `received_count`, `last_at` and the name the newest message gave them. Addresses that take no replies (`no-reply@`, `mailer-daemon@` and the like) and the mailbox's own addresses are left out. People written to rank above people heard from, and recent above old. Deleting mail keeps its contacts.
+
 ### AI features
 
 Each mailbox's AI features run on Workers AI in the deployment's own Cloudflare account, which pays for them, so admins turn them on, not the people who use the mailbox. Each is off until an admin turns it on for that mailbox: in the web inbox under **Admin → Mailboxes**, or with `PATCH /v1/mailboxes/{mailbox}` and `{ "ai": { "spam_filter": true } }` (features left out keep their setting; an unknown one is `400`). New mailboxes start with the deployment's defaults, `mailbox_ai` in `PUT /v1/defaults`, all off unless the owner changes them; `POST /v1/mailboxes` takes `ai` too. [ai-features.md](ai-features.md) describes the features and the ones still to come.

@@ -25,6 +25,7 @@ import { Toggle } from "@base-ui/react/toggle";
 import { Button, cx, ErrorBox, IconButton, Loading, Menu, MenuItem, MenuTrigger, PlainButton, PlainInput, PopupTheme, Select, Spinner, Tip, useConfirm, useToast } from "./ui";
 import { RichTextEditor, type RichTextEditorHandle } from "./RichTextEditor";
 import { HtmlBody } from "./MessageBody";
+import { RecipientRow } from "./RecipientRow";
 
 /** Attachments are base64 in the JSON body; keep the whole message under the 25 MiB limit. */
 const MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024;
@@ -316,6 +317,8 @@ function ComposeForm({
         queryKey: keys.mailbox(mailbox.id),
         predicate: (q) => sentDraft === undefined || q.queryKey.join("/") !== keys.message(mailbox.id, sentDraft).join("/"),
       });
+      // The people it went to are suggested next time.
+      void qc.invalidateQueries({ queryKey: keys.contacts(mailbox.id) });
       toast.info(res.dropped.length ? `Sent, but not to ${res.dropped.join(", ")} (suppressed).` : "Message sent.");
       leave();
     } catch (err) {
@@ -436,12 +439,12 @@ function ComposeForm({
             items={mailbox.addresses.map((a) => ({ value: a, label: `${mailbox.display_name} <${a}>` }))}
           />
         </div>}
-        <RecipientRow label="To" value={state.to} onChange={(v) => set("to", v)} inputRef={toRef}>
+        <RecipientRow mailboxId={mailbox.id} label="To" value={state.to} onChange={(v) => set("to", v)} inputRef={toRef}>
           {!showCc && <PlainButton aria-label="Add Cc recipients" className="text-sm text-muted hover:text-fg" onClick={() => setShowCc(true)}>Cc</PlainButton>}
           {!showBcc && <PlainButton aria-label="Add Bcc recipients" className="text-sm text-muted hover:text-fg" onClick={() => setShowBcc(true)}>Bcc</PlainButton>}
         </RecipientRow>
-        {showCc && <RecipientRow label="Cc" value={state.cc} onChange={(v) => set("cc", v)} />}
-        {showBcc && <RecipientRow label="Bcc" value={state.bcc} onChange={(v) => set("bcc", v)} />}
+        {showCc && <RecipientRow mailboxId={mailbox.id} label="Cc" value={state.cc} onChange={(v) => set("cc", v)} />}
+        {showBcc && <RecipientRow mailboxId={mailbox.id} label="Bcc" value={state.bcc} onChange={(v) => set("bcc", v)} />}
         <div className={row}>
           
           <PlainInput className={input} placeholder="Subject" value={state.subject} onChange={(e) => set("subject", e.target.value)} aria-label="Subject" maxLength={998} />
@@ -605,39 +608,3 @@ const ASSIST_DONE: Record<AssistAction, string> = {
 };
 
 const UNDO_KEY = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘Z" : "Ctrl+Z";
-
-function RecipientRow({
-  label,
-  value,
-  onChange,
-  inputRef,
-  children,
-}: {
-  label: string;
-  value: string;
-  onChange: (v: string) => void;
-  inputRef?: React.Ref<HTMLInputElement>;
-  children?: React.ReactNode;
-}) {
-  const [touched, setTouched] = useState(false);
-  const invalid = touched ? parseAddressInput(value).invalid : [];
-  return (
-    <div className="flex items-center gap-2 border-b border-line px-4">
-      <span className="shrink-0 text-[13px] text-muted">{label}</span>
-      <PlainInput
-        ref={inputRef}
-        className={cx("h-10 min-w-0 flex-1 bg-transparent text-sm focus:outline-none", invalid.length > 0 && "text-danger")}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        onBlur={() => setTouched(true)}
-        onFocus={() => setTouched(false)}
-        aria-label={label}
-        aria-invalid={invalid.length > 0}
-        autoComplete="off"
-        spellCheck={false}
-      />
-      {invalid.length > 0 && <span className="text-xs text-danger">Check {invalid[0]}</span>}
-      {children}
-    </div>
-  );
-}
