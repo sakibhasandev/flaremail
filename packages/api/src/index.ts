@@ -469,6 +469,11 @@ export interface MessageSummary {
   list_unsubscribe?: UnsubscribeOption;
   /** With `group=thread`: the conversation this row stands for. */
   conversation?: ConversationSummary;
+  /**
+   * A code, tracking number or amount the mailbox's key details found when the message
+   * arrived. Only in folder and search pages and a message's detail, and only when one was found.
+   */
+  details?: KeyDetails;
 }
 
 /**
@@ -542,6 +547,8 @@ export interface MessageDetail extends MessageSummary {
   spam_filter: SpamFilterResult | null;
   /** Which inbox tab the mailbox's smart tabs chose when the message arrived. `null` when they did not sort it. */
   smart_tabs: SmartTabsResult | null;
+  /** What the reader said of its key details, when they said. */
+  details_feedback?: DetailsFeedback;
 }
 
 /**
@@ -629,6 +636,8 @@ export interface UpdateMessageRequest {
   flags?: FlagChange;
   /** Move to this folder. The message gets a new UID there. */
   folder_id?: number;
+  /** Whether its key details were right. `wrong` removes them, so they are not shown again. */
+  details_feedback?: DetailsFeedback;
 }
 
 export type BatchAction = "flags" | "move" | "copy" | "delete" | "expunge" | "categorize";
@@ -847,6 +856,13 @@ export interface MailboxAiSettings {
    */
   smart_tabs: boolean;
   /**
+   * Finds one-time codes, parcel tracking numbers and the amount paid or owed in arriving
+   * mail, for a copy button and a card above the message. Codes and tracking numbers come
+   * from patterns first; Workers AI reads only mail from senders the mailbox does not know
+   * that looks like it has one the patterns missed, or an amount.
+   */
+  key_details: boolean;
+  /**
    * Summarizes a conversation in a few bullets when someone asks, with
    * `POST /v1/mailboxes/{mailbox}/threads/{thread}/summary`. Nothing is sent to a
    * model until then.
@@ -936,10 +952,76 @@ export interface AssistResult {
   text: string;
 }
 
+/** How a key detail was found: by known patterns in the text, or by Workers AI, which can be wrong. */
+export type DetailSource = "pattern" | "model";
+
+/** A one-time code for signing in, or for confirming an address or an action. */
+export interface CodeDetail {
+  /** As written in the message. */
+  value: string;
+  source: DetailSource;
+}
+
+/** A carrier whose tracking page `trackingUrl` links to. */
+export type Carrier = "ups" | "usps" | "fedex" | "dhl" | "royal_mail";
+export const CARRIERS: readonly Carrier[] = ["ups", "usps", "fedex", "dhl", "royal_mail"];
+
+export interface TrackingDetail {
+  /** As written in the message, without spaces. */
+  number: string;
+  /** `null` when the carrier is one flaremail does not know, or the message does not say. */
+  carrier: Carrier | null;
+  source: DetailSource;
+}
+
+export interface AmountDetail {
+  /** As written in the message, such as `$49.64` or `1.234,49 €`. */
+  text: string;
+  /** The number in `text`, or `null` when it cannot be read unambiguously. */
+  value: number | null;
+  /** The ISO 4217 code of its currency, when known. */
+  currency: string | null;
+  /** `paid`: paid or charged. `due`: still owed. `refund`: being paid back. */
+  kind: "paid" | "due" | "refund" | null;
+  /** Amounts are only ever found by Workers AI. */
+  source: "model";
+}
+
+/** Whether the reader said a message's key details were right. */
+export type DetailsFeedback = "right" | "wrong";
+
+/** What key details found in a message when it arrived. Only what was found is present. */
+export interface KeyDetails {
+  code?: CodeDetail;
+  tracking?: TrackingDetail;
+  /** The total of a receipt or order, the amount due on a bill, or a refund. */
+  amount?: AmountDetail;
+}
+
+/** The carrier's own page for a tracking number. */
+export function trackingUrl(carrier: Carrier, number: string): string {
+  const n = encodeURIComponent(number);
+  switch (carrier) {
+    case "ups":
+      return `https://www.ups.com/track?tracknum=${n}`;
+    case "usps":
+      return `https://tools.usps.com/go/TrackConfirmAction?tLabels=${n}`;
+    case "fedex":
+      return `https://www.fedex.com/fedextrack/?trknbr=${n}`;
+    case "dhl":
+      return `https://www.dhl.com/global-en/home/tracking.html?tracking-id=${n}&submit=1`;
+    case "royal_mail":
+      return `https://www.royalmail.com/track-your-item#/tracking-results/${n}`;
+  }
+}
+
 /** What a mailbox's AI features worked out about a message when it arrived. Only the features that ran are present. */
 export interface MessageAi {
   spam?: SpamFilterResult;
   tab?: SmartTabsResult;
+  /** Present only when key details found something, and not after the reader said it was wrong. */
+  details?: KeyDetails;
+  details_feedback?: DetailsFeedback;
 }
 
 // ---------------------------------------------------------------- webhooks and events
@@ -1231,7 +1313,7 @@ export const DEFAULT_DEPLOYMENT_DEFAULTS: DeploymentDefaults = {
   show_images: true,
   mailbox_quota_bytes: null,
   mailbox_daily_send_limit: 500,
-  mailbox_ai: { spam_filter: false, smart_tabs: false, summaries: false, writing_help: false },
+  mailbox_ai: { spam_filter: false, smart_tabs: false, key_details: false, summaries: false, writing_help: false },
 };
 
 // ---------------------------------------------------------------- onboarding

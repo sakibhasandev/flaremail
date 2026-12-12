@@ -5,6 +5,7 @@ import type {
   EmailAddress,
   Envelope,
   FolderRole,
+  KeyDetails,
   MessageAi,
   MimePart,
   SendResult,
@@ -59,6 +60,11 @@ export interface DeliverInput extends StoredObject {
   spam?: SpamFilterResult;
   /** Smart tabs' answer, when the mailbox has them on and `arrivalQuestions` said to ask. */
   tab?: SmartTabsResult;
+  /**
+   * What key details found, when the mailbox has them on and `arrivalQuestions` said to
+   * look. Kept only for mail that goes to the Inbox without a warning.
+   */
+  details?: KeyDetails;
 }
 
 /** What `arrivalQuestions` reads of a delivery. */
@@ -72,12 +78,21 @@ export interface ArrivalCheckInput {
   spam_filter: boolean;
   /** Whether the mailbox has smart tabs on and the header rules found no tab. */
   smart_tabs: boolean;
+  /** Whether the mailbox has key details on. */
+  key_details: boolean;
 }
 
-/** Which of the classifier's questions a mailbox wants asked about a delivery. */
+/**
+ * How a mailbox wants key details looked for: not at all, with patterns only, or with
+ * patterns and then Workers AI for what they cannot find.
+ */
+export type DetailsSearch = "none" | "patterns" | "model";
+
+/** Which of the classifier's questions a mailbox wants asked about a delivery, and how to look for key details. */
 export interface ArrivalQuestions {
   spam: boolean;
   tab: boolean;
+  details: DetailsSearch;
 }
 
 /** How a batch changes the mailbox, beyond the request itself. */

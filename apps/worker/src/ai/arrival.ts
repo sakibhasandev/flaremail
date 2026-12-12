@@ -1,17 +1,20 @@
 // The pass a mailbox's AI features make over a message as it arrives, before
-// it is stored (docs/ai-features.md, 3.3): the spam filter and smart tabs.
+// it is stored (docs/ai-features.md, 3.3): the spam filter, smart tabs and key
+// details.
 //
 // The email handler runs it once per delivery. Each target mailbox with a
-// feature on says which questions it wants asked about the message (it knows
-// its sender lists and whom it has written to); the model is then asked at
-// most once, with every question any of them wants, and each mailbox gets the
-// answers to its own questions to apply.
+// feature on says which questions it wants asked about the message, and how to
+// look for key details (it knows its sender lists and whom it has written to).
+// The classifier is then asked at most once, with every question any of them
+// wants, and key details are looked for once, beside it; each mailbox gets the
+// answers to its own questions, and the details it asked for, to apply.
 
-import type { Category, MailboxAiSettings, SmartTabsResult, SpamFilterResult } from "@flaremail/api";
+import type { Category, KeyDetails, MailboxAiSettings, SmartTabsResult, SpamFilterResult } from "@flaremail/api";
 import { mailboxStub, type AppEnv } from "../env";
 import type { AuthResults } from "../mail/auth-results";
 import { attachmentPreview, flattenAddresses, getHeader, type ParsedMessage } from "../mail/mime";
-import type { ArrivalCheckInput, ArrivalQuestions, IndexFields, SearchFields } from "../mailbox/types";
+import type { ArrivalCheckInput, ArrivalQuestions, DetailsSearch, IndexFields, SearchFields } from "../mailbox/types";
+import { detailsFor, findDetails } from "./details";
 import { CLASSIFIER } from "./models";
 import { classifierAnswers, runModel } from "./run";
 import { readSpamAnswer, SPAM_QUESTION } from "./spam";
@@ -51,10 +54,11 @@ export function arrivalState(m: ArrivingMessage) {
   };
 }
 
-/** The classifier's answers about an arriving message, for the questions that were asked. */
+/** The classifier's answers about an arriving message, for the questions that were asked, and its key details. */
 export interface ArrivalAnswers {
   spam?: SpamFilterResult;
   tab?: SmartTabsResult;
+  details?: KeyDetails;
 }
 
 /**
@@ -64,7 +68,7 @@ export interface ArrivalAnswers {
 export async function classifyArrival(
   env: Pick<AppEnv, "AI">,
   message: ArrivingMessage,
-  asking: ArrivalQuestions,
+  asking: Pick<ArrivalQuestions, "spam" | "tab">,
 ): Promise<ArrivalAnswers | null> {
   if (!asking.spam && !asking.tab) return null;
   const questions = { ...(asking.spam && { spam: SPAM_QUESTION }), ...(asking.tab && { tab: TAB_QUESTION }) };
@@ -83,16 +87,22 @@ export async function classifyArrival(
 }
 
 /** A delivery, as the arrival pass decides what to ask about it. */
-export interface ArrivingDelivery extends Omit<ArrivalCheckInput, "spam_filter" | "smart_tabs"> {
+export interface ArrivingDelivery extends Omit<ArrivalCheckInput, "spam_filter" | "smart_tabs" | "key_details"> {
   /** The tab the header rules chose, which smart tabs never overrule. */
   category: Category | null;
+}
+
+/** The most thorough way any mailbox wants key details looked for. */
+function widestSearch(searches: DetailsSearch[]): DetailsSearch {
+  return searches.includes("model") ? "model" : searches.includes("patterns") ? "patterns" : "none";
 }
 
 /**
  * The answers for each target mailbox that wants any. Each mailbox with a feature on
  * says what it wants asked about this delivery; the model is then asked once, with
- * every question any of them wants, and each gets the answers to its own. A mailbox
- * that is missing gets the message as if its features were off.
+ * every question any of them wants, key details are looked for once beside it, and
+ * each mailbox gets the answers and details it asked for. A mailbox that is missing
+ * gets the message as if its features were off.
  */
 export async function arrivalAnswers(
   env: AppEnv,
@@ -105,8 +115,8 @@ export async function arrivalAnswers(
   const wanted = (
     await Promise.all(
       targets.map(async ({ id, ai }) => {
-        const features = { spam_filter: ai.spam_filter, smart_tabs: ai.smart_tabs && category === null };
-        if (!features.spam_filter && !features.smart_tabs) return null;
+        const features = { spam_filter: ai.spam_filter, smart_tabs: ai.smart_tabs && category === null, key_details: ai.key_details };
+        if (!features.spam_filter && !features.smart_tabs && !features.key_details) return null;
         try {
           return { id, asking: await mailboxStub(env, id).arrivalQuestions({ ...check, ...features }) };
         } catch (err) {
@@ -116,17 +126,28 @@ export async function arrivalAnswers(
         }
       }),
     )
-  ).filter((w) => w !== null && (w.asking.spam || w.asking.tab)) as { id: string; asking: ArrivalQuestions }[];
+  ).filter((w) => w !== null && (w.asking.spam || w.asking.tab || w.asking.details !== "none")) as {
+    id: string;
+    asking: ArrivalQuestions;
+  }[];
   if (wanted.length === 0) return result;
   const asking = { spam: wanted.some((w) => w.asking.spam), tab: wanted.some((w) => w.asking.tab) };
-  const answers = await classifyArrival(env, message(), asking);
-  if (!answers) return result;
+  const search = widestSearch(wanted.map((w) => w.asking.details));
+  const arriving = message();
+  const [answers, found] = await Promise.all([
+    classifyArrival(env, arriving, asking),
+    search === "none"
+      ? null
+      : findDetails(env, { from: formatAddress(arriving.index.from), subject: arriving.index.subject, body: arriving.search.body }, search === "model"),
+  ]);
   for (const w of wanted) {
+    const details = found ? detailsFor(found, w.asking.details) : undefined;
     const mine: ArrivalAnswers = {
-      ...(w.asking.spam && answers.spam && { spam: answers.spam }),
-      ...(w.asking.tab && answers.tab && { tab: answers.tab }),
+      ...(w.asking.spam && answers?.spam && { spam: answers.spam }),
+      ...(w.asking.tab && answers?.tab && { tab: answers.tab }),
+      ...(details && { details }),
     };
-    if (mine.spam || mine.tab) result.set(w.id, mine);
+    if (mine.spam || mine.tab || mine.details) result.set(w.id, mine);
   }
   return result;
 }

@@ -70,6 +70,7 @@ import { HtmlBody, TextBody, RemoteImagesBanner, cidResolver } from "../../../..
 import { MoveMenu } from "../../../../components/MoveMenu";
 import { detailOption, useUnsubscribe } from "../../../../components/Unsubscribe";
 import { FileIcon } from "../../../../components/FileIcon";
+import { KeyDetailsCard, showsDetails } from "../../../../components/KeyDetails";
 import { HighlightSearch, Marked } from "../../../../lib/highlight";
 import { Popover } from "@base-ui/react/popover";
 import { Toggle } from "@base-ui/react/toggle";
@@ -1116,7 +1117,8 @@ function MessageCard({
   const sender = m.from?.address ?? "";
   const auth = m.authentication;
   const authFailed = auth && (auth.dmarc === "fail" || (auth.spf === "fail" && auth.dkim !== "pass"));
-  const inJunk = folders.find((f) => f.id === m.folder_id)?.role === "junk";
+  const role = folders.find((f) => f.id === m.folder_id)?.role;
+  const inJunk = role === "junk";
   const suspect = spamFlagged(m);
   const senders = useQuery({ ...sendersQuery(mailboxId), enabled: suspect && !inJunk });
   const allowed = senderRuleFor(senders.data, sender)?.action === "allow";
@@ -1184,6 +1186,7 @@ function MessageCard({
             </span>
           </div>
         )}
+        {m.details && showsDetails(role) && !suspect && <KeyDetailsCard mailboxId={mailboxId} message={m} details={m.details} />}
         {m.html ? (
           <HtmlBody
             html={m.html}

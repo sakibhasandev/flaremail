@@ -190,6 +190,8 @@ Authentication and sender lists do not catch spam from a domain the spammer owns
 
 Smart tabs, a second switch, ask the same call a second question when the header rules leave a message from a stranger in Primary: which inbox tab it belongs in. The message goes in that tab when the model gives it 0.8 or more ([section 4.3](ai-features.md#43-smarter-inbox-tabs)).
 
+Key details, a third, look for a sign-in code, a tracking number and an amount as the message arrives: with patterns, and for mail from strangers that the patterns leave short, with `@cf/cloudflare/clairic-flash` beside the classifier's call. What is found is kept in the message's `ai` column, unless the message goes to Junk or gets a warning ([section 4.4](ai-features.md#44-key-details)).
+
 ### 5.6 Importing mail
 
 People moving to flaremail bring their old mail in one of two ways. Both run inside the owner's Cloudflare account, so the old account's password and mail pass through no other service.
@@ -552,7 +554,7 @@ packages/
 docs/
   system-design.md
   api.md
-  ai-features.md   Workers AI features: the spam filter, smart tabs, and the ones planned
+  ai-features.md   Workers AI features: the spam filter, smart tabs, key details, and the ones planned
 scripts/    pnpm dev:setup, pnpm release, and update-from-upstream.sh, which
             updates a copy of flaremail
 .github/workflows/update.yml   runs the update script in a copy once a day

@@ -4,12 +4,14 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient, useSuspenseQue
 import {
   Archive,
   ChevronDown,
+  Copy,
   Folder as FolderIcon,
   Inbox,
   FileText,
   Send,
   MailOpen,
   Mail,
+  Package,
   Paperclip,
   RefreshCw,
   Search,
@@ -77,6 +79,7 @@ import { SearchChips } from "../../../components/SearchChips";
 import { useUnsubscribe } from "../../../components/Unsubscribe";
 import { endMessageDrag, startMessageDrag, useDropTargets } from "../../../lib/drag";
 import { FileIcon } from "../../../components/FileIcon";
+import { freshCode, showsDetails, trackingLink, useCopy } from "../../../components/KeyDetails";
 import { HighlightSearch, Marked } from "../../../lib/highlight";
 
 interface ListSearch {
@@ -927,6 +930,9 @@ function MessageRow({
   const own = folders.find((f) => f.id === m.folder_id);
   // In search results each message shows what its own folder would show.
   const outgoing = showFolder ? own?.role === "sent" || own?.role === "drafts" : sentLike;
+  const copy = useCopy();
+  const code = showsDetails(own?.role) ? freshCode(m) : null;
+  const track = showsDetails(own?.role) ? trackingLink(m.details) : null;
   // Only the default density shows attachments under the message.
   const files = density === "default" ? (m.attachment_preview ?? []) : [];
   const compact = density === "compact";
@@ -949,7 +955,7 @@ function MessageRow({
       <PlainButton onClick={(e) => { e.stopPropagation(); onOpen(); }}
         className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 text-left @2xl:grid-cols-[12.5rem_minmax(0,1fr)_auto]">
         <RowFrom m={m} outgoing={outgoing} ownAddresses={ownAddresses} unread={unread} />
-        <RowSubject m={m} outgoing={outgoing} folder={showFolder ? own : undefined} chip={chip} unread={unread} />
+        <RowSubject m={m} outgoing={outgoing} folder={showFolder ? own : undefined} chip={chip} code={code} unread={unread} />
         <RowDate m={m} unread={unread} paperclip={m.has_attachments && files.length === 0} />
         {files.length > 0 && <RowAttachments files={files} />}
       </PlainButton>
@@ -962,6 +968,8 @@ function MessageRow({
         onToggleRead={onToggleRead}
         onUnsubscribe={onUnsubscribe}
         unsubscribing={unsubscribing}
+        onCopyCode={code ? () => copy(code, "Code") : undefined}
+        track={track}
       />
     </div>
   );
@@ -1037,6 +1045,7 @@ function RowSubject({
   outgoing,
   folder,
   chip,
+  code,
   unread,
 }: {
   m: MessageSummary;
@@ -1044,6 +1053,8 @@ function RowSubject({
   /** The row's folder, where the list mixes folders. */
   folder: Folder | undefined;
   chip: Category | undefined;
+  /** A new sign-in code found in the message, which the row's actions copy. */
+  code: string | null;
   unread: boolean;
 }) {
   return (
@@ -1051,6 +1062,7 @@ function RowSubject({
       {hasFlag(m.flags, "\\Draft") && !outgoing && <span className="text-xs text-danger">Draft</span>}
       {folder && <span className="truncate rounded bg-hover px-1.5 text-xs">{folderLabel(folder)}</span>}
       {chip && <span className="shrink-0 rounded bg-hover px-1.5 text-xs text-fg">{CATEGORY_META[chip].label}</span>}
+      {code && <span className="shrink-0 rounded border border-line-strong px-1.5 font-mono text-xs tracking-wider text-fg" aria-label={`Code ${code}`}>{code}</span>}
       <span className={cx("truncate", unread ? "font-semibold text-fg" : "text-read-fg")}>{m.subject ? <Marked text={m.subject} part="subject" /> : "(no subject)"}</span>
       {m.snippet && <span className="hidden min-w-0 flex-1 truncate text-muted sm:block">– <Marked text={m.snippet} part="body" /></span>}
     </span>
@@ -1081,6 +1093,9 @@ function RowAttachments({ files }: { files: AttachmentPreview[] }) {
   );
 }
 
+/** A text action among a row's hover actions, as Gmail shows Unsubscribe. */
+const ROW_PILL = "mr-1.5 inline-flex h-7 shrink-0 items-center rounded-md border border-line-strong px-2.5 text-[13px] font-medium hover:bg-hover";
+
 /** The row's own actions, shown in place of its date while it is hovered or focused. */
 function RowActions({
   compact,
@@ -1091,6 +1106,8 @@ function RowActions({
   onToggleRead,
   onUnsubscribe,
   unsubscribing,
+  onCopyCode,
+  track,
 }: {
   compact: boolean;
   unread: boolean;
@@ -1100,6 +1117,10 @@ function RowActions({
   onToggleRead: () => void;
   onUnsubscribe?: () => void;
   unsubscribing?: boolean;
+  /** A new sign-in code in the message: Copy code among the actions. */
+  onCopyCode?: () => void;
+  /** A tracking number whose carrier flaremail knows: Track package among the actions. */
+  track?: { url: string; carrier: string } | null;
 }) {
   return (
     <div
@@ -1111,11 +1132,23 @@ function RowActions({
       )}
       onClick={(e) => e.stopPropagation()}
     >
+      {onCopyCode && (
+        <PlainButton onClick={onCopyCode} className={cx(ROW_PILL, "gap-1.5")}>
+          <Copy className="size-4" />
+          Copy code
+        </PlainButton>
+      )}
+      {track && (
+        <a href={track.url} target="_blank" rel="noopener noreferrer" className={cx(ROW_PILL, "gap-1.5")} aria-label={`Track package with ${track.carrier}`}>
+          <Package className="size-4" />
+          Track package
+        </a>
+      )}
       {onUnsubscribe && (
         <PlainButton
           onClick={onUnsubscribe}
           disabled={unsubscribing}
-          className="mr-1.5 h-7 shrink-0 rounded-md border border-line-strong px-2.5 text-[13px] font-medium hover:bg-hover disabled:opacity-60"
+          className={cx(ROW_PILL, "disabled:opacity-60")}
         >
           {unsubscribing ? "Unsubscribing…" : "Unsubscribe"}
         </PlainButton>

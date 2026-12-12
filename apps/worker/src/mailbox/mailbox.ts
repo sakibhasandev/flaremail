@@ -45,12 +45,14 @@ import type {
   BatchRequest,
   BatchResult,
   DeliveryStatus,
+  DetailsFeedback,
   EmailAddress,
   Folder,
   FolderRole,
   FolderUids,
   LiveEvent,
   MailboxUsage,
+  KeyDetails,
   MessageAi,
   MessageChanges,
   MessageIndexEntry,
@@ -298,10 +300,15 @@ const LIST = {
   attachment_structure: sql<string | null>`CASE WHEN ${messages.has_attachments} = 1 THEN ${messages.structure} END`,
   /** The header, only for mail from a list: the rest never need it read. */
   unsubscribe_header: sql<string | null>`CASE WHEN instr(lower(${messages.header}), 'list-unsubscribe:') > 0 THEN ${messages.header} END`,
+  /** What key details found, without the rest of what AI features worked out. */
+  details: sql<string | null>`json_extract(${messages.ai}, '$.details')`,
 };
 
-function toListSummary(row: SummaryRow & { attachment_structure: string | null; unsubscribe_header: string | null }): MessageSummary {
+function toListSummary(
+  row: SummaryRow & { attachment_structure: string | null; unsubscribe_header: string | null; details: string | null },
+): MessageSummary {
   const summary = toSummary(row);
+  if (row.details) summary.details = JSON.parse(row.details) as KeyDetails;
   if (row.attachment_structure) {
     summary.attachment_preview = attachmentPreview(JSON.parse(row.attachment_structure) as MimePart);
   }
@@ -1148,23 +1155,26 @@ export class Mailbox extends DurableObject<AppEnv> {
   }
 
   /**
-   * Which of the classifier's questions to ask about a delivery, for the features that
-   * `input` says are on. Neither is asked about a retry of a delivery already stored,
-   * mail that a block rule or failed authentication sends to Junk, mail from an address
-   * the mailbox has written to, or replies to the mailbox's own mail: people's mail stays
-   * in Primary. The spam filter also skips allowed senders, and mail that failed
-   * authentication but that an allow rule lets in.
+   * Which of the classifier's questions to ask about a delivery, and how to look for key
+   * details, for the features that `input` says are on. Nothing is asked or looked for in a
+   * retry of a delivery already stored, or in mail that a block rule or failed authentication
+   * sends to Junk. Neither question is asked about mail from an address the mailbox has
+   * written to, or replies to the mailbox's own mail: people's mail stays in Primary, and key
+   * details in it come from patterns, never the model. The spam filter also skips allowed
+   * senders, and mail that failed authentication but that an allow rule lets in.
    */
   arrivalQuestions(input: ArrivalCheckInput): ArrivalQuestions {
-    const none = { spam: false, tab: false };
-    if ((!input.spam_filter && !input.smart_tabs) || this.hasDelivery(input.dedupe_key)) return none;
+    const none: ArrivalQuestions = { spam: false, tab: false, details: "none" };
+    if ((!input.spam_filter && !input.smart_tabs && !input.key_details) || this.hasDelivery(input.dedupe_key)) return none;
     const rule = this.senderRule(input.sender);
     if (rule === "block" || (input.junk.junk && (rule !== "allow" || input.junk.dmarc_failed))) return none;
     const spam = input.spam_filter && rule === null && !input.junk.junk;
-    if (!spam && !input.smart_tabs) return none;
-    if (input.sender && this.hasWrittenTo(input.sender.toLowerCase())) return none;
-    if (this.repliesToOwnMail(input.refs)) return none;
-    return { spam, tab: input.smart_tabs };
+    if (!spam && !input.smart_tabs && !input.key_details) return none;
+    // People's mail: no question, and key details from patterns alone.
+    if ((input.sender && this.hasWrittenTo(input.sender.toLowerCase())) || this.repliesToOwnMail(input.refs)) {
+      return { ...none, details: input.key_details ? "patterns" : "none" };
+    }
+    return { spam, tab: input.smart_tabs, details: input.key_details ? "model" : "none" };
   }
 
   /** Stores an incoming message in Inbox or Junk, or a delivery-failure notice. Called once per mailbox for each delivery. */
@@ -1181,9 +1191,12 @@ export class Mailbox extends DurableObject<AppEnv> {
       const spam = rule === null && !input.junk.junk ? input.spam : undefined;
       const tab = decided ? undefined : input.tab;
       const junk = decided || spam?.action === "junk";
+      // Key details make mail easier to act on, so mail that is junk or doubted gets none.
+      const details = junk || spam?.action === "warning" ? undefined : input.details;
       const flags = junk ? ["$Junk"] : [];
       if (spam?.action === "junk" && spam.verdict === "phishing") flags.push("$Phishing");
-      const ai: MessageAi | null = spam || tab ? { ...(spam && { spam }), ...(tab && { tab }) } : null;
+      const ai: MessageAi | null =
+        spam || tab || details ? { ...(spam && { spam }), ...(tab && { tab }), ...(details && { details }) } : null;
       const folder = this.folderRow(junk ? "junk" : "inbox");
       const modseq = this.nextModseq();
       const { id, uid } = this.insertMessage(folder, input, flags, modseq, ai);
@@ -1840,13 +1853,34 @@ export class Mailbox extends DurableObject<AppEnv> {
     return result;
   }
 
-  async updateMessage(id: string, update: { flags?: FlagChange; folder_id?: number }, opts: BatchOptions = {}): Promise<MessageSummary> {
-    if (!this.getMessage(id)) throw notFound("Message");
+  async updateMessage(
+    id: string,
+    update: { flags?: FlagChange; folder_id?: number; details_feedback?: DetailsFeedback },
+    opts: BatchOptions = {},
+  ): Promise<MessageSummary> {
+    const found = this.getMessage(id);
+    if (!found) throw notFound("Message");
+    if (update.details_feedback) this.setDetailsFeedback(id, found.folder_id, found.ai, update.details_feedback);
     if (update.flags) await this.batch({ action: "flags", ids: [id], flags: update.flags }, opts);
     if (update.folder_id !== undefined) await this.batch({ action: "move", ids: [id], to_folder_id: update.folder_id }, opts);
     const row = this.db.select(SUMMARY).from(messages).where(eq(messages.id, id)).get();
     if (!row) throw notFound("Message");
     return toSummary(row);
+  }
+
+  /**
+   * Keeps what the reader said of a message's key details. Wrong ones are removed, so
+   * neither the list nor the message shows them again.
+   */
+  private setDetailsFeedback(id: string, folderId: number, ai: MessageAi | null, feedback: DetailsFeedback): void {
+    const { details, ...rest } = ai ?? {};
+    const kept = feedback === "right" && details ? { details } : {};
+    this.db
+      .update(messages)
+      .set({ ai: { ...rest, ...kept, details_feedback: feedback } })
+      .where(eq(messages.id, id))
+      .run();
+    this.notify([folderId]);
   }
 
   async deleteMessage(id: string): Promise<void> {

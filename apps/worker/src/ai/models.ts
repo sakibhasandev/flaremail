@@ -13,6 +13,19 @@ export const CLASSIFIER = {
 } as const;
 
 /**
+ * Pulls typed values out of text: each field asked for comes back with a
+ * confidence, and text answers with where in the text they were found. Used
+ * for key details (docs/ai-features.md, 4.4). Its own normalizing of printed
+ * numbers failed on "1.234,49 €" on 2026-12-12, so amounts are asked for as
+ * text and read here.
+ */
+export const EXTRACTOR = {
+  name: "@cf/cloudflare/clairic-flash",
+  /** The model's input names it again, as `model`. */
+  selector: "clairic-flash",
+} as const;
+
+/**
  * Turns text into a vector of 1,024 numbers, for comparing messages by
  * meaning. Vectors from different models cannot be compared, so each stored
  * vector names the model that made it.

@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { Inbox, PenLine, ShieldAlert, Sparkles } from "../../../components/icons";
+import { Inbox, Passcode, PenLine, ShieldAlert, Sparkles } from "../../../components/icons";
 import { aiSettingsQuery, meQuery } from "../../../lib/queries";
 import { Badge, Card, ErrorBox, IconTile, Loading, PageHeader, Switch } from "../../../components/ui";
 import { suggestedReplies } from "../../../lib/display";
@@ -62,6 +62,20 @@ function Features({ mailboxId }: { mailboxId: string }) {
         <p>
           For each message it sorts, it sends Workers AI what the spam filter sends, in the same request when the filter is on too. It costs
           about $0.02 per 1,000 messages sorted, or $0.01 with the spam filter on.
+        </p>
+      </Feature>
+      <Feature icon={<Passcode />} title="Key details" on={query.data.key_details}>
+        <p>
+          Finds what you would open a message only to look for: a sign-in code, a parcel&rsquo;s tracking number, or the total you paid,
+          owe or are being refunded. A new code gets a copy button in the message list for 15 minutes, and a card above the message shows
+          what was found, with a link to the carrier&rsquo;s own tracking page for UPS, USPS, FedEx, DHL and Royal Mail. Mail in Junk, and
+          mail the spam filter doubts, gets none.
+        </p>
+        <p>
+          Codes and tracking numbers are found by matching the text, without a model. Only when a message from someone you have not
+          written to looks like it has one the matching missed, or looks like a receipt, bill or refund, does it send Workers AI the
+          sender, subject and up to 6,000 characters of text, without links. Anything the model finds must be written in the message to
+          be shown. It costs about $0.0001 for each message it reads.
         </p>
       </Feature>
       <Feature icon={<Sparkles />} title="Conversation summaries" on={query.data.summaries}>

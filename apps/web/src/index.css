@@ -495,6 +495,9 @@ body {
   --color-line: #e5e7eb;
   --color-line-strong: #90959b;
   --color-accent: #1556ae;
+  --color-accent-hover: #104982;
+  --color-accent-fg: #ffffff;
+  --color-accent-soft: #d8eaff;
   --color-warn: #854500;
   --color-warn-soft: #fff5db;
   --color-danger: #a42121;

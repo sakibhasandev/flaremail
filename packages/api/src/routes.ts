@@ -464,7 +464,7 @@ export const API_ROUTES: readonly RouteDoc[] = [
     tag: "Messages",
     summary: "Update a message",
     description:
-      "Changes its flags, moves it to `folder_id`, or both. A moved message keeps its `id` and gets a new `uid`. Returns the message as it is now.",
+      "Changes its flags, moves it to `folder_id`, or both. A moved message keeps its `id` and gets a new `uid`. `details_feedback` says whether its key details were right; `wrong` removes them. Returns the message as it is now.",
     access: "manage",
     params: MESSAGE_ID,
     body: { type: "UpdateMessageRequest" },
@@ -629,6 +629,8 @@ export const API_ROUTES: readonly RouteDoc[] = [
       "`spam_filter` checks arriving mail with Workers AI for spam, phishing and scams. It skips mail that already goes to Junk, mail from allowed senders, from addresses the mailbox has sent to, and replies to the mailbox's own mail, and it never checks imports, drafts or Sent copies. For each message it checks, it sends the model the sender, Reply-To, subject, Cloudflare's authentication results, whether there is a `List-Unsubscribe` header, the hosts of up to 20 links, up to 5 attachment names, and up to 3,000 characters of text. Clear junk goes to Junk; doubtful mail stays in the Inbox with a warning. The message's `spam_filter` and the `message.received` webhook's `ai.spam` say what it decided. When Workers AI fails or takes over 8 seconds, the message is delivered as if the filter were off. While it is on, mail moved into or out of Junk, or marked `$Junk` or `$NotJunk`, is kept as examples for it to learn from (the newest 500 of each, deleted when the filter is turned off).",
       "",
       "`smart_tabs` sorts arriving mail that the header rules leave in Primary into Promotions, Social, Updates, Forums or Purchases, when Workers AI gives that tab 0.8 or more. It skips mail from addresses the mailbox has sent to, replies to the mailbox's own mail, and mail that goes to Junk because of a block rule or failed authentication. It sends the model what the spam filter does, in the same request when both are on. The message's `smart_tabs` and the `message.received` webhook's `ai.tab` say what it chose.",
+      "",
+      "`key_details` finds a one-time code, a parcel's tracking number and the amount paid, owed or refunded in arriving mail, kept as the message's `details` (in folder and search pages, the message's detail, and the `message.received` webhook's `ai.details`). Codes and tracking numbers come from patterns first. Workers AI is asked only about mail from senders the mailbox has not written to that looks like it has one the patterns missed, or an amount, and is shown the sender, subject and up to 6,000 characters of text without links; what it answers is kept only when it is written in the message. Mail that goes to Junk, or that the spam filter warns about, gets none.",
       "",
       "`summaries` and `writing_help` run only when asked: Summarize a conversation, Suggest replies, and Draft or rewrite text.",
     ].join("\n"),

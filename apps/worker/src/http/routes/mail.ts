@@ -262,6 +262,8 @@ mailRoutes.get("/mailboxes/:mailbox/messages/:id", async (c) => {
     unsubscribe: unsubscribeInfo(fields, content.html, content.text),
     spam_filter: ai?.spam ?? null,
     smart_tabs: ai?.tab ?? null,
+    ...(ai?.details && { details: ai.details }),
+    ...(ai?.details_feedback && { details_feedback: ai.details_feedback }),
   };
   return c.json(detail);
 });
@@ -366,6 +368,9 @@ mailRoutes.get("/mailboxes/:mailbox/messages/:id/attachments/:n", async (c) => {
 
 mailRoutes.patch("/mailboxes/:mailbox/messages/:id", async (c) => {
   const body = await readJson<UpdateMessageRequest>(c);
+  if (body.details_feedback !== undefined && body.details_feedback !== "right" && body.details_feedback !== "wrong") {
+    throw badRequest("details_feedback must be right or wrong.");
+  }
   const { mailbox, stub } = await open(c, "write");
   return c.json(await stub.updateMessage(c.req.param("id")!, body, batchOptions(mailbox)));
 });

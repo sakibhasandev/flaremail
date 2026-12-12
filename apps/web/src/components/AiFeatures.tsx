@@ -4,7 +4,7 @@
 
 import { useId, type ComponentType } from "react";
 import type { MailboxAiSettings } from "@flaremail/api";
-import { Inbox, PenLine, ShieldAlert, Sparkles } from "./icons";
+import { Inbox, Passcode, PenLine, ShieldAlert, Sparkles } from "./icons";
 import { cx, Switch } from "./ui";
 
 export interface AiFeature {
@@ -29,6 +29,13 @@ export const AI_FEATURES: AiFeature[] = [
     icon: Inbox,
     summary:
       "Sorts new mail from senders the mailbox does not know into Promotions, Social, Updates, Forums or Purchases when the header alone does not say. About $0.02 per 1,000 messages sorted, or $0.01 with the spam filter on.",
+  },
+  {
+    key: "key_details",
+    title: "Key details",
+    icon: Passcode,
+    summary:
+      "Finds sign-in codes, tracking numbers and amounts paid or owed in new mail, for a copy button in the list and a card above the message. Codes and tracking numbers usually need no model; for the rest, about $0.07 to $0.17 per 1,000 messages read.",
   },
   {
     key: "summaries",

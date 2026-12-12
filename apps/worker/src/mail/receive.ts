@@ -61,7 +61,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
   const dedupeKey = await deliveryKey(raw, parsed);
   const sender = (index.from?.address ?? message.from).toLowerCase();
   const receivedAt = Date.now();
-  // Mailboxes with the spam filter or smart tabs on, and only those, have the message read by Workers AI.
+  // Mailboxes with an AI feature on, and only those, have the message read by Workers AI or key details' patterns.
   const answers = await arrivalAnswers(
     env,
     ai,
@@ -94,6 +94,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
       quota_bytes: mailbox.quota_bytes,
       spam: answers.get(mailbox.id)?.spam,
       tab: answers.get(mailbox.id)?.tab,
+      details: answers.get(mailbox.id)?.details,
     });
     if (result.status !== "stored") await env.MESSAGES.delete(key);
     if (result.status === "full") full++;

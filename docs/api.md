@@ -75,16 +75,16 @@ All paths start with `/v1/mailboxes/{mailbox}`.
 
 | Query | Returns |
 | --- | --- |
-| `?folder=F[&is=unread\|read\|starred\|unstarred][&category=C,…]` | `Page<MessageSummary>`, newest first. Default folder: `inbox`. `folder=all` lists every folder but Junk and Trash, as Gmail's All Mail does; with `is=starred` it is Gmail's Starred. Summaries with attachments carry `attachment_preview`, the first five attachments' names and types. Mail with a `List-Unsubscribe` header carries `list_unsubscribe`: `{method}`, what `POST …/unsubscribe` would do (`one_click`, `email` or `website`), plus `url` for `website`. `category` lists categories to include: `social`, `promotions`, `updates`, `forums`, `purchases`, and `primary` for mail in none. |
+| `?folder=F[&is=unread\|read\|starred\|unstarred][&category=C,…]` | `Page<MessageSummary>`, newest first. Default folder: `inbox`. `folder=all` lists every folder but Junk and Trash, as Gmail's All Mail does; with `is=starred` it is Gmail's Starred. Summaries with attachments carry `attachment_preview`, the first five attachments' names and types. Mail with a `List-Unsubscribe` header carries `list_unsubscribe`: `{method}`, what `POST …/unsubscribe` would do (`one_click`, `email` or `website`), plus `url` for `website`. Mail in which the mailbox's key details found something carries `details` (see [AI features](#ai-features)). `category` lists categories to include: `social`, `promotions`, `updates`, `forums`, `purchases`, and `primary` for mail in none. |
 | `?folder=F&group=thread[&is=…][&category=C,…]` | The same list with one row per conversation, as Gmail's conversation view shows it: each conversation's newest message in the list, with `conversation`: `count` (its messages in any folder but Drafts, Junk and Trash, plus those listed), `ids` (its messages in the list, newest first, which an action on the row should act on), `unread`, `flagged` and `senders`. `is` then applies to the conversation: `unread` lists those with any unread message, `read` those with none. |
-| `?q=TEXT[&folder=F][&tz=ZONE]` | `Page<MessageSummary>` from full-text search over sender, recipients, subject and body. Supports `from:`, `to:`, `cc:`, `subject:`, `body:`, `"exact phrases"`; words match as prefixes; accents are ignored. Narrow it as in Gmail with `in:` (`inbox`, `sent`, `drafts`, `archive`, `junk` or `spam`, `trash`, `anywhere`), `label:` (a folder's name in lower case, spaces and `/` as `-`), `is:` (`unread`, `read`, `starred`, `unstarred`), `category:` (`primary` or a category), `has:attachment`, `after:`/`before:` a day (`2026/01/31`, read in the IANA zone `tz`, default UTC) and `newer_than:`/`older_than:` a span (`7d`, `2w`, `6m`, `1y`); these work without words too. Junk and Trash are left out unless the query or `folder` names them. Carries `attachment_preview` and `list_unsubscribe` like `?folder=`. |
+| `?q=TEXT[&folder=F][&tz=ZONE]` | `Page<MessageSummary>` from full-text search over sender, recipients, subject and body. Supports `from:`, `to:`, `cc:`, `subject:`, `body:`, `"exact phrases"`; words match as prefixes; accents are ignored. Narrow it as in Gmail with `in:` (`inbox`, `sent`, `drafts`, `archive`, `junk` or `spam`, `trash`, `anywhere`), `label:` (a folder's name in lower case, spaces and `/` as `-`), `is:` (`unread`, `read`, `starred`, `unstarred`), `category:` (`primary` or a category), `has:attachment`, `after:`/`before:` a day (`2026/01/31`, read in the IANA zone `tz`, default UTC) and `newer_than:`/`older_than:` a span (`7d`, `2w`, `6m`, `1y`); these work without words too. Junk and Trash are left out unless the query or `folder` names them. Carries `attachment_preview`, `list_unsubscribe` and `details` like `?folder=`. |
 | `?thread=ID` | `Page<MessageSummary>`: every message in a conversation, across folders. `ID` is a message's `thread_id`. |
 | `?folder=F&uids=SET[&fields=header,structure,envelope][&changed_since=MODSEQ]` | `Page<MessageIndexEntry>` in ascending UID order, up to 5000 a page. Reads only the index, never the message bodies. |
 | `?since_modseq=N` | `MessageChanges`: messages added or changed and messages removed in the whole mailbox since a counter value. `resync: true` means the value is too old (tombstones are kept 30 days), or one change touched more than 10,000 messages; reload everything. Changes made together (one modseq) always come in the same page, so a page can hold more than `limit` messages. |
 
 | Method and path | Needs | Purpose |
 | --- | --- | --- |
-| `GET …/messages/{id}` | read | `MessageDetail`: decoded headers, text, HTML (unsanitized), attachments, Cloudflare's SPF/DKIM/DMARC results, `unsubscribe`: how to leave the list it came from, from `List-Unsubscribe` or else a link in the body, or `null`, `spam_filter`: what the spam filter made of it when it arrived (`SpamFilterResult`), or `null` when the filter did not check it, and `smart_tabs`: the tab smart tabs chose for it (`SmartTabsResult`), or `null` when they did not sort it. |
+| `GET …/messages/{id}` | read | `MessageDetail`: decoded headers, text, HTML (unsanitized), attachments, Cloudflare's SPF/DKIM/DMARC results, `unsubscribe`: how to leave the list it came from, from `List-Unsubscribe` or else a link in the body, or `null`, `spam_filter`: what the spam filter made of it when it arrived (`SpamFilterResult`), or `null` when the filter did not check it, and `smart_tabs`: the tab smart tabs chose for it (`SmartTabsResult`), or `null` when they did not sort it, and `details` when key details found something, with `details_feedback` once the reader has said whether they were right. |
 | `GET …/messages/{id}/raw` | read | The original message. Supports `Range: bytes=a-b` (206). Combined with the byte offsets in a `MimePart`, a client can fetch one part. |
 | `GET …/messages/{id}/attachments/{n}` | read | Attachment `n` as `application/octet-stream`. `?inline=1` serves PNG, JPEG, GIF, WebP and AVIF with their own type. The real type is in `X-Flaremail-Content-Type`. |
 
@@ -94,7 +94,7 @@ All paths start with `/v1/mailboxes/{mailbox}`.
 | --- | --- | --- |
 | `POST …/messages/batch` | manage | `BatchRequest` → `BatchResult`. Actions: `flags`, `move`, `copy`, `delete` (permanent), `expunge`, `categorize` (`category`: a category, or `primary` for none; each item returns its `previous_category`, for Undo; IMAP sees no change). Select by `ids`, or by `folder_id` plus `uids`. `unchanged_since` gives CONDSTORE behavior: changed messages are skipped and listed in `modified`. Copies and moves return the new IDs and UIDs (`new_id`, `new_uid`, `dest_uid_validity`) for UIDPLUS. |
 | `POST …/messages/{id}/unsubscribe` | send | Asks the sender to stop, as Gmail's Unsubscribe does → `UnsubscribeResult`. With RFC 8058 one-click, flaremail posts the request itself (`one_click`); with a `mailto:` link it sends the email from the address the message came to (`email`); otherwise the sender only has a page (`website`, with its `url`) for the reader to finish on. After `one_click` or `email` the message gets the `$Unsubscribed` keyword. `409` when the message gives no way. |
-| `PATCH …/messages/{id}` | manage | `UpdateMessageRequest`: `{ "flags"?: FlagChange, "folder_id"? }`. |
+| `PATCH …/messages/{id}` | manage | `UpdateMessageRequest`: `{ "flags"?: FlagChange, "folder_id"?, "details_feedback"? }`. `details_feedback` (`right` or `wrong`) is the reader's word on its key details, as the reading pane's **Correct?** asks; `wrong` removes them, so the list and the message stop showing them. |
 | `DELETE …/messages/{id}` | manage | Deletes permanently. |
 | `POST …/messages?folder=F[&flags=\Seen,\Flagged][&received_at=MS]` | manage | Body: the raw message (`message/rfc822`). Stores it in a folder (IMAP APPEND, imports) → `AppendResult` with the UID. |
 
@@ -144,7 +144,7 @@ Each mailbox's AI features run on Workers AI in the deployment's own Cloudflare 
 
 | Method and path | Needs | Purpose |
 | --- | --- | --- |
-| `GET …/ai` | read | `MailboxAiSettings`: `{ "spam_filter": false, "smart_tabs": false, "summaries": false, "writing_help": false }`. Also in `Mailbox.ai`. |
+| `GET …/ai` | read | `MailboxAiSettings`: `{ "spam_filter": false, "smart_tabs": false, "key_details": false, "summaries": false, "writing_help": false }`. Also in `Mailbox.ai`. |
 | `POST …/threads/{thread}/summary` | read | `ThreadSummary`: two to four `bullets` on a conversation, and the `message_ids` they cover. Needs `summaries`. `?tz=` names the time zone dates are shown to the model in. |
 | `GET …/threads/{thread}/summary` | read | The summary made since the conversation last changed, or `404`. Never calls the model. Needs `summaries`. |
 | `POST …/messages/{id}/replies` | read | `SuggestedReplies`: up to three short `replies`, or none for mail that does not call for one. Needs `writing_help`. |
@@ -163,6 +163,18 @@ An allowed sender always reaches the Inbox, so allowing a sender (the web inbox'
 While the filter is on, the mailbox keeps examples of spam and of good mail for it to learn from. A message becomes an example of spam when it is moved into Junk or gets `$Junk`, and of good mail when it is moved out of Junk (except to Trash) or gets `$NotJunk`, through the API or a mail app alike. A job on the queue then embeds its sender, subject and first 2,000 characters with `@cf/baai/bge-m3`. The mailbox keeps the newest 500 of each, after their messages are deleted too, and deletes them all when the filter is turned off. The filter does not use them yet ([ai-features.md, 4.2](ai-features.md#42-learning-from-report-spam-and-not-junk)).
 
 Smart tabs (`smart_tabs`) sort arriving mail that the header rules leave in Primary into a tab. They skip mail the header rules already sort, mail from addresses the mailbox has sent to, replies to the mailbox's own mail, mail that goes to Junk because of a block rule or failed authentication, and retried deliveries. The model sees what the spam filter sees, in the same request when both are on, and gives a probability for each of `primary`, `promotions`, `social`, `updates`, `forums` and `purchases`. The message goes in the likeliest tab when that is a category with 0.8 or more (`applied: true`); otherwise it stays in Primary. When Workers AI fails, the message is delivered as if smart tabs were off.
+
+Key details (`key_details`) find a one-time code, a parcel's tracking number and the amount paid, owed or refunded in arriving mail, and keep them as the message's `details` (in folder and search pages, the message's detail and `message.received`), only when something was found:
+
+```json
+{
+  "code": { "value": "482913", "source": "pattern" },
+  "tracking": { "number": "1Z999AA10123456784", "carrier": "ups", "source": "pattern" },
+  "amount": { "text": "1.234,49 €", "value": 1234.49, "currency": "EUR", "kind": "due", "source": "model" }
+}
+```
+
+Codes and tracking numbers come from patterns in the text first (`source: "pattern"`). `@cf/cloudflare/clairic-flash` is asked, beside the spam filter's call and with the same 8 seconds, only for a message from a sender the mailbox has not written to (and not a reply to its own mail) that looks like it has a code or tracking number the patterns missed, or has an amount and words such as "total", "paid" or "invoice". It sees the sender, subject and up to 6,000 characters of text without links (the start, and the end, where totals often are). Its answers are kept only when it is sure enough (0.8 for codes and tracking numbers, 0.6 for amounts) and they are written in the message; amounts are only ever found by the model. `carrier` is `ups`, `usps`, `fedex`, `dhl`, `royal_mail` or `null`, from the number's format and check digit or the one carrier the message names. A message that goes to Junk, or that the spam filter warns about, gets no details; nor do retried deliveries, imports, drafts, Sent copies or IMAP `APPEND`. When Workers AI fails, the message keeps what the patterns found.
 
 Summaries (`summaries`) and writing help (`writing_help`) run only when asked, with `@cf/google/gemma-4-26b-a4b-it`. With either off for the mailbox, its endpoints answer `403`; when Workers AI fails or is slow (25 seconds for a summary, 20 for replies, 40 for `assist`), they answer `503` with the code `ai_unavailable`, and nothing is kept.
 
@@ -300,6 +312,9 @@ Answer with any `2xx` within 10 seconds. Anything else is retried with backoff (
         "verdict": "updates",
         "probabilities": { "primary": 0.03, "social": 0.01, "promotions": 0.02, "updates": 0.9, "forums": 0.01, "purchases": 0.03 },
         "applied": true
+      },
+      "details": {
+        "tracking": { "number": "1Z999AA10123456784", "carrier": "ups", "source": "pattern" }
       }
     }
   }
