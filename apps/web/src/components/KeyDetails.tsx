@@ -71,8 +71,8 @@ const PILL_SECONDARY = cx(PILL, "border border-line-strong text-accent hover:bg-
 
 /**
  * The card above a message, as Gmail shows one for a bill: what each detail is, the detail
- * in large type, and a way to copy or follow it. Under it, where it came from and whether
- * it is right; No removes it.
+ * in large type, and a way to copy or follow it. Under it, thumbs up and down for whether
+ * it is right; down removes it. Details the model found say so there too.
  */
 export function KeyDetailsCard({ mailboxId, message: m, details }: { mailboxId: string; message: MessageDetail; details: KeyDetails }) {
   const copy = useCopy();
@@ -124,24 +124,26 @@ export function KeyDetailsCard({ mailboxId, message: m, details }: { mailboxId: 
         )}
         {amount && <Detail title={`${AMOUNT_TITLES[amount.kind ?? "total"]} from ${sender}`} value={<span className="text-xl">{amount.text}</span>} />}
       </div>
-      <div className="mt-1 flex min-h-9 flex-wrap items-center justify-between gap-x-4 px-1 text-xs text-muted">
-        <span>{byModel ? "Found by AI in this email. AI can be wrong, so check before you act on it." : "Based on this email"}</span>
-        {said === "right" ? (
-          <span>Thanks</span>
-        ) : (
-          !m.details_feedback && (
-            <span className="flex items-center gap-0.5">
-              <span className="mr-1">Correct?</span>
-              <IconButton round label="Yes, it's right" disabled={feedback.isPending} onClick={() => feedback.mutate("right")}>
-                <ThumbsUp className="size-4" />
-              </IconButton>
-              <IconButton round label="No, remove it" disabled={feedback.isPending} onClick={() => feedback.mutate("wrong")}>
-                <ThumbsDown className="size-4" />
-              </IconButton>
-            </span>
-          )
-        )}
-      </div>
+      {(byModel || said === "right" || !m.details_feedback) && (
+        // w-0 min-w-full: the card alone sets the width, so it holds when Thanks replaces the thumbs.
+        <div className="mt-1 flex min-h-9 w-0 min-w-full items-center gap-x-4 pl-1 text-xs text-muted">
+          {byModel && <span className="min-w-0 flex-1">Found by AI in this email. AI can be wrong, so check before you act on it.</span>}
+          {said === "right" ? (
+            <span className="ml-auto pr-1">Thanks</span>
+          ) : (
+            !m.details_feedback && (
+              <span className="ml-auto flex shrink-0 items-center gap-0.5">
+                <IconButton round label="Yes, it's right" disabled={feedback.isPending} onClick={() => feedback.mutate("right")}>
+                  <ThumbsUp className="size-4" />
+                </IconButton>
+                <IconButton round label="No, remove it" disabled={feedback.isPending} onClick={() => feedback.mutate("wrong")}>
+                  <ThumbsDown className="size-4" />
+                </IconButton>
+              </span>
+            )
+          )}
+        </div>
+      )}
     </section>
   );
 }
