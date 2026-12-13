@@ -23,6 +23,7 @@ flaremail is open-source email you deploy once and own. Mail for any number of d
 - **Mail apps**: an IMAP, POP3 and SMTP proxy you run as a container on any small server (`apps/proxy`).
 - **Multi-domain**: many domains and mailboxes, addresses shared between mailboxes, catch-alls, plus-addressing.
 - **API and webhooks**: scoped API keys, signed webhooks, raw MIME in and out ([docs/api.md](docs/api.md)).
+- **AI agents**: an admin can connect Claude or another AI agent to a mailbox through its MCP server, to search, read and organize mail, and send it if allowed ([docs/api.md](docs/api.md#mcp-server-for-ai-agents)). The mail it reads goes to that agent's service.
 
 How it fits together, and why, is in [docs/system-design.md](docs/system-design.md).
 

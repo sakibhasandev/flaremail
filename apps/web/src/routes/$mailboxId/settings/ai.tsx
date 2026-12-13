@@ -1,10 +1,12 @@
 import { useId, type ReactNode } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { Inbox, Passcode, PenLine, ShieldAlert, Sparkles } from "../../../components/icons";
-import { aiSettingsQuery, meQuery } from "../../../lib/queries";
+import { Bot, Inbox, Passcode, PenLine, ShieldAlert, Sparkles } from "../../../components/icons";
+import { aiSettingsQuery, connectedAgentsQuery, meQuery } from "../../../lib/queries";
 import { Badge, Card, ErrorBox, IconTile, Loading, PageHeader, Switch } from "../../../components/ui";
+import { AgentPermissions } from "../../../components/AgentPermissions";
 import { suggestedReplies } from "../../../lib/display";
+import { relativeTime } from "../../../lib/format";
 
 export const Route = createFileRoute("/$mailboxId/settings/ai")({
   component: AiSettings,
@@ -102,6 +104,7 @@ function Features({ mailboxId }: { mailboxId: string }) {
         </p>
         {query.data.writing_help && <SuggestionsSwitch />}
       </Feature>
+      <Agents mailboxId={mailboxId} />
       <p className="mt-4 text-[13px] text-muted">
         {me.can_admin ? (
           <>
@@ -109,13 +112,67 @@ function Features({ mailboxId }: { mailboxId: string }) {
             <Link to="/admin/mailboxes" className="text-accent hover:underline">
               Admin → Mailboxes
             </Link>
+            , and connect AI agents in{" "}
+            <Link to="/admin/agents" className="text-accent hover:underline">
+              Admin → AI agents
+            </Link>
             .
           </>
         ) : (
-          "To turn a feature on or off for this mailbox, ask an admin."
+          "To turn a feature on or off for this mailbox, or to connect or disconnect an AI agent, ask an admin."
         )}
       </p>
     </>
+  );
+}
+
+/** The AI agents an admin connected to the mailbox, which everyone who opens it sees, since its mail goes to them. */
+function Agents({ mailboxId }: { mailboxId: string }) {
+  const agents = useQuery(connectedAgentsQuery(mailboxId));
+  const count = agents.data?.length ?? 0;
+  return (
+    <Card className="flex items-start gap-4 p-4">
+      <IconTile>
+        <Bot />
+      </IconTile>
+      <div className="min-w-0 flex-1">
+        <h2 className="flex items-center gap-2 text-sm leading-10 font-medium sm:leading-normal">
+          AI agents
+          {agents.data && <Badge tone={count ? "warn" : "neutral"}>{count ? `${count} connected` : "None"}</Badge>}
+        </h2>
+        <div className="mt-1 flex max-w-2xl flex-col gap-2 text-[13px] leading-relaxed text-muted">
+          <p>
+            An admin can connect Claude or another AI agent to this mailbox through flaremail&rsquo;s MCP server. A connected agent can
+            search and read the mailbox&rsquo;s mail, which goes to the agent&rsquo;s own service, outside this deployment&rsquo;s
+            Cloudflare account. Some may also mark, move and draft mail, or send it.
+          </p>
+          {agents.error ? (
+            <ErrorBox error={agents.error} onRetry={() => void agents.refetch()} />
+          ) : !agents.data ? (
+            <Loading />
+          ) : count > 0 ? (
+            <ul className="flex flex-col divide-y divide-line rounded-md border border-line">
+              {agents.data.map((a) => (
+                <li key={a.id} className="flex flex-col gap-1 px-3 py-2.5">
+                  <span className="flex flex-wrap items-center gap-2 text-[13px] font-medium text-fg">
+                    {a.label}
+                    <AgentPermissions permissions={a.permissions} />
+                  </span>
+                  <span className="text-xs">
+                    {[
+                      a.connected_by && `Connected by ${a.connected_by} ${relativeTime(a.created_at)}`,
+                      a.last_used_at ? `last used ${relativeTime(a.last_used_at)}` : "never used",
+                    ]
+                      .filter(Boolean)
+                      .join(", ")}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      </div>
+    </Card>
   );
 }
 

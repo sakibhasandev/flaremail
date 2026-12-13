@@ -1,6 +1,6 @@
 import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
-import { Globe, Inbox, LayoutDashboard, SlidersHorizontal, Smartphone, Users } from "../components/icons";
+import { Bot, Globe, Inbox, LayoutDashboard, SlidersHorizontal, Smartphone, Users } from "../components/icons";
 import { meQuery } from "../lib/queries";
 import { NavLink, SectionNav, Shell } from "../components/Shell";
 import { UpdateBanner } from "../components/Updates";
@@ -30,6 +30,9 @@ function AdminLayout() {
           </NavLink>
           <NavLink to="/admin/mailboxes" icon={Inbox}>
             Mailboxes
+          </NavLink>
+          <NavLink to="/admin/agents" icon={Bot}>
+            AI agents
           </NavLink>
           {me.is_owner && (
             <NavLink to="/admin/users" icon={Users}>

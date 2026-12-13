@@ -122,9 +122,22 @@ export interface CreateAppPasswordResponse {
   password: string;
 }
 
+/**
+ * What a key is for. `api`: the HTTP API under `/v1`. `mcp`: an AI agent, such as Claude, at the
+ * MCP server (`{api_url}/mcp`), and nowhere else. An `mcp` key opens one mailbox, always with
+ * `read`; only the owner, or an administrator of every domain the mailbox has an address on,
+ * can make one, and it stops working when its maker no longer administers the mailbox.
+ */
+export type ApiKeyKind = "api" | "mcp";
+export const API_KEY_KINDS: readonly ApiKeyKind[] = ["api", "mcp"];
+
+/** Where AI agents connect, on the API hostname: `{api_url}/mcp`. */
+export const MCP_PATH = "/mcp";
+
 export interface ApiKey {
   id: Id;
   label: string;
+  kind: ApiKeyKind;
   scope_type: ScopeType;
   /** Null for `deployment` scope. */
   scope_id: Id | null;
@@ -136,9 +149,27 @@ export interface ApiKey {
 
 export interface CreateApiKeyRequest {
   label: string;
+  /** `api` unless given. An `mcp` key needs `scope_type` `mailbox` and the `read` permission. */
+  kind?: ApiKeyKind;
   scope_type: ScopeType;
   scope_id?: Id | null;
   permissions: Permission[];
+}
+
+/**
+ * `GET …/agents`: an AI agent an admin connected to the mailbox, with an `mcp` key. Every
+ * person who can open the mailbox sees them, since their mail goes to the agent.
+ */
+export interface ConnectedAgent {
+  /** The key's ID (`key_…`). */
+  id: Id;
+  label: string;
+  /** `read` lets it search and read mail; `manage`, mark, move and draft; `send`, send. */
+  permissions: Permission[];
+  /** The email address of the admin who connected it, or null when they are gone. */
+  connected_by: string | null;
+  created_at: Millis;
+  last_used_at: Millis | null;
 }
 
 export interface CreateApiKeyResponse {

@@ -7,6 +7,7 @@ import type {
   ApiKey,
   AppPassword,
   CloudflareZone,
+  ConnectedAgent,
   Contact,
   DeploymentDefaults,
   Domain,
@@ -273,6 +274,13 @@ export const aiSettingsQuery = (mb: string) =>
   queryOptions({
     queryKey: [...keys.mailbox(mb), "ai"] as const,
     queryFn: () => api<MailboxAiSettings>(`${mbPath(mb)}/ai`),
+  });
+
+/** The AI agents connected to a mailbox. Under the credentials, which every change to an agent key refetches. */
+export const connectedAgentsQuery = (mb: string) =>
+  queryOptions({
+    queryKey: [...keys.credentials, "agents", mb] as const,
+    queryFn: async () => (await api<Page<ConnectedAgent>>(`${mbPath(mb)}/agents`)).items,
   });
 
 export const outboundQuery = (mb: string) =>

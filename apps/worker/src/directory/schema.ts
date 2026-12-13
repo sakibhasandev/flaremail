@@ -6,6 +6,7 @@
 import { sql } from "drizzle-orm";
 import { check, index, integer, primaryKey, sqliteTable, text, unique, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import type {
+  ApiKeyKind,
   DomainSetupStep,
   DomainStatus,
   ImportJob,
@@ -22,6 +23,7 @@ const MAILBOX_STATUSES = ["active", "disabled"] as const satisfies readonly Mail
 const DOMAIN_STATUSES = ["pending", "active", "error"] as const satisfies readonly DomainStatus[];
 const ROLES = ["owner", "domain_admin", "member"] as const satisfies readonly Role[];
 const SCOPE_TYPES = ["deployment", "domain", "mailbox"] as const satisfies readonly ScopeType[];
+const API_KEY_KINDS = ["api", "mcp"] as const satisfies readonly ApiKeyKind[];
 const IMPORT_STATUSES = ["running", "waiting", "done", "failed"] as const satisfies readonly ImportStatus[];
 
 /** A required reference to another table's row, deleted along with that row. */
@@ -143,6 +145,8 @@ export const apiKeys = sqliteTable(
     id: text().primaryKey(),
     label: text().notNull(),
     secret_hash: text().notNull().unique(),
+    /** `mcp` keys work only at the MCP server, for AI agents (http/mcp.ts). */
+    kind: text({ enum: API_KEY_KINDS }).notNull().default("api"),
     scope_type: text({ enum: SCOPE_TYPES }).notNull(),
     scope_id: text(),
     permissions: text({ mode: "json" }).$type<Permission[]>().notNull(),

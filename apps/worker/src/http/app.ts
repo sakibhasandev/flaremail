@@ -9,13 +9,16 @@
 // owner's server (proxy/install.ts), and tell the updater that the script
 // leaves there whether to update (proxy/update.ts).
 //
+// API hostnames also serve the MCP server, where AI agents such as Claude work in one mailbox
+// with an agent key (mcp/server.ts). Agent keys work there and nowhere else.
+//
 // Until a new deployment is set up, every hostname but the web inbox's also
 // serves the onboarding page, and accepts the setup session's cookie from the
 // browser that proved it belongs to the person who deployed
 // (routes/onboarding.ts).
 
 import { Hono } from "hono";
-import type { ApiErrorBody } from "@flaremail/api";
+import { MCP_PATH, type ApiErrorBody } from "@flaremail/api";
 import { accessIdentity } from "../auth/access";
 import { accessAuth, bearerAuth } from "../auth/context";
 import { hasSetupSession } from "../auth/setup-session";
@@ -33,6 +36,7 @@ import { updateRoutes } from "./routes/updates";
 import { installCountRoutes } from "./routes/install-count";
 import { installScript } from "../proxy/install";
 import { updaterCheckIn } from "../proxy/update";
+import { handleMcp, isAgentCall } from "../mcp/server";
 
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 
@@ -197,6 +201,9 @@ app.use("*", async (c, next) => {
     // Refuse anything without a valid Access token, including static files.
     const identity = await accessIdentity(config, c.env.DEV_AUTH_EMAIL, c.req.raw);
     sameOrigin();
+    if (url.pathname === MCP_PATH) {
+      return errorResponse(new ApiError(404, "not_found", "AI agents connect at /mcp on the API hostname, not on the web inbox's."));
+    }
     if (!isApi) return serveAsset(c.env, url, c.req.raw);
     if (url.pathname === "/v1/sessions") throw forbidden("Sessions are for the API hostname.");
     if (url.pathname.startsWith("/v1/onboarding/")) throw forbidden("Setup happens on the Worker's workers.dev address.");
@@ -204,6 +211,7 @@ app.use("*", async (c, next) => {
     return next();
   }
 
+  if (url.pathname === MCP_PATH) return handleMcp(c.req.raw, c.env, async (request) => app.fetch(request, c.env, c.executionCtx));
   if (!isApi) {
     const file = (await proxyFile(c.env, config, url, c.req.method)) ?? (await docsFile(c.env, url, c.req.raw));
     if (file) return file;
@@ -226,7 +234,13 @@ app.use("*", async (c, next) => {
     c.set("auth", { kind: "setup" });
     return next();
   }
-  c.set("auth", await bearerAuth(c.env, c.req.header("Authorization") ?? null));
+  const auth = await bearerAuth(c.env, c.req.header("Authorization") ?? null);
+  // An agent key reaches the API only through the MCP server's tools, which do less than its
+  // permissions allow here (no deleting, imports or sender lists).
+  if (auth.kind === "api_key" && auth.key.kind === "mcp" && !isAgentCall(c.req.raw)) {
+    throw forbidden(`This key is for an AI agent, and works only at ${MCP_PATH}.`);
+  }
+  c.set("auth", auth);
   return next();
 });
 

@@ -3,6 +3,7 @@
 import { Hono } from "hono";
 import { and, desc, eq } from "drizzle-orm";
 import type {
+  ApiKeyKind,
   CreateApiKeyRequest,
   CreateApiKeyResponse,
   CreateAppPasswordRequest,
@@ -13,7 +14,7 @@ import type {
   ScopeType,
   WebhookEventType,
 } from "@flaremail/api";
-import { WEBHOOK_EVENT_TYPES } from "@flaremail/api";
+import { API_KEY_KINDS, WEBHOOK_EVENT_TYPES } from "@flaremail/api";
 import type { AppEnv } from "../../env";
 import {
   adminDomainIds,
@@ -74,6 +75,18 @@ function scopeIdParam(value: unknown): string | null {
   if (value === undefined || value === null || value === "") return null;
   if (typeof value !== "string" || value.length > 253) throw badRequest("scope_id must be a domain or mailbox ID.");
   return value;
+}
+
+/**
+ * An AI agent's key opens one mailbox and can always read it, since every tool reads mail.
+ * Only an admin of the mailbox makes one: its mail leaves the account for the agent's service.
+ */
+async function checkAgentKey(env: AppEnv, auth: AuthContext, scopeType: ScopeType, mailboxId: string, permissions: Permission[]) {
+  if (scopeType !== "mailbox") throw badRequest("An AI agent's key opens one mailbox: scope_type must be mailbox.");
+  if (!permissions.includes("read")) throw badRequest("An AI agent's key needs the read permission.");
+  if (!(await canManageMailbox(env, auth, mailboxId))) {
+    throw forbidden("Only an admin of this mailbox can connect an AI agent to it.");
+  }
 }
 
 // ---------------------------------------------------------------- app passwords
@@ -144,13 +157,17 @@ credentialRoutes.post("/api-keys", async (c) => {
   if (permissions.length === 0 || !permissions.every((p) => PERMISSIONS.includes(p))) {
     throw badRequest("permissions must be a non-empty list of read, send and manage.");
   }
+  const kind: ApiKeyKind = body.kind ?? "api";
+  if (!API_KEY_KINDS.includes(kind)) throw badRequest("kind must be api or mcp.");
   let scopeId = scopeIdParam(body.scope_id);
   if (body.scope_type === "domain" && scopeId) scopeId = (await getDomain(db(c.env), scopeId))?.id ?? scopeId;
   await checkScope(c.env, auth, body.scope_type, scopeId);
+  if (kind === "mcp") await checkAgentKey(c.env, auth, body.scope_type, scopeId!, permissions);
   const key = `${API_KEY_PREFIX}${randomToken(32)}`;
   const row: ApiKeyRow = {
     id: randomId("key"),
     label,
+    kind,
     secret_hash: await sha256Hex(key),
     scope_type: body.scope_type,
     scope_id: scopeId,

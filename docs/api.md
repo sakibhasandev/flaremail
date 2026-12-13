@@ -11,12 +11,13 @@ The Worker decides by hostname which credential it accepts, and never accepts bo
 | Hostname | Example | Accepts |
 | --- | --- | --- |
 | Web hostname (`WEB_HOSTNAME`) | `webmail.example.com` | Only the Cloudflare Access token. Serves the web inbox and the API calls it makes. |
-| Any other hostname, including `workers.dev` | `mailapi.example.com` | Only `Authorization: Bearer …` with an API key or a proxy token. |
+| Any other hostname, including `workers.dev` | `mailapi.example.com` | Only `Authorization: Bearer …` with an API key or a proxy token, and at `/mcp` an agent key ([MCP server](#mcp-server-for-ai-agents)). |
 
 | Credential | Looks like | Reaches |
 | --- | --- | --- |
 | API key | `fmk_…` | The whole deployment, one domain or one mailbox, with `read`, `send` and/or `manage`. Created in the web inbox under Settings → API keys. |
 | Proxy token | `fmp_…` | One mailbox, for 10 minutes. Obtained with an app password from `POST /v1/sessions`. |
+| Agent key | `fmk_…` | One mailbox, for an AI agent, through the [MCP server](#mcp-server-for-ai-agents) at `/mcp` and nowhere else. Made by an admin of the mailbox under Admin → AI agents. |
 
 On the web hostname, requests that change something and WebSocket upgrades must carry an `Origin` equal to the web hostname.
 
@@ -149,6 +150,7 @@ Each mailbox's AI features run on Workers AI in the deployment's own Cloudflare 
 | `GET …/threads/{thread}/summary` | read | The summary made since the conversation last changed, or `404`. Never calls the model. Needs `summaries`. |
 | `POST …/messages/{id}/replies` | read | `SuggestedReplies`: up to three short `replies`, or none for mail that does not call for one. Needs `writing_help`. |
 | `POST …/assist` | read | `{ "action": "draft" \| "shorter" \| "formal" \| "friendly" \| "proofread", "text": "…", "reply_to"?: "msg_…" }` → `AssistResult` with the new `text`. Needs `writing_help`. |
+| `GET …/agents` | read | `Page<ConnectedAgent>`: the AI agents an admin connected to the mailbox ([MCP server](#mcp-server-for-ai-agents)), with what each may do, who connected it and when it was last used. Everyone who can read the mailbox sees them. |
 
 The spam filter (`spam_filter`) checks arriving mail from senders the mailbox does not know. It skips mail that a sender list or failed authentication already decides, mail from addresses the mailbox has sent to (through flaremail, or in Sent), replies to the mailbox's own mail, and retried deliveries, and it never checks imports, drafts, Sent copies or IMAP `APPEND`. For each message it checks, it sends the model the sender, Reply-To, subject, Cloudflare's authentication results, whether there is a `List-Unsubscribe` header, the hosts of up to 20 links, up to 5 attachment names and up to 3,000 characters of text, and gets a probability for each of `legitimate`, `spam`, `phishing` and `scam`:
 
@@ -274,8 +276,39 @@ With the setup session the browser also uses the owner's endpoints: domains, mai
 | `GET /v1/app-passwords` | web users | The signed-in person's app passwords. |
 | `POST /v1/app-passwords` | web users | `{ "mailbox_id", "label" }` → `CreateAppPasswordResponse`. The password is shown once. |
 | `DELETE /v1/app-passwords/{id}` | web users | Revokes it. Proxy tokens issued with it stop working at once. |
-| `GET /v1/api-keys`, `POST /v1/api-keys`, `DELETE /v1/api-keys/{id}` | web users | API keys. A person can create keys only for mailboxes they can open, domains they administer, or the deployment if they are the owner. The key is shown once. |
+| `GET /v1/api-keys`, `POST /v1/api-keys`, `DELETE /v1/api-keys/{id}` | web users | API keys. A person can create keys only for mailboxes they can open, domains they administer, or the deployment if they are the owner. The key is shown once. With `"kind": "mcp"`, an agent key for the [MCP server](#mcp-server-for-ai-agents): one mailbox, with `read`, made only by an admin of that mailbox. |
 | `GET /v1/webhooks`, `POST /v1/webhooks`, `DELETE /v1/webhooks/{id}` | web users, keys with manage | Webhooks. URLs must use `https` (`http` only for `localhost` and `127.0.0.1`). The signing secret is shown once. |
+
+## MCP server for AI agents
+
+Claude and other AI agents work in one mailbox through flaremail's [MCP](https://modelcontextprotocol.io) server, at `/mcp` on the API hostname, such as `https://flaremail.example.workers.dev/mcp`. The web hostname answers `404` there.
+
+**Agent keys.** An agent connects with an agent key: an API key with `"kind": "mcp"`, for one mailbox, always with `read`. `manage` adds marking, moving and drafting, and `send` adds sending. Only the owner, or an administrator of every domain the mailbox has an address on, can make one (under **Admin → AI agents**, or `POST /v1/api-keys`), because the mail the agent reads goes to the agent's own service, outside the Cloudflare account. A key stops working when its maker no longer administers the mailbox, and everyone who opens the mailbox sees its agents (`GET …/agents`, and **Settings → AI** in the web inbox). Agent keys work only at `/mcp`: on `/v1` they get `403`, and other API keys and proxy tokens get `403` at `/mcp`.
+
+The key goes in `Authorization: Bearer fmk_…`. `Authorization: fmk_…` and `X-API-Key: fmk_…` work too, since Claude's connector settings send a header's value as typed. A missing or unknown key gets `401` with `WWW-Authenticate: Bearer`.
+
+**Connecting.** In Claude (web, desktop and mobile), add a custom connector with the server URL, and under Request headers give `authorization` the value `Bearer fmk_…`. In Claude Code:
+
+```sh
+claude mcp add --transport http flaremail https://flaremail.example.workers.dev/mcp --header "Authorization: Bearer fmk_…"
+```
+
+**Protocol.** Streamable HTTP, stateless and tools only: `POST` only (`GET` and `DELETE` get `405`), one JSON answer per request, no sessions and no event streams. It speaks protocol revision `2026-07-28`, where each request carries its version and the client's capabilities in `_meta` and `server/discover` describes the server, and `2025-03-26` to `2025-11-25`, which open with `initialize`. A request from a browser on another origin gets `403`.
+
+**Tools.** `tools/list` lists only what the key allows. Answers are compact JSON; message text is plain text (HTML as text), labeled as written by its sender, with the sender's SPF, DKIM and DMARC results and the spam filter's answer.
+
+| Tool | Needs | Does |
+| --- | --- | --- |
+| `list_folders` | read | Folders, by role (`inbox`, `sent`, `drafts`, `archive`, `junk`, `trash`) or name, with message and unread counts. |
+| `search_messages` | read | Full-text search with the operators of `GET …/messages?q=`. Junk and Trash are left out unless the query names them. |
+| `list_messages` | read | A folder's messages, newest first, optionally only `unread`, `read`, `starred` or `unstarred`; `all` is every folder but Junk and Trash. |
+| `get_message` | read | One message, with up to 20,000 characters of text. It is not marked read. |
+| `get_thread` | read | A conversation's newest 20 messages outside Junk and Trash, oldest first, each without the earlier mail it quotes, up to 4,000 characters each. |
+| `update_message` | manage | Marks a message read or unread, stars or unstars it, or moves it to another folder. |
+| `create_draft` | manage | Saves a message in Drafts, for a person to check and send. |
+| `send_message` | send | Sends a message and keeps a copy in Sent. The same call repeated within the hour sends nothing more. |
+
+`create_draft` and `send_message` take `to`, `cc`, `bcc`, `subject`, `text` and `from` (one of the mailbox's addresses), and `reply_to_message_id`, which threads the message as a reply, sends it from the address the original came to and, unless `to` says otherwise, to its sender. Nothing deletes mail, and imports, sender lists, attachments and raw messages are not offered. Each key may make 60 tool calls a minute; past that, a call answers with an error asking the agent to wait.
 
 ## Webhooks
 

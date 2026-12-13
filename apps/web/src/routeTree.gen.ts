@@ -18,6 +18,7 @@ import { Route as MailboxIdIndexRouteImport } from './routes/$mailboxId/index'
 import { Route as MailboxIdMailRouteImport } from './routes/$mailboxId/_mail'
 import { Route as MailboxIdSettingsRouteImport } from './routes/$mailboxId/settings'
 import { Route as AdminIndexRouteImport } from './routes/admin/index'
+import { Route as AdminAgentsRouteImport } from './routes/admin/agents'
 import { Route as AdminDefaultsRouteImport } from './routes/admin/defaults'
 import { Route as AdminDomainsRouteImport } from './routes/admin/domains'
 import { Route as AdminMailAppsRouteImport } from './routes/admin/mail-apps'
@@ -86,6 +87,11 @@ const MailboxIdSettingsRoute = MailboxIdSettingsRouteImport.update({
 const AdminIndexRoute = AdminIndexRouteImport.update({
   id: '/',
   path: '/',
+  getParentRoute: () => AdminRoute,
+} as any)
+const AdminAgentsRoute = AdminAgentsRouteImport.update({
+  id: '/agents',
+  path: '/agents',
   getParentRoute: () => AdminRoute,
 } as any)
 const AdminDefaultsRoute = AdminDefaultsRouteImport.update({
@@ -228,6 +234,7 @@ export interface FileRoutesByFullPath {
   '/onboarding': typeof OnboardingRoute
   '/settings': typeof SettingsRouteWithChildren
   '/$mailboxId/settings': typeof MailboxIdSettingsRouteWithChildren
+  '/admin/agents': typeof AdminAgentsRoute
   '/admin/defaults': typeof AdminDefaultsRoute
   '/admin/domains': typeof AdminDomainsRoute
   '/admin/mail-apps': typeof AdminMailAppsRoute
@@ -260,6 +267,7 @@ export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/onboarding': typeof OnboardingRoute
   '/$mailboxId': typeof MailboxIdIndexRoute
+  '/admin/agents': typeof AdminAgentsRoute
   '/admin/defaults': typeof AdminDefaultsRoute
   '/admin/domains': typeof AdminDomainsRoute
   '/admin/mail-apps': typeof AdminMailAppsRoute
@@ -295,6 +303,7 @@ export interface FileRoutesById {
   '/settings': typeof SettingsRouteWithChildren
   '/$mailboxId/_mail': typeof MailboxIdMailRouteWithChildren
   '/$mailboxId/settings': typeof MailboxIdSettingsRouteWithChildren
+  '/admin/agents': typeof AdminAgentsRoute
   '/admin/defaults': typeof AdminDefaultsRoute
   '/admin/domains': typeof AdminDomainsRoute
   '/admin/mail-apps': typeof AdminMailAppsRoute
@@ -332,6 +341,7 @@ export interface FileRouteTypes {
     | '/onboarding'
     | '/settings'
     | '/$mailboxId/settings'
+    | '/admin/agents'
     | '/admin/defaults'
     | '/admin/domains'
     | '/admin/mail-apps'
@@ -364,6 +374,7 @@ export interface FileRouteTypes {
     | '/'
     | '/onboarding'
     | '/$mailboxId'
+    | '/admin/agents'
     | '/admin/defaults'
     | '/admin/domains'
     | '/admin/mail-apps'
@@ -398,6 +409,7 @@ export interface FileRouteTypes {
     | '/settings'
     | '/$mailboxId/_mail'
     | '/$mailboxId/settings'
+    | '/admin/agents'
     | '/admin/defaults'
     | '/admin/domains'
     | '/admin/mail-apps'
@@ -498,6 +510,13 @@ declare module '@tanstack/react-router' {
       path: '/'
       fullPath: '/admin/'
       preLoaderRoute: typeof AdminIndexRouteImport
+      parentRoute: typeof AdminRoute
+    }
+    '/admin/agents': {
+      id: '/admin/agents'
+      path: '/agents'
+      fullPath: '/admin/agents'
+      preLoaderRoute: typeof AdminAgentsRouteImport
       parentRoute: typeof AdminRoute
     }
     '/admin/defaults': {
@@ -751,6 +770,7 @@ const MailboxIdRouteWithChildren = MailboxIdRoute._addFileChildren(
 )
 
 interface AdminRouteChildren {
+  AdminAgentsRoute: typeof AdminAgentsRoute
   AdminDefaultsRoute: typeof AdminDefaultsRoute
   AdminDomainsRoute: typeof AdminDomainsRoute
   AdminMailAppsRoute: typeof AdminMailAppsRoute
@@ -761,6 +781,7 @@ interface AdminRouteChildren {
 }
 
 const AdminRouteChildren: AdminRouteChildren = {
+  AdminAgentsRoute: AdminAgentsRoute,
   AdminDefaultsRoute: AdminDefaultsRoute,
   AdminDomainsRoute: AdminDomainsRoute,
   AdminMailAppsRoute: AdminMailAppsRoute,

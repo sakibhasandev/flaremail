@@ -1,8 +1,8 @@
 // The directory in D1: domains, addresses, mailboxes, users and credentials.
 
-import { and, asc, eq, inArray, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
-import type { Address, ApiKey, AppPassword, Domain, Mailbox, User, Webhook, WebhookEventType } from "@flaremail/api";
+import type { Address, ApiKey, AppPassword, ConnectedAgent, Domain, Mailbox, User, Webhook, WebhookEventType } from "@flaremail/api";
 import { aiSettings } from "../ai/settings";
 import type { Db } from "./db";
 import {
@@ -578,7 +578,9 @@ export async function proxyTokenMailbox(
  * Whether the person who made an API key or webhook still holds the rights its scope stands for:
  * the whole deployment needs an owner; a domain, an owner or an administrator of that domain; a
  * mailbox, an owner, someone who can open it, or an administrator of every domain it has an
- * address on. False when that person is gone. For a query that joins `users` on `created_by`.
+ * address on. An AI agent's key (`mcp`) needs an owner or such an administrator: opening the
+ * mailbox is not enough, since only admins connect agents. False when that person is gone. For
+ * a query that joins `users` on `created_by`.
  */
 function creatorHoldsScope(t: typeof apiKeys | typeof webhooks): SQL<number | null> {
   const adminsDomain = (domainId: SQL | AnySQLiteColumn) =>
@@ -593,6 +595,7 @@ function creatorHoldsScope(t: typeof apiKeys | typeof webhooks): SQL<number | nu
     WHEN ${users.id} IS NULL THEN 0
     WHEN ${users.role} = 'owner' THEN 1
     WHEN ${t.scope_type} = 'domain' THEN ${users.role} = 'domain_admin' AND ${adminsDomain(t.scope_id)}
+    ${t === apiKeys ? sql`WHEN ${apiKeys.kind} = 'mcp' THEN ${t.scope_type} = 'mailbox' AND ${managesMailbox}` : sql``}
     WHEN ${t.scope_type} = 'mailbox' THEN EXISTS (
       SELECT 1 FROM ${mailboxAccess} WHERE ${mailboxAccess.user_id} = ${users.id} AND ${mailboxAccess.mailbox_id} = ${t.scope_id}
     ) OR ${managesMailbox}
@@ -606,6 +609,7 @@ export function toApiKey(row: ApiKeyRow): ApiKey {
   return {
     id: row.id,
     label: row.label,
+    kind: row.kind,
     scope_type: row.scope_type,
     scope_id: row.scope_id,
     permissions: row.permissions,
@@ -627,6 +631,26 @@ export async function findApiKeyByHash(db: Db, hash: string): Promise<{ key: Api
     .where(eq(apiKeys.secret_hash, hash))
     .get();
   return row ? { key: row.key, usable: Boolean(row.usable) } : null;
+}
+
+/** The AI agents connected to a mailbox: its `mcp` keys that still work, newest first. */
+export async function connectedAgents(db: Db, mailboxId: string): Promise<ConnectedAgent[]> {
+  const rows = await db
+    .select({ key: apiKeys, email: users.email, usable: creatorHoldsScope(apiKeys) })
+    .from(apiKeys)
+    .leftJoin(users, eq(users.id, apiKeys.created_by))
+    .where(and(eq(apiKeys.kind, "mcp"), eq(apiKeys.scope_type, "mailbox"), eq(apiKeys.scope_id, mailboxId)))
+    .orderBy(desc(apiKeys.created_at));
+  return rows
+    .filter((r) => r.usable)
+    .map(({ key, email }) => ({
+      id: key.id,
+      label: key.label,
+      permissions: key.permissions,
+      connected_by: email,
+      created_at: key.created_at,
+      last_used_at: key.last_used_at,
+    }));
 }
 
 // ---------------------------------------------------------------- webhooks

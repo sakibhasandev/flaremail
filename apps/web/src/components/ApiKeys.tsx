@@ -29,7 +29,8 @@ import {
 
 /** The person's API keys. A key may cover several mailboxes, so every mailbox's settings show them all. */
 export function ApiKeys() {
-  const list = useQuery(apiKeysQuery);
+  // AI agents' keys are under Admin → AI agents.
+  const list = useQuery({ ...apiKeysQuery, select: (keys) => keys.filter((k) => k.kind !== "mcp") });
   const options = useScopeOptions();
   const [creating, setCreating] = useState(false);
   const confirm = useConfirm();

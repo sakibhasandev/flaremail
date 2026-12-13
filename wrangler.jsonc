@@ -80,6 +80,11 @@
   // has none on. `pnpm dev` runs with it disabled (`--local`).
   "ai": { "binding": "AI" },
 
+  // AI agents' tool calls at /mcp, counted per agent key (apps/worker/src/mcp/server.ts,
+  // TOOL_CALLS_PER_MINUTE). The namespace is any number not used by another rate limiter
+  // in the account.
+  "ratelimits": [{ "name": "MCP_RATE_LIMIT", "namespace_id": "4718", "simple": { "limit": 60, "period": 60 } }],
+
   // Daily maintenance: removes R2 objects that no index row points at.
   "triggers": { "crons": ["17 3 * * *"] },
 

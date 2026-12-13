@@ -6,6 +6,7 @@ import type {
   AssistRequest,
   AssistResult,
   BatchRequest,
+  ConnectedAgent,
   Contact,
   CreateFolderRequest,
   CreateSenderRuleRequest,
@@ -25,7 +26,7 @@ import { ASSIST_ACTIONS, MAX_CONTACTS } from "@flaremail/api";
 import { CATEGORIES, MAX_MESSAGE_BYTES, UNSUBSCRIBED_KEYWORD, type Category, type UnsubscribeInfo, type UnsubscribeResult } from "@flaremail/api";
 import { mailboxStub } from "../../env";
 import { requireMailbox, type MailboxNeed } from "../../auth/context";
-import { mailboxAddresses, type MailboxRow } from "../../directory/directory";
+import { connectedAgents, mailboxAddresses, type MailboxRow } from "../../directory/directory";
 import { aiSettings } from "../../ai/settings";
 import { summarize } from "../../ai/summary";
 import { assist, MAX_ASSIST_TEXT, suggestReplies } from "../../ai/writing";
@@ -520,6 +521,13 @@ mailRoutes.get("/mailboxes/:mailbox/contacts", async (c) => {
 mailRoutes.get("/mailboxes/:mailbox/ai", async (c) => {
   const { mailbox } = await open(c, "read");
   return c.json(aiSettings(mailbox.ai));
+});
+
+// Everyone who can read the mailbox sees the AI agents an admin connected to it, since its
+// mail goes to them (mcp/server.ts).
+mailRoutes.get("/mailboxes/:mailbox/agents", async (c) => {
+  const { mailbox } = await open(c, "read");
+  return c.json({ items: await connectedAgents(db(c.env), mailbox.id), next_cursor: null } satisfies Page<ConnectedAgent>);
 });
 
 // ---------------------------------------------------------------- summaries and writing help
