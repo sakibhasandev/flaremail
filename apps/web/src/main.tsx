@@ -6,9 +6,14 @@ import { queryClient, router } from "./router";
 import { Tooltip } from "@base-ui/react/tooltip";
 import { ConfirmProvider, ToastProvider } from "./components/ui";
 import { applyLook } from "./lib/display";
+import { reloadForNewBuild } from "./lib/newBuild";
 import "./index.css";
 
 applyLook();
+
+// A split-off file of the page's code failed to load, as after a deploy: get the new build.
+// The error still reaches the page, which shows a spinner while the reload happens.
+window.addEventListener("vite:preloadError", () => reloadForNewBuild());
 
 createRoot(document.getElementById("root")!).render(
   <StrictMode>

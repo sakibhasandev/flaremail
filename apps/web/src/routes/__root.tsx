@@ -4,6 +4,8 @@ import { Lock, MailX } from "../components/icons";
 import { meQuery } from "../lib/queries";
 import { ApiError, errorMessage } from "../lib/api";
 import { Button, Loading } from "../components/ui";
+import { NewBuild } from "../components/NewBuild";
+import { isNewBuildError } from "../lib/newBuild";
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   // Setup runs before there is anyone to be: its page asks for nothing here.
@@ -51,6 +53,13 @@ function RootError({ error, reset }: ErrorComponentProps) {
         <p>{error.message}</p>
         <p>The owner finishes setup on the Worker's workers.dev address, which sets up sign-in. See the README.</p>
       </FullPage>
+    );
+  }
+  if (isNewBuildError(error)) {
+    return (
+      <div className="flex h-full items-center justify-center">
+        <NewBuild />
+      </div>
     );
   }
   return (

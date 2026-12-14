@@ -1,5 +1,7 @@
 import { Component, Fragment, Suspense, useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react";
 import { createFileRoute, Link, useNavigate, type ErrorComponentProps } from "@tanstack/react-router";
+import { NewBuild } from "../../../../components/NewBuild";
+import { isNewBuildError } from "../../../../lib/newBuild";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, useQueryErrorResetBoundary, useSuspenseQuery } from "@tanstack/react-query";
 import {
   AlertTriangle,
@@ -104,6 +106,7 @@ export const Route = createFileRoute("/$mailboxId/_mail/$folder/$messageId")({
 function ReaderError({ error, reset }: ErrorComponentProps) {
   const { mailboxId, folder } = Route.useParams();
   const search = Route.useSearch();
+  if (isNewBuildError(error)) return <NewBuild />;
   return (
     <div className="flex flex-col items-start gap-3 p-6">
       <ErrorBox error={error} title="This message could not be shown." onRetry={reset} />
