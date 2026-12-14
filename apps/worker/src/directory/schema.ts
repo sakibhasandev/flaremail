@@ -48,6 +48,12 @@ export const mailboxes = sqliteTable(
     daily_send_limit: integer().notNull().default(500),
     /** Which AI features are on. A feature left out is off: read it with `aiSettings()`. Admins change it. */
     ai: text({ mode: "json" }).$type<Partial<MailboxAiSettings>>().notNull().default({}),
+    /**
+     * The Vectorize index that search by meaning keeps the mailbox's vectors in, while
+     * `ai.semantic_search` is on (docs/ai-features.md, 4.9). Each time the feature is turned
+     * on the mailbox gets a new one, and turning it off deletes it.
+     */
+    search_index: text(),
     created_at: integer().notNull(),
   },
   (t) => [check("mailboxes_status", oneOf(t.status, MAILBOX_STATUSES))],

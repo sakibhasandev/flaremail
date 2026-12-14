@@ -43,6 +43,13 @@
       "when": 1796990596000,
       "tag": "0005_contacts",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "6",
+      "when": 1797279559626,
+      "tag": "0006_search_index_deletes",
+      "breakpoints": true
     }
   ]
 }

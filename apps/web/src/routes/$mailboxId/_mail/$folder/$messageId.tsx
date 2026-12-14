@@ -55,6 +55,7 @@ import {
   summarizeThread,
   threadQuery,
   threadSummaryQuery,
+  useSearchSort,
   viewLists,
   type ListParams,
   type PagerPin,
@@ -313,7 +314,8 @@ function useListPager(mailboxId: string, slug: string, id: string, folders: Fold
   const prefs = categoryPrefs.use();
   const type = inboxTypePref.use();
   const tabs = TAB_CATEGORIES.filter((c) => prefs.tabs.includes(c));
-  const lists = listFolder ? viewLists(listFolder, { q: search.q, category: search.category, type, tabs }) : [{ folder: "inbox" }];
+  const sort = useSearchSort(mailboxId, search.sort);
+  const lists = listFolder ? viewLists(listFolder, { q: search.q, sort, category: search.category, type, tabs }) : [{ folder: "inbox" }];
   const [params, restParams] = lists as [ListParams, ListParams | undefined];
   const first = useInfiniteQuery(messagesQuery(mailboxId, params));
   const rest = useInfiniteQuery({ ...messagesQuery(mailboxId, restParams ?? params), enabled: restParams !== undefined });

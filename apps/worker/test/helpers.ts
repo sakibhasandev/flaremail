@@ -155,8 +155,15 @@ export function stubCloudflare(
       if (other) return other;
       if (url.hostname !== "api.cloudflare.com") return real(input, init);
       const path = url.pathname.replace("/client/v4", "") + url.search;
-      const text = await req.text();
-      const body = text ? JSON.parse(text) : undefined;
+      // Decoded by hand: workerd warns when .text() reads a body that is not typed as text, such as NDJSON.
+      const text = new TextDecoder().decode(await req.arrayBuffer());
+      let body: unknown = undefined;
+      try {
+        body = text ? JSON.parse(text) : undefined;
+      } catch {
+        // Not JSON, such as Vectorize's newline-delimited vectors: the text as it is.
+        body = text;
+      }
       calls.push({ method: req.method, path, body });
       return (
         answer(req.method, path, body) ??

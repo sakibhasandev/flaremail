@@ -16,18 +16,21 @@ import type {
   MessageDetail,
   Page,
   SaveDraftRequest,
+  SearchIndexStatus,
+  SearchSort,
   SendRequest,
   SuggestedReplies,
   ThreadSummary,
   UpdateFolderRequest,
   UpdateMessageRequest,
 } from "@flaremail/api";
-import { ASSIST_ACTIONS, MAX_CONTACTS } from "@flaremail/api";
+import { ASSIST_ACTIONS, MAX_CONTACTS, SEARCH_SORTS } from "@flaremail/api";
 import { CATEGORIES, MAX_MESSAGE_BYTES, UNSUBSCRIBED_KEYWORD, type Category, type UnsubscribeInfo, type UnsubscribeResult } from "@flaremail/api";
 import { mailboxStub } from "../../env";
 import { requireMailbox, type MailboxNeed } from "../../auth/context";
 import { connectedAgents, mailboxAddresses, type MailboxRow } from "../../directory/directory";
 import { aiSettings } from "../../ai/settings";
+import { findByMeaning } from "../../ai/meaning";
 import { summarize } from "../../ai/summary";
 import { assist, MAX_ASSIST_TEXT, suggestReplies } from "../../ai/writing";
 import type { Reader } from "../../ai/write";
@@ -123,7 +126,7 @@ mailRoutes.get("/mailboxes/:mailbox/folders/:folder/uids", async (c) => {
 // ---------------------------------------------------------------- messages
 
 mailRoutes.get("/mailboxes/:mailbox/messages", async (c) => {
-  const { stub } = await open(c, "read");
+  const { mailbox, stub } = await open(c, "read");
   const q = c.req.query();
   const limit = optionalInt(q.limit, "limit");
   if (q.since_modseq !== undefined) {
@@ -142,8 +145,19 @@ mailRoutes.get("/mailboxes/:mailbox/messages", async (c) => {
     );
   }
   if (q.q !== undefined) {
+    const sort = sortParam(q.sort);
+    // The best matches first: with search by meaning on, those found by what they are about too.
+    const meaning = sort === "relevance" ? await findByMeaning(c.env, mailbox, q.q, c.req.raw.signal) : undefined;
     return c.json(
-      await stub.search({ q: q.q, folder: q.folder ? folderRef(q.folder) : undefined, tz: timeZoneParam(q.tz), limit, cursor: q.cursor }),
+      await stub.search({
+        q: q.q,
+        folder: q.folder ? folderRef(q.folder) : undefined,
+        tz: timeZoneParam(q.tz),
+        limit,
+        cursor: q.cursor,
+        sort,
+        meaning,
+      }),
     );
   }
   if (q.thread !== undefined) return c.json(await stub.listMessages({ thread: requireString(q.thread, "thread", 64) }));
@@ -167,6 +181,12 @@ function timeZoneParam(value: string | undefined): string | undefined {
   } catch {
     throw badRequest("tz must be an IANA time zone, such as Europe/Berlin.");
   }
+}
+
+function sortParam(value: string | undefined): SearchSort {
+  if (value === undefined || value === "") return "newest";
+  if (SEARCH_SORTS.includes(value as SearchSort)) return value as SearchSort;
+  throw badRequest(`sort must be one of ${SEARCH_SORTS.join(", ")}.`);
 }
 
 function groupParam(value: string | undefined): "thread" | undefined {
@@ -521,6 +541,15 @@ mailRoutes.get("/mailboxes/:mailbox/contacts", async (c) => {
 mailRoutes.get("/mailboxes/:mailbox/ai", async (c) => {
   const { mailbox } = await open(c, "read");
   return c.json(aiSettings(mailbox.ai));
+});
+
+/** How far search by meaning has got through the mailbox's mail. */
+mailRoutes.get("/mailboxes/:mailbox/ai/search-index", async (c) => {
+  const { mailbox, stub } = await open(c, "read");
+  if (!aiSettings(mailbox.ai).semantic_search || !mailbox.search_index) {
+    return c.json({ state: "off", indexed: 0, total: 0 } satisfies SearchIndexStatus);
+  }
+  return c.json(await stub.searchIndexStatus());
 });
 
 // Everyone who can read the mailbox sees the AI agents an admin connected to it, since its

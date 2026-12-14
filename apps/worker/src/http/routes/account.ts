@@ -34,6 +34,7 @@ import {
 import { db } from "../../directory/db";
 import { appPasswords, domains, mailboxes, users } from "../../directory/schema";
 import { accountId } from "../../cloudflare/api";
+import { checkVectorize } from "../../cloudflare/vectorize";
 import { clientBlock, isProxyServer } from "../../cloudflare/proxy";
 import { apiOrigin } from "../../cloudflare/proxy";
 import { normalizeAddress } from "../../lib/address";
@@ -212,7 +213,12 @@ accountRoutes.put("/defaults", async (c) => {
     }
     next.mailbox_daily_send_limit = n;
   }
-  if (body.mailbox_ai !== undefined) next.mailbox_ai = { ...next.mailbox_ai, ...readAiChange(body.mailbox_ai, "mailbox_ai") };
+  if (body.mailbox_ai !== undefined) {
+    const before = next.mailbox_ai.semantic_search;
+    next.mailbox_ai = { ...next.mailbox_ai, ...readAiChange(body.mailbox_ai, "mailbox_ai") };
+    // Each new mailbox would make a Vectorize index: say now if the API token may not.
+    if (next.mailbox_ai.semantic_search && !before) await checkVectorize(c.env);
+  }
   await saveSettings(c.env, { [SETTING.defaults]: JSON.stringify(next) });
   return c.json(next);
 });

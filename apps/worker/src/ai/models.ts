@@ -36,6 +36,20 @@ export const EMBEDDER = {
 } as const;
 
 /**
+ * Turns a message, or a search, into 512 numbers that stand for its meaning, for search by
+ * meaning (docs/ai-features.md, 4.9). It takes an instruction before the text: a message is
+ * written as `title: <subject> | text: <the rest>`, a search as `task: search result | query:
+ * <words>`. On 2026-12-15 it ranked mail for twelve searches that share no words with it as well
+ * as `bge-m3` did, with a wider gap between the right message and the next, at 7 times less per
+ * token. 512 of its 768 numbers (Matryoshka truncation) ranked the same, and halve what
+ * Vectorize stores and bills against 1,024. An index's dimensions are fixed when it is made.
+ */
+export const SEARCH_EMBEDDER = {
+  name: "@cf/google/embeddinggemma-2",
+  dimensions: 512,
+} as const;
+
+/**
  * Writes text for people to read: summaries, suggested replies, drafts. Asked
  * with reasoning off. On 2026-12-11 it summarized a three-message thread and
  * suggested replies right in about two seconds, and unlike `glm-4.7-flash` it

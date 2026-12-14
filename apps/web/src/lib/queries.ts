@@ -1,7 +1,7 @@
 // TanStack Query definitions for every API read the web inbox makes, and the
 // keys that live updates and mutations invalidate.
 
-import { infiniteQueryOptions, queryOptions, useQueryClient } from "@tanstack/react-query";
+import { infiniteQueryOptions, queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import type {
   Address,
   ApiKey,
@@ -16,6 +16,8 @@ import type {
   InstallCountStatus,
   Mailbox,
   MailboxAiSettings,
+  SearchIndexStatus,
+  SearchSort,
   MailboxDetail,
   Me,
   MessageDetail,
@@ -80,6 +82,8 @@ export const foldersQuery = (mb: string) =>
 export interface ListParams {
   folder: string;
   q?: string;
+  /** With `q`: `relevance` lists the best matches first, by meaning too when search by meaning is on. */
+  sort?: "relevance";
   /** Only unread, read, starred or unstarred messages. */
   is?: "unread" | "read" | "starred" | "unstarred";
   /** Comma-separated categories; `primary` is mail in none. */
@@ -104,7 +108,14 @@ export const messagesQuery = (mb: string, params: ListParams) =>
       api<Page<MessageSummary>>(`${mbPath(mb)}/messages`, {
         query: params.q
           ? // `after:` and `before:` name days on this browser's calendar.
-            { q: params.q, folder: params.folder === "all" ? undefined : params.folder, tz: browserTimeZone(), cursor: pageParam, limit: 50 }
+            {
+              q: params.q,
+              folder: params.folder === "all" ? undefined : params.folder,
+              tz: browserTimeZone(),
+              sort: params.sort,
+              cursor: pageParam,
+              limit: 50,
+            }
           : { folder: params.folder, group: params.group, is: params.is, category: params.category, cursor: pageParam, limit: 50 },
         signal,
       }),
@@ -116,8 +127,8 @@ export const messagesQuery = (mb: string, params: ListParams) =>
  * What a folder page lists: search results, Starred, one inbox tab, or a folder.
  * `tabs` are the inbox tabs shown; Primary holds the categories without one.
  */
-export function listParams(folder: Folder, opts: { q?: string; category?: Category; tabs: Category[] }): ListParams {
-  if (opts.q) return { folder: "all", q: opts.q };
+export function listParams(folder: Folder, opts: { q?: string; sort?: SearchSort; category?: Category; tabs: Category[] }): ListParams {
+  if (opts.q) return opts.sort === "relevance" ? { folder: "all", q: opts.q, sort: "relevance" } : { folder: "all", q: opts.q };
   if (folder.id === STARRED.id) return { folder: "all", group: "thread", is: "starred" };
   // Each draft opens on its own.
   if (folder.role === "drafts") return { folder: String(folder.id) };
@@ -132,8 +143,8 @@ export function listParams(folder: Folder, opts: { q?: string; category?: Catego
  * Starred first inbox, its two sections. The reader's Next and Previous follow the same.
  * `tabs` are the inbox tabs chosen, which show only with the default inbox type.
  */
-export function viewLists(folder: Folder, opts: { q?: string; category?: Category; type: InboxType; tabs: Category[] }): ListParams[] {
-  const list = listParams(folder, { q: opts.q, category: opts.category, tabs: opts.type === "default" ? opts.tabs : [] });
+export function viewLists(folder: Folder, opts: { q?: string; sort?: SearchSort; category?: Category; type: InboxType; tabs: Category[] }): ListParams[] {
+  const list = listParams(folder, { q: opts.q, sort: opts.sort, category: opts.category, tabs: opts.type === "default" ? opts.tabs : [] });
   if (folder.role !== "inbox" || opts.q || opts.category || opts.type === "default") return [list];
   const [first, rest] = opts.type === "starred" ? (["starred", "unstarred"] as const) : (["unread", "read"] as const);
   return [
@@ -274,6 +285,24 @@ export const aiSettingsQuery = (mb: string) =>
   queryOptions({
     queryKey: [...keys.mailbox(mb), "ai"] as const,
     queryFn: () => api<MailboxAiSettings>(`${mbPath(mb)}/ai`),
+  });
+
+/**
+ * How a search's results are ordered: with search by meaning on, the best matches first, as in
+ * Gmail, unless the person chose newest first (`chosen`). Without it, newest first as always.
+ */
+export function useSearchSort(mb: string, chosen: SearchSort | undefined): SearchSort {
+  const ai = useQuery(aiSettingsQuery(mb));
+  return ai.data?.semantic_search && chosen !== "newest" ? "relevance" : "newest";
+}
+
+/** How far search by meaning has got through a mailbox's mail. */
+export const searchIndexQuery = (mb: string) =>
+  queryOptions({
+    queryKey: [...keys.mailbox(mb), "ai", "search-index"] as const,
+    queryFn: () => api<SearchIndexStatus>(`${mbPath(mb)}/ai/search-index`),
+    // While mail is being added, the count moves.
+    refetchInterval: (query) => (query.state.data?.state === "indexing" ? 5000 : false),
   });
 
 /** The AI agents connected to a mailbox. Under the credentials, which every change to an agent key refetches. */

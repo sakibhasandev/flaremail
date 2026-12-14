@@ -904,7 +904,29 @@ export interface MailboxAiSettings {
    * writing, when they ask. Nothing it writes is sent or saved without them.
    */
   writing_help: boolean;
+  /**
+   * Finds mail by what it is about as well as by its words, when a search asks for the most
+   * relevant results (`sort=relevance`). Workers AI turns each message's sender, subject and
+   * start of its text into numbers that stand for its meaning, kept in a Vectorize index of the
+   * mailbox's own in the deployment's account. Turning it on needs Vectorize: Edit on
+   * flaremail's API token; turning it off deletes the index.
+   */
+  semantic_search: boolean;
 }
+
+/** `GET …/ai/search-index`: how far search by meaning has got through the mailbox's mail. */
+export interface SearchIndexStatus {
+  /** `off`: search by meaning is off. `indexing`: some mail is not in the index yet. `ready`: all of it is. */
+  state: "off" | "indexing" | "ready";
+  /** Messages in the index, Drafts left out. */
+  indexed: number;
+  /** Messages that search by meaning covers: all but drafts. */
+  total: number;
+}
+
+/** How search results are ordered: newest first, or the best matches first. */
+export type SearchSort = "newest" | "relevance";
+export const SEARCH_SORTS: readonly SearchSort[] = ["newest", "relevance"];
 
 /** Turns features on or off; those left out keep their setting. */
 export type UpdateMailboxAiRequest = Partial<MailboxAiSettings>;
@@ -1344,7 +1366,7 @@ export const DEFAULT_DEPLOYMENT_DEFAULTS: DeploymentDefaults = {
   show_images: true,
   mailbox_quota_bytes: null,
   mailbox_daily_send_limit: 500,
-  mailbox_ai: { spam_filter: false, smart_tabs: false, key_details: false, summaries: false, writing_help: false },
+  mailbox_ai: { spam_filter: false, smart_tabs: false, key_details: false, summaries: false, writing_help: false, semantic_search: false },
 };
 
 // ---------------------------------------------------------------- onboarding

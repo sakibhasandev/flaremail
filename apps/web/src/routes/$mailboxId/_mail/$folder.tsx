@@ -33,9 +33,23 @@ import {
   type Folder,
   type FolderRole,
   type MessageSummary,
+  type SearchSort,
 } from "@flaremail/api";
 import { api } from "../../../lib/api";
-import { fetchThread, foldersQuery, keys, mbPath, meQuery, messageQuery, messagesQuery, tabPreviewQuery, viewLists, type ListParams } from "../../../lib/queries";
+import {
+  aiSettingsQuery,
+  fetchThread,
+  foldersQuery,
+  keys,
+  mbPath,
+  meQuery,
+  messageQuery,
+  messagesQuery,
+  tabPreviewQuery,
+  useSearchSort,
+  viewLists,
+  type ListParams,
+} from "../../../lib/queries";
 import { useMessageActions, type MessageActions } from "../../../lib/actions";
 import { listCounts, rowIds, rowIdsInFolder, rowStarred, rowUnread } from "../../../lib/conversations";
 import { displayName, findFolder, folderLabel, folderPathLabel, folderSlug, formatUsage, hasFlag, listDate, STARRED, viewQuery } from "../../../lib/format";
@@ -86,15 +100,23 @@ interface ListSearch {
   q?: string;
   /** In the inbox: a category's tab, or its own list when it has no tab. */
   category?: Category;
+  /** Search results newest first, chosen over the best matches first that search by meaning gives. */
+  sort?: "newest";
 }
 
 export const Route = createFileRoute("/$mailboxId/_mail/$folder")({
   validateSearch: (search: Record<string, unknown>): ListSearch => ({
     q: typeof search.q === "string" && search.q.trim() ? search.q : undefined,
     category: CATEGORIES.includes(search.category as Category) ? (search.category as Category) : undefined,
+    sort: search.sort === "newest" ? "newest" : undefined,
   }),
   loader: async ({ context, params }) => {
-    const folders = await context.queryClient.ensureQueryData(foldersQuery(params.mailboxId));
+    const [folders] = await Promise.all([
+      context.queryClient.ensureQueryData(foldersQuery(params.mailboxId)),
+      // Whether search by meaning is on decides how search results are ordered, so it is known
+      // before a search is first listed. Without it, searches list newest first.
+      context.queryClient.ensureQueryData(aiSettingsQuery(params.mailboxId)).catch(() => undefined),
+    ]);
     if (!findFolder(folders, params.folder)) throw notFound();
   },
   component: FolderView,
@@ -102,7 +124,8 @@ export const Route = createFileRoute("/$mailboxId/_mail/$folder")({
 
 function FolderView() {
   const { mailboxId, folder: slug } = Route.useParams();
-  const { q, category } = Route.useSearch();
+  const { q, category, sort: chosenSort } = Route.useSearch();
+  const sort = useSearchSort(mailboxId, chosenSort);
   const messageId = useParams({ strict: false }).messageId;
   const { data: folders } = useSuspenseQuery(foldersQuery(mailboxId));
   const { data: me } = useSuspenseQuery(meQuery);
@@ -130,11 +153,12 @@ function FolderView() {
   if (!folder) return null;
   const list = (
     <MessageList
-      key={`${slug}:${q ?? ""}:${category ?? ""}`}
+      key={`${slug}:${q ?? ""}:${category ?? ""}:${sort}`}
       mailboxId={mailboxId}
       folder={folder}
       folders={folders}
       q={q}
+      sort={sort}
       category={folder.role === "inbox" && !q ? category : undefined}
       splitAvailable={wide}
     />
@@ -262,11 +286,11 @@ function SplitControl() {
 }
 
 /** How the list is laid out: inbox tabs, or the inbox split into Unread first or Starred first sections. */
-function useListView(folder: Folder, q: string | undefined, category: Category | undefined) {
+function useListView(folder: Folder, q: string | undefined, sort: SearchSort, category: Category | undefined) {
   const type = inboxTypePref.use();
   const { tabs: tabPrefs, chips } = categoryPrefs.use();
   const isInbox = folder.role === "inbox" && !q;
-  const lists = viewLists(folder, { q, category, type, tabs: TAB_CATEGORIES.filter((c) => tabPrefs.includes(c)) });
+  const lists = viewLists(folder, { q, sort, category, type, tabs: TAB_CATEGORIES.filter((c) => tabPrefs.includes(c)) });
   return {
     type,
     chips,
@@ -446,6 +470,7 @@ function MessageList({
   folder,
   folders,
   q,
+  sort,
   category,
   splitAvailable,
 }: {
@@ -453,6 +478,8 @@ function MessageList({
   folder: Folder;
   folders: Folder[];
   q?: string;
+  /** How search results are ordered. */
+  sort: SearchSort;
   category?: Category;
   /** Wide enough for a reading pane, so its control shows. */
   splitAvailable: boolean;
@@ -460,8 +487,9 @@ function MessageList({
   const navigate = useNavigate();
   const openId = useParams({ strict: false }).messageId;
   const density = densityPref.use();
-  const view = useListView(folder, q, category);
+  const view = useListView(folder, q, sort, category);
   const pages = useMessagePages(mailboxId, view);
+  const ai = useQuery(aiSettingsQuery(mailboxId));
   const { query, messages } = pages;
   const selection = useSelection(messages);
   const actions = useMessageActions(mailboxId, folders);
@@ -512,14 +540,28 @@ function MessageList({
     void navigate({
       to: "/$mailboxId/$folder",
       params: { mailboxId, folder: folderSlug(folder) },
-      search: query && query !== ownQuery ? { q: query } : {},
+      // A new search keeps the order chosen for the last.
+      search: query && query !== ownQuery ? { q: query, ...(sort === "newest" && ai.data?.semantic_search && { sort: "newest" as const }) } : {},
     });
   };
+  // Search by meaning orders search results best first, as Gmail does; newest first is a choice.
+  const sortChoice =
+    q && ai.data?.semantic_search
+      ? {
+          value: sort,
+          onChange: (next: SearchSort) =>
+            void navigate({
+              to: "/$mailboxId/$folder",
+              params: { mailboxId, folder: folderSlug(folder) },
+              search: { q, ...(next === "newest" && { sort: "newest" as const }) },
+            }),
+        }
+      : undefined;
 
   return (
     <>
       <header className="border-b border-line px-2">
-        {showChips && <SearchChips query={q ?? ownQuery} apply={applyQuery} messages={messages} />}
+        {showChips && <SearchChips query={q ?? ownQuery} apply={applyQuery} messages={messages} sort={sortChoice} />}
         <div className="flex min-h-12 flex-wrap items-center gap-1">
           <SelectMenu selection={selection} />
           {selection.rows.length === 0 ? (

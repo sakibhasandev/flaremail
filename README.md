@@ -45,9 +45,9 @@ How it fits together, and why, is in [docs/system-design.md](docs/system-design.
 
 The [setup video](https://youtu.be/-Lu1mPS1-oQ) walks through these steps.
 
-1. **Create an API token.** flaremail sets itself up in your account with it. [Open Cloudflare's token page with flaremail's permissions ticked](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22zone_settings%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22email_routing_rule%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22email_sending%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22queues%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access_acct%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=flaremail) and create the token. Keep a copy of it.
+1. **Create an API token.** flaremail sets itself up in your account with it. [Open Cloudflare's token page with flaremail's permissions ticked](https://dash.cloudflare.com/profile/api-tokens?permissionGroupKeys=%5B%7B%22key%22%3A%22zone%22%2C%22type%22%3A%22read%22%7D%2C%7B%22key%22%3A%22dns%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22zone_settings%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22email_routing_rule%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22email_sending%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_routes%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22workers_scripts%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22queues%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22access_acct%22%2C%22type%22%3A%22edit%22%7D%2C%7B%22key%22%3A%22vectorize%22%2C%22type%22%3A%22edit%22%7D%5D&accountId=*&zoneId=all&name=flaremail) and create the token. Keep a copy of it.
 
-   To make the token by hand instead, choose **Create Custom Token** and add these ten permissions:
+   To make the token by hand instead, choose **Create Custom Token** and add these eleven permissions:
 
    | Type | Permission | Access | Used to |
    | --- | --- | --- | --- |
@@ -55,6 +55,7 @@ The [setup video](https://youtu.be/-Lu1mPS1-oQ) walks through these steps.
    | Account | Queues | Edit | Find flaremail's events queue and subscribe it to Email Sending's delivery events. |
    | Account | Access: Apps and Policies | Edit | Put Cloudflare Access in front of the web inbox and keep its list of people in step with flaremail's. |
    | Account | Access: Organizations, Identity Providers, and Groups | Edit | Set up your Zero Trust organization and turn on one-time PIN sign-in. |
+   | Account | Vectorize | Edit | Make and delete each mailbox's search index, for mailboxes where an admin turns on search by meaning. |
    | Account | Email Sending | Edit | Turn on Email Sending for each domain, and send mail. |
    | Zone | Zone | Read | Find your domains. |
    | Zone | DNS | Edit | Check each domain's records, and point the mail server's name at your server. |
@@ -174,7 +175,7 @@ curl -X POST "http://localhost:8787/cdn-cgi/handler/email?from=bob@example.org&t
 
 Messages sent locally are written as `.eml` files under `.wrangler/tmp/`.
 
-Workers AI, which the AI features use (admins turn them on in **Admin → Mailboxes**; [docs/ai-features.md](docs/ai-features.md)), has no local version. `pnpm dev` runs the Worker with `--local`, so it needs no Cloudflare login, and every AI feature acts as if it were off. To try them, run the Worker with `pnpm --filter @flaremail/worker dev:ai` instead, signed in with `wrangler login` and with `CLOUDFLARE_ACCOUNT_ID` set when the login reaches several accounts; its model calls are made in, and billed to, that account. Tests never call Workers AI.
+Workers AI, which the AI features use (admins turn them on in **Admin → Mailboxes**; [docs/ai-features.md](docs/ai-features.md)), has no local version. `pnpm dev` runs the Worker with `--local`, so it needs no Cloudflare login, and every AI feature acts as if it were off. To try them, run the Worker with `pnpm --filter @flaremail/worker dev:ai` instead, signed in with `wrangler login` and with `CLOUDFLARE_ACCOUNT_ID` set when the login reaches several accounts; its model calls are made in, and billed to, that account. Search by meaning also needs `FLAREMAIL_CF_API_TOKEN` in `.dev.vars`, with Vectorize: Edit, since it makes a real Vectorize index in that account for each mailbox that turns it on; turning it off deletes the index. Tests never call Workers AI or Vectorize.
 
 | Command | Does |
 | --- | --- |

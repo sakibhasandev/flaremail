@@ -72,6 +72,7 @@ import { randomId } from "../../lib/crypto";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
 import { readAiChange, readJson, requireString, stringArray, type Ctx, type HonoEnv } from "../util";
 import { aiSettings } from "../../ai/settings";
+import { createSearchIndex, searchIndexChanged } from "../../ai/meaning";
 
 export const adminRoutes = new Hono<HonoEnv>();
 
@@ -315,10 +316,20 @@ adminRoutes.post("/mailboxes", async (c) => {
 
   const mailboxId = randomId("mbx");
   const now = Date.now();
+  // Before anything else is made, so a token that may not use Vectorize leaves nothing behind.
+  const searchIndex = ai.semantic_search ? await createSearchIndex(c.env, mailboxId) : null;
   const ruleId = await addressRule(c.env, domain, local);
-  await db(c.env)
-    .insert(mailboxes)
-    .values({ id: mailboxId, display_name: displayName, status: "active", quota_bytes: quota, daily_send_limit: limit, ai, created_at: now });
+  await db(c.env).insert(mailboxes).values({
+    id: mailboxId,
+    display_name: displayName,
+    status: "active",
+    quota_bytes: quota,
+    daily_send_limit: limit,
+    ai,
+    search_index: searchIndex,
+    created_at: now,
+  });
+  await searchIndexChanged(c.env, mailboxId, null, searchIndex);
   await insertAddress(
     db(c.env),
     { id: randomId("adr"), local_part: local, domain_id: domain.id, routing_rule_id: ruleId, created_at: now },
@@ -360,7 +371,12 @@ adminRoutes.patch("/mailboxes/:mailbox", async (c) => {
   if (limit !== undefined) set.daily_send_limit = limit;
   // Only admins turn AI features on: the deployment's Cloudflare account pays for them.
   if (body.ai !== undefined) set.ai = { ...aiSettings(current.ai), ...readAiChange(body.ai, "ai") };
+  // Search by meaning gets an index of its own each time it is turned on; it is made first, so a
+  // token that may not use Vectorize leaves the setting off.
+  if (set.ai?.semantic_search && !current.search_index) set.search_index = await createSearchIndex(c.env, id);
+  else if (set.ai && !set.ai.semantic_search && current.search_index) set.search_index = null;
   if (Object.keys(set).length) await db(c.env).update(mailboxes).set(set).where(eq(mailboxes.id, id));
+  if (set.search_index !== undefined) await searchIndexChanged(c.env, id, current.search_index, set.search_index);
   if (set.ai) {
     const stub = mailboxStub(c.env, id);
     // The spam filter's examples, and what the writing model made, are kept only while their feature is on.
@@ -377,7 +393,7 @@ adminRoutes.patch("/mailboxes/:mailbox", async (c) => {
 });
 
 adminRoutes.delete("/mailboxes/:mailbox", async (c) => {
-  const { id } = await managedMailbox(c);
+  const { id, search_index: searchIndex } = await managedMailbox(c);
   // Addresses that pointed only at this mailbox go with it.
   const addresses = await listAddresses(db(c.env), { mailboxId: id });
   for (const a of addresses) {
@@ -395,6 +411,7 @@ adminRoutes.delete("/mailboxes/:mailbox", async (c) => {
   await db(c.env).delete(mailboxes).where(eq(mailboxes.id, id));
   await mailboxStub(c.env, id).destroy();
   await c.env.EVENTS.send({ kind: "purge_mailbox", mailbox_id: id });
+  if (searchIndex) await c.env.EVENTS.send({ kind: "drop_search_index", index: searchIndex });
   return c.body(null, 204);
 });
 

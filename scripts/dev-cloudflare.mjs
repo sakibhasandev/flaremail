@@ -29,6 +29,7 @@ const state = {
   idps: [],
   policies: new Map(),
   apps: new Map(),
+  indexes: new Map(), // Vectorize: name → { config, vectors: Map<id, number[]> }
 };
 
 const id = () => randomUUID().replaceAll("-", "").slice(0, 24);
@@ -185,6 +186,48 @@ on("PUT", "/accounts/:a/access/apps/:app", (p, _q, b) => {
   return ok(app);
 });
 
+// ---------------------------------------------------------------- Vectorize (search by meaning)
+
+const index = (name) => state.indexes.get(name);
+const noIndex = (name) => fail(404, 3000, `vectorize.index.not_found - Index name "${name}"`);
+on("GET", "/accounts/:a/vectorize/v2/indexes", () => ok([...state.indexes.entries()].map(([name, i]) => ({ name, config: i.config }))));
+on("POST", "/accounts/:a/vectorize/v2/indexes", (_p, _q, b) => {
+  if (state.indexes.has(b.name)) return fail(409, 3002, `vectorize.index.duplicate_name - Index name "${b.name}"`);
+  state.indexes.set(b.name, { config: b.config, vectors: new Map() });
+  return ok({ name: b.name, config: b.config });
+});
+on("DELETE", "/accounts/:a/vectorize/v2/indexes/:name", (p) => (state.indexes.delete(p.name) ? ok(null) : noIndex(p.name)));
+on("POST", "/accounts/:a/vectorize/v2/indexes/:name/upsert", (p, _q, _b, raw) => {
+  const i = index(p.name);
+  if (!i) return noIndex(p.name);
+  let n = 0;
+  for (const line of raw.split("\n")) {
+    if (!line.trim()) continue;
+    const v = JSON.parse(line);
+    i.vectors.set(v.id, v.values);
+    n++;
+  }
+  console.log(color(2, `  ${p.name} now holds ${i.vectors.size} vectors (+${n})`));
+  return ok({ mutationId: id() });
+});
+on("POST", "/accounts/:a/vectorize/v2/indexes/:name/delete_by_ids", (p, _q, b) => {
+  const i = index(p.name);
+  if (!i) return noIndex(p.name);
+  for (const v of b.ids ?? []) i.vectors.delete(v);
+  return ok({ mutationId: id() });
+});
+on("POST", "/accounts/:a/vectorize/v2/indexes/:name/query", (p, _q, b) => {
+  const i = index(p.name);
+  if (!i) return noIndex(p.name);
+  const norm = (v) => Math.sqrt(v.reduce((s, x) => s + x * x, 0)) || 1;
+  const q = b.vector;
+  const matches = [...i.vectors.entries()]
+    .map(([vid, v]) => ({ id: vid, score: v.reduce((s, x, k) => s + x * q[k], 0) / (norm(v) * norm(q)) }))
+    .sort((x, y) => y.score - x.score)
+    .slice(0, b.topK ?? 5);
+  return ok({ count: matches.length, matches });
+});
+
 // ---------------------------------------------------------------- server
 
 const server = createServer(async (req, res) => {
@@ -204,7 +247,7 @@ const server = createServer(async (req, res) => {
     const m = r.method === req.method ? r.re.exec(path) : null;
     if (!m) continue;
     const params = Object.fromEntries(r.names.map((n, i) => [n, decodeURIComponent(m[i + 1])]));
-    out = r.handler(params, url.searchParams, body);
+    out = r.handler(params, url.searchParams, body, raw);
     break;
   }
   if (!out) {

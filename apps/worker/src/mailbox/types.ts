@@ -114,6 +114,27 @@ export interface PendingSpamExample {
   body: string;
 }
 
+/** A message waiting for its vector in the search index: what the vector is made from. */
+export interface SearchIndexItem {
+  id: string;
+  /** The sender's name and address. */
+  sender: string;
+  /** Recipients' names and addresses. */
+  recipients: string;
+  subject: string;
+  /** The start of the text. */
+  body: string;
+}
+
+/** What a search index job has to do: vectors to make and vectors to delete. */
+export interface SearchIndexWork {
+  items: SearchIndexItem[];
+  /** The `seq` the index covers once `items` are in it. */
+  upto: number;
+  /** Messages deleted since their vector went in. */
+  deletes: string[];
+}
+
 export type DeliverResult =
   | { status: "stored"; id: string; folder_id: number; uid: number; junk: boolean; ai?: MessageAi }
   | { status: "duplicate" }

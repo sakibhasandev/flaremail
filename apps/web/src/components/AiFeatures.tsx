@@ -4,7 +4,7 @@
 
 import { useId, type ComponentType } from "react";
 import type { MailboxAiSettings } from "@flaremail/api";
-import { Inbox, Passcode, PenLine, ShieldAlert, Sparkles } from "./icons";
+import { Inbox, Passcode, PenLine, Search, ShieldAlert, Sparkles } from "./icons";
 import { cx, Switch } from "./ui";
 
 export interface AiFeature {
@@ -50,6 +50,13 @@ export const AI_FEATURES: AiFeature[] = [
     icon: PenLine,
     summary:
       "Suggests short replies under messages people open, and drafts or rewrites what they write when they ask. Nothing is sent without them. About $0.05 to $0.20 per 1,000 messages opened, and as much per 1,000 rewrites.",
+  },
+  {
+    key: "semantic_search",
+    title: "Search by meaning",
+    icon: Search,
+    summary:
+      "Finds mail by what it is about, such as \u201cthe plumber\u2019s quote\u201d, and lists the best matches first. Keeps a Vectorize index of the mailbox\u2019s own, which needs Vectorize: Edit on the API token. About $0.001 per 1,000 messages added; Vectorize includes about 100,000 messages a month, then about $0.55 a month per 100,000 kept.",
   },
 ];
 

@@ -1,9 +1,10 @@
-// The flaremail-events queue: webhook fan-out and delivery, mailbox purges, and
-// embedding the spam filter's examples.
+// The flaremail-events queue: webhook fan-out and delivery, mailbox purges, embedding the
+// spam filter's examples, and keeping search by meaning's indexes up to date.
 
 import type { WebhookEvent } from "@flaremail/api";
 import type { AppEnv } from "../env";
 import { embedSpamExamples } from "../ai/examples";
+import { dropSearchIndex, indexMailbox } from "../ai/meaning";
 import { db } from "../directory/db";
 import { getWebhook, matchingWebhooks, type WebhookRow } from "../directory/directory";
 import { hmacSha256Hex } from "../lib/crypto";
@@ -16,7 +17,11 @@ export type EventsMessage =
   /** Delete a deleted mailbox's raw messages from R2, one page at a time. */
   | { kind: "purge_mailbox"; mailbox_id: string }
   /** Embed the spam examples a mailbox is waiting on (docs/ai-features.md, 4.2). */
-  | { kind: "spam_examples"; mailbox_id: string };
+  | { kind: "spam_examples"; mailbox_id: string }
+  /** Embed a mailbox's mail that its search index lacks, and delete deleted mail's vectors (docs/ai-features.md, 4.9). */
+  | { kind: "search_index"; mailbox_id: string }
+  /** Delete a search index that a mailbox no longer uses: search by meaning was turned off, or the mailbox deleted. */
+  | { kind: "drop_search_index"; index: string };
 
 const WEBHOOK_TIMEOUT = 10_000;
 
@@ -90,6 +95,17 @@ export async function handleEventsBatch(batch: MessageBatch<EventsMessage>, env:
           continue;
         }
         if (done === "more") await env.EVENTS.send({ kind: "spam_examples", mailbox_id: body.mailbox_id });
+        msg.ack();
+      } else if (body.kind === "search_index") {
+        const done = await indexMailbox(env, body.mailbox_id);
+        if (done === "failed") {
+          msg.retry({ delaySeconds: retryDelay(msg.attempts) });
+          continue;
+        }
+        if (done === "more") await env.EVENTS.send({ kind: "search_index", mailbox_id: body.mailbox_id });
+        msg.ack();
+      } else if (body.kind === "drop_search_index") {
+        await dropSearchIndex(env, body.index);
         msg.ack();
       } else {
         msg.ack();

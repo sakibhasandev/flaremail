@@ -1,0 +1,1 @@
+ALTER TABLE `mailboxes` ADD `search_index` text;

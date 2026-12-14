@@ -247,7 +247,7 @@ describe("key details as mail arrives", () => {
     expect(m && "details" in m).toBe(false);
     expect((await detail(m!.id)).details).toBeUndefined();
     expect((await web(mb(), { method: "PATCH", body: { ai: { key_details: "yes" } } })).status).toBe(400);
-    expect(await setAi({ key_details: true })).toEqual({ spam_filter: false, smart_tabs: false, key_details: true, summaries: false, writing_help: false });
+    expect(await setAi({ key_details: true })).toEqual({ spam_filter: false, smart_tabs: false, key_details: true, summaries: false, writing_help: false, semantic_search: false });
   });
 
   it("finds a code with patterns alone, and shows it in the list, the message and the webhook", async () => {

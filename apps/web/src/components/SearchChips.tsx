@@ -3,7 +3,7 @@
 
 import { useState } from "react";
 import { Popover } from "@base-ui/react/popover";
-import type { EmailAddress, MessageSummary } from "@flaremail/api";
+import type { EmailAddress, MessageSummary, SearchSort } from "@flaremail/api";
 import { CaretDown, Check } from "./icons";
 import { Avatar, Button, cx, Dialog, Field, Form, Input, Menu, MenuItem, MenuRadioGroup, MenuRadioItem, MenuTrigger, PlainButton, PlainInput, popupClass } from "./ui";
 import { displayName } from "../lib/format";
@@ -29,11 +29,28 @@ const chipClass = (active: boolean) =>
     active ? "border-transparent bg-accent-soft text-fg hover:bg-selected data-popup-open:bg-selected" : "border-line-strong text-fg hover:bg-hover data-popup-open:bg-hover",
   );
 
+/** The order of search results, and changing it, where there is a choice. */
+export interface SortChoice {
+  value: SearchSort;
+  onChange: (sort: SearchSort) => void;
+}
+
 /**
  * The chips for a list whose search query is `query`: the one typed, or else the view's own,
- * such as `in:trash`. `apply` shows the list for a changed query.
+ * such as `in:trash`. `apply` shows the list for a changed query. `sort`, with search by
+ * meaning on, chooses between the best matches first and newest first.
  */
-export function SearchChips({ query, apply, messages }: { query: string; apply: (q: string) => void; messages: MessageSummary[] }) {
+export function SearchChips({
+  query,
+  apply,
+  messages,
+  sort,
+}: {
+  query: string;
+  apply: (q: string) => void;
+  messages: MessageSummary[];
+  sort?: SortChoice;
+}) {
   const attachment = hasTerm(query, "has", "attachment") || hasTerm(query, "has", "attachments");
   const unread = hasTerm(query, "is", "unread");
   return (
@@ -59,6 +76,29 @@ export function SearchChips({ query, apply, messages }: { query: string; apply: 
       >
         Advanced search
       </PlainButton>
+      {sort && <SortChip sort={sort} />}
+    </div>
+  );
+}
+
+/** Most relevant or Most recent, as Gmail offers over search results. */
+function SortChip({ sort }: { sort: SortChoice }) {
+  return (
+    <div className="ml-auto shrink-0">
+      <Menu
+        align="end"
+        trigger={
+          <MenuTrigger className={chipClass(false)}>
+            {sort.value === "relevance" ? "Most relevant" : "Most recent"}
+            <CaretDown className="-mr-1.5 size-5 text-muted" />
+          </MenuTrigger>
+        }
+      >
+        <MenuRadioGroup value={sort.value} onValueChange={(v) => sort.onChange(v as SearchSort)}>
+          <MenuRadioItem value="relevance">Most relevant</MenuRadioItem>
+          <MenuRadioItem value="newest">Most recent</MenuRadioItem>
+        </MenuRadioGroup>
+      </Menu>
     </div>
   );
 }

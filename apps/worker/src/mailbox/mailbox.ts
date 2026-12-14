@@ -60,6 +60,8 @@ import type {
   MimePart,
   OutboundMessage,
   Page,
+  SearchIndexStatus,
+  SearchSort,
   SendResult,
   SenderAction,
   SenderRule,
@@ -87,6 +89,7 @@ import {
   outboundRecipients,
   outboundRefs,
   removed,
+  searchIndexDeletes,
   senderRules,
   spamExamples,
 } from "./schema";
@@ -112,6 +115,7 @@ import type {
   ArrivalQuestions,
   BatchOptions,
   PendingSpamExample,
+  SearchIndexWork,
   StoredObject,
 } from "./types";
 
@@ -133,6 +137,18 @@ const SPAM_EXAMPLE_TEXT = 2000;
 const AI_SOURCE_TEXT = 16_000;
 /** What the writing model made is kept this long, or until what it was made from changes. */
 const AI_ANSWER_TTL = 30 * DAY;
+/** Characters of a message's text that its vector for search by meaning is made from. */
+const SEARCH_INDEX_TEXT = 2000;
+/** Characters of the recipients that it is made from: a long Bcc list says little. */
+const SEARCH_INDEX_RECIPIENTS = 300;
+/** A search index job queued longer ago than this is taken as lost, and another is queued. */
+const SEARCH_INDEX_JOB_STALE = 10 * 60 * 1000;
+/** Seconds a job waits on the queue, so that mail arriving together is embedded together. */
+const SEARCH_INDEX_JOB_DELAY = 5;
+/** Ranked search's candidates from the full-text index, the best by its own score. */
+const RANKED_CANDIDATES = 200;
+/** Reciprocal rank fusion's constant: a result's score from a list is 1 / (60 + its rank there). */
+const RRF_K = 60;
 
 const DEFAULT_FOLDERS: [string, FolderRole][] = [
   ["INBOX", "inbox"],
@@ -642,6 +658,8 @@ export class Mailbox extends DurableObject<AppEnv> {
       this.db.delete(deliveries).where(lt(deliveries.created_at, now - DELIVERY_KEY_TTL)).run();
       this.db.delete(aiAnswers).where(lt(aiAnswers.created_at, now - AI_ANSWER_TTL)).run();
     });
+    // In case a search index job was lost.
+    if (this.searchIndexPending()) await this.queueSearchIndex();
     await this.ctx.storage.setAlarm(now + DAY);
   }
 
@@ -861,15 +879,16 @@ export class Mailbox extends DurableObject<AppEnv> {
     const row = this.folderRow(ref);
     if (row.role) throw badRequest(`The ${row.role} folder cannot be deleted.`);
     if (this.subfolders(row.name).limit(1).get()) throw conflict("Delete or move the folders inside this one first.");
-    const keys = this.ctx.storage.transactionSync(() => {
+    const { keys, removed } = this.ctx.storage.transactionSync(() => {
       const rows = this.db.select(TARGET).from(messages).where(eq(messages.folder_id, row.id)).all();
       const modseq = this.nextModseq();
       const removedKeys = this.removeRows(rows, modseq);
       this.db.delete(folders).where(eq(folders.id, row.id)).run();
       this.setMeta("folders_modseq", modseq);
-      return removedKeys;
+      return { keys: removedKeys, removed: rows.length };
     });
     await this.deleteUnreferenced(keys);
+    if (removed) await this.queueSearchIndex();
     this.notify([row.id], true);
   }
 
@@ -1178,7 +1197,7 @@ export class Mailbox extends DurableObject<AppEnv> {
   }
 
   /** Stores an incoming message in Inbox or Junk, or a delivery-failure notice. Called once per mailbox for each delivery. */
-  deliver(input: DeliverInput): DeliverResult {
+  async deliver(input: DeliverInput): Promise<DeliverResult> {
     const result = this.ctx.storage.transactionSync((): DeliverResult => {
       if (this.hasDelivery(input.dedupe_key)) return { status: "duplicate" };
       if (input.quota_bytes !== null && this.metaNumber("storage_bytes") + input.size > input.quota_bytes) {
@@ -1203,12 +1222,15 @@ export class Mailbox extends DurableObject<AppEnv> {
       this.db.insert(deliveries).values({ key: input.dedupe_key, message_id: id, created_at: Date.now() }).run();
       return { status: "stored", id, folder_id: folder.id, uid, junk, ...(ai && { ai }) };
     });
-    if (result.status === "stored") this.notify([result.folder_id]);
+    if (result.status === "stored") {
+      this.notify([result.folder_id]);
+      await this.queueSearchIndex();
+    }
     return result;
   }
 
   /** Stores a message in a folder: imports, drafts, IMAP APPEND, Sent copies and notices. */
-  append(input: AppendInput): AppendResult {
+  async append(input: AppendInput): Promise<AppendResult> {
     const result = this.ctx.storage.transactionSync((): AppendResult => {
       if (
         input.quota_bytes !== undefined &&
@@ -1224,6 +1246,7 @@ export class Mailbox extends DurableObject<AppEnv> {
       return { id, folder_id: folder.id, uid, uid_validity: folder.uid_validity, modseq };
     });
     this.notify([result.folder_id]);
+    await this.queueSearchIndex();
     return result;
   }
 
@@ -1286,7 +1309,7 @@ export class Mailbox extends DurableObject<AppEnv> {
    * already has, and sends one change notice for the batch. Imports trigger
    * no webhooks and no junk checks; the mail keeps the folder it had.
    */
-  importMessages(items: ImportItem[], quotaBytes: number | null): ImportItemResult[] {
+  async importMessages(items: ImportItem[], quotaBytes: number | null): Promise<ImportItemResult[]> {
     const folderIds = new Set<number>();
     let foldersChanged = false;
     const results = this.ctx.storage.transactionSync(() => {
@@ -1308,6 +1331,7 @@ export class Mailbox extends DurableObject<AppEnv> {
       });
     });
     if (folderIds.size > 0 || foldersChanged) this.notify(folderIds, foldersChanged);
+    if (folderIds.size > 0) await this.queueSearchIndex();
     return results;
   }
 
@@ -1453,6 +1477,13 @@ export class Mailbox extends DurableObject<AppEnv> {
     tz?: string;
     limit?: number;
     cursor?: string;
+    /** `relevance`: the best matches first, by reciprocal rank fusion of the full-text index's own ranking and `meaning`. */
+    sort?: SearchSort;
+    /**
+     * With `relevance`: messages that search by meaning found, best first. Those that no
+     * longer exist or that the query's operators leave out are dropped here.
+     */
+    meaning?: string[];
   }): Page<MessageSummary> {
     const none = { items: [], next_cursor: null };
     const parsed = parseSearchQuery(opts.q);
@@ -1480,7 +1511,6 @@ export class Mailbox extends DurableObject<AppEnv> {
     const limit = Math.min(Math.max(opts.limit ?? DEFAULT_PAGE, 1), MAX_PAGE);
     const offset = Number(decodeCursor(opts.cursor)?.[0] ?? 0);
     const where: (SQL | undefined)[] = [];
-    if (query) where.push(sql`${search} MATCH ${query}`);
     const [folderId] = folderIds;
     if (folderId !== undefined) {
       where.push(eq(messages.folder_id, folderId));
@@ -1493,6 +1523,9 @@ export class Mailbox extends DurableObject<AppEnv> {
     if (parsed.attachment) where.push(eq(messages.has_attachments, 1));
     if (since !== null) where.push(gte(messages.received_at, since));
     if (until !== null) where.push(lt(messages.received_at, until));
+    const meaning = opts.sort === "relevance" ? (opts.meaning ?? []).filter((id) => typeof id === "string") : [];
+    if (opts.sort === "relevance" && (query || meaning.length)) return this.rankedSearch(query, where, meaning, limit, offset);
+    if (query) where.push(sql`${search} MATCH ${query}`);
     let select = this.db.select(LIST).from(messages).$dynamic();
     if (query) select = select.innerJoin(search, eq(search.rowid, messages.seq));
     const rows = select
@@ -1505,6 +1538,52 @@ export class Mailbox extends DurableObject<AppEnv> {
     return {
       items: rows.slice(0, limit).map(toListSummary),
       next_cursor: more ? encodeCursor([offset + limit]) : null,
+    };
+  }
+
+  /**
+   * Search results best first: the full-text index's best matches by its own score (BM25,
+   * with the subject counting most and the sender next), and the messages search by meaning
+   * found, fused by reciprocal rank, so a message both found ranks first. `where` is the
+   * query's operators. At most `RANKED_CANDIDATES` from the full-text index, so the last page
+   * comes sooner than in newest-first order.
+   */
+  private rankedSearch(query: string | null, where: (SQL | undefined)[], meaning: string[], limit: number, offset: number): Page<MessageSummary> {
+    type Row = Parameters<typeof toListSummary>[0];
+    const rows = new Map<string, Row>();
+    const lists: string[][] = [];
+    if (query) {
+      const found = this.db
+        .select(LIST)
+        .from(messages)
+        .innerJoin(search, eq(search.rowid, messages.seq))
+        .where(and(sql`${search} MATCH ${query}`, ...where))
+        .orderBy(sql`bm25(${search}, 2.0, 1.0, 4.0, 1.0)`, desc(messages.received_at), desc(messages.seq))
+        .limit(RANKED_CANDIDATES)
+        .all();
+      for (const r of found) rows.set(r.id, r);
+      lists.push(found.map((r) => r.id));
+    }
+    if (meaning.length) {
+      // One parameter, however many there are.
+      const found = this.db
+        .select(LIST)
+        .from(messages)
+        .where(and(sql`${messages.id} IN (SELECT value FROM json_each(${JSON.stringify(meaning)}))`, ...where))
+        .all();
+      const at = new Map(meaning.map((id, i) => [id, i]));
+      found.sort((a, b) => at.get(a.id)! - at.get(b.id)!);
+      for (const r of found) rows.set(r.id, r);
+      lists.push(found.map((r) => r.id));
+    }
+    const score = new Map<string, number>();
+    for (const list of lists) list.forEach((id, rank) => score.set(id, (score.get(id) ?? 0) + 1 / (RRF_K + rank + 1)));
+    const ranked = [...rows.values()].sort(
+      (a, b) => score.get(b.id)! - score.get(a.id)! || b.received_at - a.received_at || b.seq - a.seq,
+    );
+    return {
+      items: ranked.slice(offset, offset + limit).map(toListSummary),
+      next_cursor: ranked.length > offset + limit ? encodeCursor([offset + limit]) : null,
     };
   }
 
@@ -1683,6 +1762,7 @@ export class Mailbox extends DurableObject<AppEnv> {
     }
     for (const f of touched) this.touchFolder(f, modseq);
     this.forgetAiAnswers(rows);
+    this.forgetVectors(rows);
     return [...keys];
   }
 
@@ -1850,6 +1930,8 @@ export class Mailbox extends DurableObject<AppEnv> {
     if (keys.length) await this.deleteUnreferenced(keys);
     if (touched.size) this.notify(touched);
     if (toEmbed && opts.spam_examples_for) await this.queueSpamExamples(opts.spam_examples_for);
+    // A copy needs a vector of its own, and a deleted message's vector goes.
+    if (result.items.length && (req.action === "copy" || req.action === "delete" || req.action === "expunge")) await this.queueSearchIndex();
     return result;
   }
 
@@ -2081,6 +2163,161 @@ export class Mailbox extends DurableObject<AppEnv> {
   /** Deletes every example, when the spam filter is turned off. */
   clearSpamExamples(): void {
     this.db.delete(spamExamples).run();
+  }
+
+  // ---------------------------------------------------------------- search by meaning
+
+  /**
+   * The mailbox whose Vectorize index this object feeds, while search by meaning is on
+   * (docs/ai-features.md, 4.9). The index has a vector for every message up to `seq`
+   * `search_index_upto` but drafts, which change with each save; the queue embeds the rest
+   * in `seq` order, which covers new mail and copies as they come.
+   */
+  private searchIndexFor(): string | undefined {
+    return this.meta("search_index_for");
+  }
+
+  /** Messages that search by meaning covers: all but drafts. */
+  private indexable(): SQL {
+    return and(eq(messages.draft, 0), notInArray(messages.folder_id, this.foldersWithRoles(["drafts"])))!;
+  }
+
+  /** Starts feeding a new, empty index: the mailbox's mail, oldest first, then new mail as it comes. */
+  async startSearchIndex(mailboxId: string): Promise<void> {
+    this.ctx.storage.transactionSync(() => {
+      this.setMeta("search_index_for", mailboxId);
+      this.setMeta("search_index_upto", 0);
+      this.db.delete(meta).where(eq(meta.key, "search_index_job")).run();
+      this.db.delete(searchIndexDeletes).run();
+    });
+    await this.queueSearchIndex();
+  }
+
+  /** Stops feeding the index, when search by meaning is turned off. The Worker deletes the index. */
+  stopSearchIndex(): void {
+    this.ctx.storage.transactionSync(() => {
+      this.db.delete(meta).where(inArray(meta.key, ["search_index_for", "search_index_upto", "search_index_job"])).run();
+      this.db.delete(searchIndexDeletes).run();
+    });
+  }
+
+  /** Whether the index lacks some message's vector, or has one of a deleted message. */
+  private searchIndexPending(): boolean {
+    if (!this.searchIndexFor()) return false;
+    const upto = this.metaNumber("search_index_upto");
+    const waiting = this.db
+      .select({ one: sql`1` })
+      .from(messages)
+      .where(and(gt(messages.seq, upto), this.indexable()))
+      .limit(1)
+      .get();
+    return waiting !== undefined || this.db.select({ one: sql`1` }).from(searchIndexDeletes).limit(1).get() !== undefined;
+  }
+
+  /** Asks the queue to bring the index up to date, unless a job is already on its way. If that fails, the next change or the daily alarm asks again. */
+  private async queueSearchIndex(): Promise<void> {
+    const mailboxId = this.searchIndexFor();
+    if (!mailboxId) return;
+    const queued = this.metaNumber("search_index_job");
+    if (queued && Date.now() - queued < SEARCH_INDEX_JOB_STALE) return;
+    this.setMeta("search_index_job", Date.now());
+    try {
+      await this.env.EVENTS.send({ kind: "search_index", mailbox_id: mailboxId }, { delaySeconds: SEARCH_INDEX_JOB_DELAY });
+    } catch (err) {
+      this.db.delete(meta).where(eq(meta.key, "search_index_job")).run();
+      console.error("Could not queue a search index job", err);
+    }
+  }
+
+  /** Notes that deleted messages' vectors must go from the index. Call inside a transaction. */
+  private forgetVectors(rows: Pick<TargetRow, "id" | "seq">[]): void {
+    if (rows.length === 0 || !this.searchIndexFor()) return;
+    const upto = this.metaNumber("search_index_upto");
+    for (const r of rows) {
+      if (r.seq <= upto) this.db.insert(searchIndexDeletes).values({ message_id: r.id }).onConflictDoNothing().run();
+    }
+  }
+
+  /**
+   * The next messages to embed, oldest first, with what their vector is made from, and up to
+   * `deleteLimit` deleted messages whose vector must go. Null while search by meaning is off.
+   */
+  searchIndexWork(limit: number, deleteLimit: number): SearchIndexWork | null {
+    if (!this.searchIndexFor()) return null;
+    const upto = this.metaNumber("search_index_upto");
+    const rows = this.db
+      .select({
+        id: messages.id,
+        seq: messages.seq,
+        subject: messages.subject,
+        sender: search.sender,
+        recipients: sql<string | null>`substr(${search.recipients}, 1, ${SEARCH_INDEX_RECIPIENTS})`,
+        body: sql<string | null>`substr(${search.body}, 1, ${SEARCH_INDEX_TEXT})`,
+      })
+      .from(messages)
+      .leftJoin(search, eq(search.rowid, messages.seq))
+      .where(and(gt(messages.seq, upto), this.indexable()))
+      .orderBy(asc(messages.seq))
+      .limit(limit)
+      .all();
+    const deletes = this.db
+      .select({ id: searchIndexDeletes.message_id })
+      .from(searchIndexDeletes)
+      .limit(deleteLimit)
+      .all()
+      .map((r) => r.id);
+    return {
+      items: rows.map((r) => ({ id: r.id, sender: r.sender ?? "", recipients: r.recipients ?? "", subject: r.subject, body: r.body ?? "" })),
+      upto: rows.at(-1)?.seq ?? upto,
+      deletes,
+    };
+  }
+
+  /**
+   * Records a job's work: the index now covers up to `upto`, and the `deleted` vectors are gone.
+   * A message deleted while its vector was being made is noted for deletion in turn. Returns
+   * whether more waits, for another job.
+   */
+  searchIndexDone(done: { upto: number; embedded: string[]; deleted: string[] }): boolean {
+    if (!this.searchIndexFor()) return false;
+    return this.ctx.storage.transactionSync(() => {
+      this.setMeta("search_index_upto", Math.max(this.metaNumber("search_index_upto"), done.upto));
+      if (done.deleted.length) {
+        this.db
+          .delete(searchIndexDeletes)
+          .where(sql`${searchIndexDeletes.message_id} IN (SELECT value FROM json_each(${JSON.stringify(done.deleted)}))`)
+          .run();
+      }
+      if (done.embedded.length) {
+        const present = new Set(
+          this.db
+            .select({ id: messages.id })
+            .from(messages)
+            .where(sql`${messages.id} IN (SELECT value FROM json_each(${JSON.stringify(done.embedded)}))`)
+            .all()
+            .map((r) => r.id),
+        );
+        for (const id of done.embedded) {
+          if (!present.has(id)) this.db.insert(searchIndexDeletes).values({ message_id: id }).onConflictDoNothing().run();
+        }
+      }
+      const more = this.searchIndexPending();
+      if (more) this.setMeta("search_index_job", Date.now());
+      else this.db.delete(meta).where(eq(meta.key, "search_index_job")).run();
+      return more;
+    });
+  }
+
+  /** How far the index has got through the mailbox's mail. */
+  searchIndexStatus(): SearchIndexStatus {
+    if (!this.searchIndexFor()) return { state: "off", indexed: 0, total: 0 };
+    const upto = this.metaNumber("search_index_upto");
+    const row = this.db
+      .select({ total: count(), indexed: sql<number>`coalesce(sum(${messages.seq} <= ${upto}), 0)` })
+      .from(messages)
+      .where(this.indexable())
+      .get()!;
+    return { state: row.indexed < row.total ? "indexing" : "ready", indexed: row.indexed, total: row.total };
   }
 
   // ---------------------------------------------------------------- summaries and writing help

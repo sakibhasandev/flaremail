@@ -1,8 +1,8 @@
 import { useId, type ReactNode } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { Bot, Inbox, Passcode, PenLine, ShieldAlert, Sparkles } from "../../../components/icons";
-import { aiSettingsQuery, connectedAgentsQuery, meQuery } from "../../../lib/queries";
+import { Bot, Inbox, Passcode, PenLine, Search, ShieldAlert, Sparkles } from "../../../components/icons";
+import { aiSettingsQuery, connectedAgentsQuery, meQuery, searchIndexQuery } from "../../../lib/queries";
 import { Badge, Card, ErrorBox, IconTile, Loading, PageHeader, Switch } from "../../../components/ui";
 import { AgentPermissions } from "../../../components/AgentPermissions";
 import { suggestedReplies } from "../../../lib/display";
@@ -104,6 +104,20 @@ function Features({ mailboxId }: { mailboxId: string }) {
         </p>
         {query.data.writing_help && <SuggestionsSwitch />}
       </Feature>
+      <Feature icon={<Search />} title="Search by meaning" on={query.data.semantic_search}>
+        <p>
+          Finds mail by what it is about, not only by its words: &ldquo;the plumber&rsquo;s quote&rdquo; finds the plumber&rsquo;s estimate
+          even if it never says quote. Search results then list the best matches first, as Gmail does; choose Most recent above them for
+          every match, newest first. Searches with an exact phrase in quotes, or with from:, to: or subject:, look for exactly those words.
+        </p>
+        <p>
+          Workers AI turns each message&rsquo;s sender, recipients, subject and first 2,000 characters into numbers that stand for what it
+          says, kept in a Vectorize index of this mailbox&rsquo;s own in this deployment&rsquo;s Cloudflare account, and deleted with the
+          message. Drafts are left out. Each search sends Workers AI its words. New mail can be found by meaning a few minutes after it
+          arrives. Turning the feature off deletes the index.
+        </p>
+        {query.data.semantic_search && <SearchIndexProgress mailboxId={mailboxId} />}
+      </Feature>
       <Agents mailboxId={mailboxId} />
       <p className="mt-4 text-[13px] text-muted">
         {me.can_admin ? (
@@ -173,6 +187,35 @@ function Agents({ mailboxId }: { mailboxId: string }) {
         </div>
       </div>
     </Card>
+  );
+}
+
+/** How far the index has got through the mailbox's mail, while existing mail is being added. */
+function SearchIndexProgress({ mailboxId }: { mailboxId: string }) {
+  const status = useQuery(searchIndexQuery(mailboxId));
+  if (!status.data || status.data.state === "off") return null;
+  const { indexed, total, state } = status.data;
+  const share = total > 0 ? Math.min(1, indexed / total) : 1;
+  return (
+    <div className="mt-1 flex flex-col gap-1.5 rounded-md border border-line px-3 py-2.5 text-fg">
+      <span className="text-[13px]">
+        {state === "ready"
+          ? `All ${total.toLocaleString()} messages can be found by meaning.`
+          : `Adding existing mail: ${indexed.toLocaleString()} of ${total.toLocaleString()} messages.`}
+      </span>
+      {state === "indexing" && (
+        <div
+          role="progressbar"
+          aria-label="Messages added to search by meaning"
+          aria-valuemin={0}
+          aria-valuemax={total}
+          aria-valuenow={indexed}
+          className="h-1 overflow-hidden rounded-full bg-line"
+        >
+          <div className="h-full rounded-full bg-accent transition-[width] duration-500" style={{ width: `${share * 100}%` }} />
+        </div>
+      )}
+    </div>
   );
 }
 

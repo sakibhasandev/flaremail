@@ -159,6 +159,15 @@ export const aiAnswers = sqliteTable(
 );
 
 /**
+ * Messages deleted since their vector went into the mailbox's search index (docs/ai-features.md,
+ * 4.9), for the queue to delete from Vectorize. Turning search by meaning off empties it, as the
+ * whole index goes then.
+ */
+export const searchIndexDeletes = sqliteTable("search_index_deletes", {
+  message_id: text().primaryKey(),
+});
+
+/**
  * People the mailbox wrote to or heard from, kept from its mail as it is stored, to
  * suggest as recipients (`Contact` in the API). A mailbox made before this table builds
  * it from its mail the first time it is read; meta `contacts_version` records that.

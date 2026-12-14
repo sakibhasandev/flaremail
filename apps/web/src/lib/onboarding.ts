@@ -133,6 +133,7 @@ const TOKEN_PERMISSIONS = [
   { key: "queues", type: "edit" },
   { key: "access", type: "edit" },
   { key: "access_acct", type: "edit" },
+  { key: "vectorize", type: "edit" },
 ];
 
 /** Opens Cloudflare's "Create API token" page with flaremail's permissions ticked. */

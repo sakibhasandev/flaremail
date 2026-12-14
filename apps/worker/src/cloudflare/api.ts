@@ -29,6 +29,17 @@ export async function hasApiToken(env: AppEnv): Promise<boolean> {
 }
 
 export async function cf<T>(env: AppEnv, method: string, path: string, body?: unknown): Promise<T> {
+  return cfRequest<T>(env, method, path, body === undefined ? undefined : { body: JSON.stringify(body), contentType: "application/json" });
+}
+
+/** A call with a body that is not JSON, such as Vectorize's newline-delimited vectors. */
+export async function cfRequest<T>(
+  env: AppEnv,
+  method: string,
+  path: string,
+  send?: { body: string; contentType: string },
+  signal?: AbortSignal,
+): Promise<T> {
   const token = (await getConfig(env)).apiToken;
   if (!token) {
     throw notConfigured("No Cloudflare API token is set. Add the FLAREMAIL_CF_API_TOKEN secret, or set up the domain by hand.");
@@ -38,9 +49,10 @@ export async function cf<T>(env: AppEnv, method: string, path: string, body?: un
     method,
     headers: {
       Authorization: `Bearer ${token}`,
-      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+      ...(send ? { "Content-Type": send.contentType } : {}),
     },
-    body: body === undefined ? undefined : JSON.stringify(body),
+    body: send?.body,
+    signal,
   });
   let parsed: Envelope<T> | null = null;
   try {

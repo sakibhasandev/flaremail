@@ -292,6 +292,7 @@ export const TOOLS: Tool[] = [
     title: "Search mail",
     description: [
       "Full-text search over senders, recipients, subjects and bodies, newest first. Words match as prefixes and accents are ignored.",
+      "With sort: relevance, the best matches first instead; if an admin turned on search by meaning for the mailbox, that also finds mail about what the words describe without containing them, such as `the plumber's quote`.",
       'Operators: from:, to:, cc:, subject:, body:, "exact phrase", in:inbox|sent|drafts|archive|junk|trash|anywhere, label:folder-name,',
       "is:unread|read|starred|unstarred, category:primary|social|promotions|updates|forums|purchases, has:attachment,",
       "after:2026/01/31, before:2026/01/31 (UTC days), newer_than:7d, older_than:6m (d, w, m, y). Operators work without words too.",
@@ -300,15 +301,28 @@ export const TOOLS: Tool[] = [
     needs: "read",
     inputSchema: {
       type: "object",
-      properties: { query: { type: "string", maxLength: 500, description: "What to look for, such as `from:ann invoice newer_than:30d`." }, ...pageProperties },
+      properties: {
+        query: { type: "string", maxLength: 500, description: "What to look for, such as `from:ann invoice newer_than:30d`." },
+        sort: {
+          type: "string",
+          enum: ["newest", "relevance"],
+          default: "newest",
+          description: "newest: newest first. relevance: best matches first, at most a few hundred; good for a question in plain words.",
+        },
+        ...pageProperties,
+      },
       required: ["query"],
       additionalProperties: false,
     },
     annotations: READ_ONLY,
     async run(args, ctx) {
       const query = str(args, "query", { max: 500, required: true });
+      const sort = str(args, "sort", { max: 20 }) ?? "newest";
+      if (sort !== "newest" && sort !== "relevance") throw new ToolError("sort must be newest or relevance.");
       const [page, list] = await Promise.all([
-        ctx.api<Page<MessageSummary>>("GET", "/messages", { query: { q: query, limit: String(limit(args)), cursor: str(args, "cursor", { max: 500 }) } }),
+        ctx.api<Page<MessageSummary>>("GET", "/messages", {
+          query: { q: query, sort, limit: String(limit(args)), cursor: str(args, "cursor", { max: 500 }) },
+        }),
         folders(ctx),
       ]);
       const byId = folderMap(list);
