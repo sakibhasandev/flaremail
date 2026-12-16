@@ -15,7 +15,10 @@
     "lint": "oxlint src test"
   },
   "dependencies": {
+    "@ai-sdk/provider": "^4.0.40",
     "@flaremail/api": "workspace:*",
+    "agents": "^0.36.2",
+    "ai": "^7.1.5",
     "drizzle-orm": "^0.45.4",
     "hono": "^4.13.23",
     "postal-mime": "^4.2.1"

@@ -18,6 +18,7 @@ import { Drawer } from "@base-ui/react/drawer";
 import { ArrowLeft, Menu as MenuIcon, Shield, X, type IconComponent } from "./icons";
 import { sidebarPreference } from "../lib/prefs";
 import { QuickSettingsButton, QuickSettingsContext, QuickSettingsPanel } from "./QuickSettings";
+import { AssistantButton, AssistantContext, AssistantPanel } from "./AssistantPanel";
 import { meQuery } from "../lib/queries";
 import { AccountPanel } from "./AccountPanel";
 import { cx, IconButton, Tip } from "./ui";
@@ -88,8 +89,12 @@ export function Shell({
 }) {
   const wide = useMediaQuery(WIDE);
   const [open, setOpen] = useState(false);
-  const [quickOpen, setQuickOpen] = useState(false);
+  // One side panel at a time: quick settings, or Ask your inbox.
+  const [panel, setPanel] = useState<"settings" | "assistant" | null>(null);
+  const panelSetter = (which: "settings" | "assistant") => (open: boolean) =>
+    setPanel((current) => (open ? which : current === which ? null : current));
   const quickButton = useRef<HTMLButtonElement>(null);
+  const assistantButton = useRef<HTMLButtonElement>(null);
   const menuButton = useRef<HTMLButtonElement>(null);
   const [collapsed, setCollapsed] = useState(
     () => sidebarPreference.get() === "collapsed",
@@ -113,7 +118,8 @@ export function Shell({
   // Drawer.Root wraps only the drawer: every dialog inside it would count as
   // nested in the drawer, and nested dialogs draw no backdrop of their own.
   return (
-    <QuickSettingsContext.Provider value={{ open: quickOpen, setOpen: setQuickOpen, button: quickButton }}>
+    <QuickSettingsContext.Provider value={{ open: panel === "settings", setOpen: panelSetter("settings"), button: quickButton }}>
+    <AssistantContext.Provider value={{ open: panel === "assistant", setOpen: panelSetter("assistant"), button: assistantButton }}>
     <div className="app-backdrop flex h-full">
       {wide ? (
         <SidebarCollapsed.Provider value={collapsed}>
@@ -197,9 +203,11 @@ export function Shell({
         <div className="flex min-h-0 flex-1 md:mr-3 md:mb-3">
           <div className="app-pane flex min-h-0 min-w-0 flex-1 md:overflow-hidden md:rounded-2xl md:bg-surface">{children}</div>
           <QuickSettingsPanel wide={wide} />
+          <AssistantPanel wide={wide} />
         </div>
       </main>
     </div>
+    </AssistantContext.Provider>
     </QuickSettingsContext.Provider>
   );
 }
@@ -207,11 +215,12 @@ export function Shell({
 const barButton =
   "grid size-10 shrink-0 place-items-center rounded-full text-muted transition-[color,background-color,scale] duration-150 ease-smooth hover:bg-hover hover:text-fg active:scale-90";
 
-/** Settings, Admin and the account panel, at the end of the top bar. */
+/** Ask your inbox, Settings, Admin and the account panel, at the end of the top bar. */
 function AccountBar() {
   const { data: me } = useSuspenseQuery(meQuery);
   return (
     <div className="chrome-actions ml-auto flex shrink-0 items-center gap-0.5">
+      <AssistantButton className={barButton} />
       <QuickSettingsButton className={barButton} />
       {me.can_admin && (
         <Tip label="Admin">

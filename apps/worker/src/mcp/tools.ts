@@ -13,14 +13,76 @@ import { sha256Hex } from "../lib/crypto";
 /** What a tool may use: the HTTP API, as the agent, under `/v1/mailboxes/{mailbox}`. */
 export interface ToolContext {
   api<T>(method: string, path: string, init?: { query?: Record<string, string | undefined>; body?: unknown; headers?: Record<string, string> }): Promise<T>;
-  /** The agent key's ID. */
+  /** The agent key's ID, or another name for whoever calls, which keeps their retried sends apart. */
   keyId: string;
   /** The mailbox's addresses, in lower case, the first being the one it sends from by default. */
   addresses: string[];
+  /** How much text the reading tools return, when not the defaults. */
+  limits?: Partial<TextLimits>;
+}
+
+export interface TextLimits {
+  /** The most of a message's text `get_message` returns. */
+  message: number;
+  /** The most of each message's own text `get_thread` returns. */
+  threadMessage: number;
+  /** The newest messages of a conversation `get_thread` returns. */
+  threadMessages: number;
 }
 
 /** A failure to tell the agent about, as the tool's answer, so it can try something else. */
 export class ToolError extends Error {}
+
+/**
+ * A ToolContext whose calls go to the HTTP API in-process, through `call`, under the mailbox,
+ * carrying `credential`'s headers, so the routes that serve every other client check what the
+ * caller may do. `mark` is shown each request before it is sent.
+ */
+export function inProcessContext(opts: {
+  mailboxId: string;
+  origin: string;
+  keyId: string;
+  addresses: string[];
+  credential: Record<string, string>;
+  call: (request: Request) => Promise<Response>;
+  mark?: (request: Request) => void;
+  limits?: Partial<TextLimits>;
+}): ToolContext {
+  return {
+    keyId: opts.keyId,
+    addresses: opts.addresses,
+    limits: opts.limits,
+    async api<T>(method: string, path: string, init: { query?: Record<string, string | undefined>; body?: unknown; headers?: Record<string, string> } = {}) {
+      const url = new URL(`/v1/mailboxes/${encodeURIComponent(opts.mailboxId)}${path}`, opts.origin);
+      for (const [k, v] of Object.entries(init.query ?? {})) if (v !== undefined) url.searchParams.set(k, v);
+      const headers = new Headers(init.headers);
+      for (const [k, v] of Object.entries(opts.credential)) headers.set(k, v);
+      let body: string | undefined;
+      if (init.body !== undefined) {
+        headers.set("Content-Type", "application/json");
+        body = JSON.stringify(init.body);
+      }
+      const request = new Request(url, { method, headers, body });
+      opts.mark?.(request);
+      const res = await opts.call(request);
+      const text = await res.text();
+      if (!res.ok) throw new ToolError(apiErrorText(res.status, text));
+      return (text ? JSON.parse(text) : null) as T;
+    },
+  };
+}
+
+/** The API's error message, for the agent. */
+function apiErrorText(status: number, text: string): string {
+  if (status === 500) return "Something went wrong in flaremail. Try again in a moment.";
+  try {
+    const parsed = JSON.parse(text) as { error?: { message?: unknown } };
+    if (typeof parsed.error?.message === "string") return parsed.error.message;
+  } catch {
+    // Not JSON: say what the status says.
+  }
+  return `The request failed with status ${status}.`;
+}
 
 /** https://modelcontextprotocol.io/specification/2025-11-25/schema#toolannotations */
 interface ToolAnnotations {
@@ -296,6 +358,7 @@ export const TOOLS: Tool[] = [
       'Operators: from:, to:, cc:, subject:, body:, "exact phrase", in:inbox|sent|drafts|archive|junk|trash|anywhere, label:folder-name,',
       "is:unread|read|starred|unstarred, category:primary|social|promotions|updates|forums|purchases, has:attachment,",
       "after:2026/01/31, before:2026/01/31 (UTC days), newer_than:7d, older_than:6m (d, w, m, y). Operators work without words too.",
+      "Every term must match, except that OR in capitals between two terms takes either: `invoice OR bill`.",
       "Junk and Trash are left out unless the query names them. Returns summaries; get_message reads one.",
     ].join(" "),
     needs: "read",
@@ -375,7 +438,7 @@ export const TOOLS: Tool[] = [
     annotations: READ_ONLY,
     async run(args, ctx) {
       const [m, list] = await Promise.all([message(ctx, str(args, "message_id", { max: 64, required: true })), folders(ctx)]);
-      return { ...detail(m, folderMap(list), shorten(bodyText(m), MESSAGE_TEXT)), note: SENDER_NOTE };
+      return { ...detail(m, folderMap(list), shorten(bodyText(m), ctx.limits?.message ?? MESSAGE_TEXT)), note: SENDER_NOTE };
     },
   },
   {
@@ -397,11 +460,11 @@ export const TOOLS: Tool[] = [
       const hidden = new Set(list.filter((f) => f.role === "junk" || f.role === "trash").map((f) => f.id));
       const shown = page.items.filter((m) => !hidden.has(m.folder_id));
       if (page.items.length === 0) throw new ToolError(`There is no conversation ${threadId}.`);
-      const newest = shown.slice(-THREAD_MESSAGES);
+      const newest = shown.slice(-(ctx.limits?.threadMessages ?? THREAD_MESSAGES));
       const messages = await Promise.all(newest.map((m) => message(ctx, m.id)));
       return {
         thread_id: threadId,
-        messages: messages.map((m) => detail(m, byId, shorten(newText(bodyText(m)), THREAD_TEXT))),
+        messages: messages.map((m) => detail(m, byId, shorten(newText(bodyText(m)), ctx.limits?.threadMessage ?? THREAD_TEXT))),
         ...(shown.length > newest.length && { earlier_messages_left_out: shown.length - newest.length }),
         ...(page.items.length > shown.length && { in_junk_or_trash_left_out: page.items.length - shown.length }),
         note: SENDER_NOTE,

@@ -1,7 +1,7 @@
 import { useId, type ReactNode } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
-import { Bot, Inbox, Passcode, PenLine, Search, ShieldAlert, Sparkles } from "../../../components/icons";
+import { Bot, Inbox, MessagesSquare, Passcode, PenLine, Search, ShieldAlert, Sparkles } from "../../../components/icons";
 import { aiSettingsQuery, connectedAgentsQuery, meQuery, searchIndexQuery } from "../../../lib/queries";
 import { Badge, Card, ErrorBox, IconTile, Loading, PageHeader, Switch } from "../../../components/ui";
 import { AgentPermissions } from "../../../components/AgentPermissions";
@@ -117,6 +117,21 @@ function Features({ mailboxId }: { mailboxId: string }) {
           arrives. Turning the feature off deletes the index.
         </p>
         {query.data.semantic_search && <SearchIndexProgress mailboxId={mailboxId} />}
+      </Feature>
+      <Feature icon={<MessagesSquare />} title="Ask your inbox" on={query.data.assistant}>
+        <p>
+          Click <Sparkles className="inline size-4 align-[-3px]" aria-label="Ask your inbox" /> at the top of the page to ask about your
+          mail in your own words, such as when the plumber is coming or which bills are due. It searches and reads this mailbox as you
+          would, answers in a few lines, and links each fact to the message it came from. It can only read mail: it cannot send, move or
+          delete anything.
+        </p>
+        <p>
+          Each question sends Workers AI the question, your last few questions and answers in the conversation, and the mail it finds and
+          reads, in up to six steps. Mail is written by its senders, who can try to give the model instructions, so it is told to treat
+          mail as information, and answers are shown as plain text, with links only to your own messages. Answers are written by a model
+          and can be wrong: check the messages they link to. Your conversations are yours alone, are kept with the mailbox for 30 days,
+          and are deleted when an admin turns the feature off. Each question costs about $0.0004 to $0.001.
+        </p>
       </Feature>
       <Agents mailboxId={mailboxId} />
       <p className="mt-4 text-[13px] text-muted">

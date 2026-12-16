@@ -229,7 +229,8 @@ describe("search queries", () => {
   it("maps field prefixes to columns and quotes every token", () => {
     expect(buildFtsQuery("from:bob report")).toBe('sender : ("bob"*) AND ("report"*)');
     expect(buildFtsQuery('subject:"quarterly report"')).toBe('subject : ("quarterly" + "report")');
-    expect(buildFtsQuery('x" OR 1')).toBe('("x"*) AND ("OR"*) AND ("1"*)');
+    expect(buildFtsQuery('x" OR 1')).toBe('(("x"*) OR ("1"*))');
+    expect(buildFtsQuery("x or 1")).toBe('("x"*) AND ("or"*) AND ("1"*)');
     expect(buildFtsQuery("  ...  ")).toBeNull();
   });
 

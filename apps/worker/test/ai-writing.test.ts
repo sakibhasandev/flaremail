@@ -222,7 +222,7 @@ describe("thread summaries and writing help", () => {
     expect((await ai.web(`${mb()}/threads/${threadId}/summary`)).status).toBe(403);
     expect(ai.calls).toHaveLength(0);
     expect(await setAi({ summaries: true, writing_help: true, semantic_search: false })).toMatchObject({ summaries: true, writing_help: true, spam_filter: false });
-    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false, key_details: false, summaries: true, writing_help: true, semantic_search: false });
+    expect(await json(web(`${mb()}/ai`))).toEqual({ spam_filter: false, smart_tabs: false, key_details: false, summaries: true, writing_help: true, semantic_search: false, assistant: false });
   });
 
   it("summarize a conversation from its messages' own text, and keep the summary until it changes", async () => {

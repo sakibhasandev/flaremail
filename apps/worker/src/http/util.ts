@@ -7,7 +7,12 @@ import { badRequest } from "../lib/errors";
 
 export type HonoEnv = {
   Bindings: AppEnv;
-  Variables: { auth: AuthContext; web: boolean };
+  Variables: {
+    auth: AuthContext;
+    web: boolean;
+    /** Sends a request to the HTTP API in-process, as the MCP server's and Ask your inbox's tools do. */
+    call: (request: Request) => Promise<Response>;
+  };
 };
 
 export type Ctx = Context<HonoEnv>;

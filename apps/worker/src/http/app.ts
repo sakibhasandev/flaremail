@@ -26,6 +26,7 @@ import { getConfig, type Config } from "../config";
 import { ApiError, forbidden, toApiError } from "../lib/errors";
 import type { HonoEnv } from "./util";
 import { accountRoutes } from "./routes/account";
+import { assistantRoutes } from "./routes/assistant";
 import { adminRoutes } from "./routes/admin";
 import { credentialRoutes } from "./routes/credentials";
 import { importRoutes } from "./routes/imports";
@@ -187,6 +188,8 @@ app.use("*", async (c, next) => {
   const config = await getConfig(c.env);
   const web = isWebHost(config, url.hostname);
   c.set("web", web);
+  const call = async (request: Request): Promise<Response> => app.fetch(request, c.env, c.executionCtx);
+  c.set("call", call);
   const isApi = url.pathname === "/v1" || url.pathname.startsWith("/v1/");
   const upgrade = c.req.header("Upgrade")?.toLowerCase() === "websocket";
   const sameOrigin = () => {
@@ -211,7 +214,7 @@ app.use("*", async (c, next) => {
     return next();
   }
 
-  if (url.pathname === MCP_PATH) return handleMcp(c.req.raw, c.env, async (request) => app.fetch(request, c.env, c.executionCtx));
+  if (url.pathname === MCP_PATH) return handleMcp(c.req.raw, c.env, c.get("call"));
   if (!isApi) {
     const file = (await proxyFile(c.env, config, url, c.req.method)) ?? (await docsFile(c.env, url, c.req.raw));
     if (file) return file;
@@ -248,6 +251,7 @@ app.route("/v1", accountRoutes);
 app.route("/v1", adminRoutes);
 app.route("/v1", credentialRoutes);
 app.route("/v1", mailRoutes);
+app.route("/v1", assistantRoutes);
 app.route("/v1", importRoutes);
 app.route("/v1", onboardingRoutes);
 app.route("/v1", proxyRoutes);

@@ -6,6 +6,8 @@ import type {
   Address,
   ApiKey,
   AppPassword,
+  AssistantConversation,
+  AssistantConversationDetail,
   CloudflareZone,
   ConnectedAgent,
   Contact,
@@ -48,6 +50,8 @@ export const keys = {
   message: (mb: string, id: string) => ["mailbox", mb, "message", id] as const,
   /** Apart from the mailbox's keys, which every change to its mail refetches. */
   contacts: (mb: string) => ["contacts", mb] as const,
+  /** Ask your inbox's conversations, apart from the mailbox's keys, as mail changing does not change them. */
+  assistant: (mb: string) => ["assistant", mb] as const,
   admin: ["admin"] as const,
   credentials: ["credentials"] as const,
 };
@@ -297,6 +301,21 @@ export function useSearchSort(mb: string, chosen: SearchSort | undefined): Searc
 }
 
 /** How far search by meaning has got through a mailbox's mail. */
+/** The person's conversations with Ask your inbox, the most recent first. */
+export const assistantConversationsQuery = (mb: string) =>
+  queryOptions({
+    queryKey: [...keys.assistant(mb), "list"],
+    queryFn: async () => (await api<Page<AssistantConversation>>(`${mbPath(mb)}/assistant/conversations`)).items,
+  });
+
+/** One of the person's conversations with Ask your inbox, with its questions and answers. */
+export const assistantConversationQuery = (mb: string, id: string) =>
+  queryOptions({
+    queryKey: [...keys.assistant(mb), "conversation", id],
+    queryFn: () => api<AssistantConversationDetail>(`${mbPath(mb)}/assistant/conversations/${encodeURIComponent(id)}`),
+    staleTime: 0,
+  });
+
 export const searchIndexQuery = (mb: string) =>
   queryOptions({
     queryKey: [...keys.mailbox(mb), "ai", "search-index"] as const,

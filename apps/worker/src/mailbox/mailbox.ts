@@ -38,6 +38,9 @@ import { CATEGORIES, contactMatches, labelSearchName } from "@flaremail/api";
 import type {
   Category,
   AppendResult,
+  AssistantConversation,
+  AssistantConversationDetail,
+  AssistantMessage,
   ConversationCounts,
   ConversationSummary,
   Contact,
@@ -79,6 +82,8 @@ import { randomId } from "../lib/crypto";
 import migrations from "../../migrations/mailbox/migrations.js";
 import {
   aiAnswers,
+  assistantConversations,
+  assistantMessages,
   contacts,
   deliveries,
   folders,
@@ -137,6 +142,14 @@ const SPAM_EXAMPLE_TEXT = 2000;
 const AI_SOURCE_TEXT = 16_000;
 /** What the writing model made is kept this long, or until what it was made from changes. */
 const AI_ANSWER_TTL = 30 * DAY;
+/** Ask your inbox's conversations are kept this long after they were last added to. */
+const ASSISTANT_TTL = 30 * DAY;
+/** Conversations kept for each person; starting another deletes their oldest. */
+const ASSISTANT_CONVERSATIONS_KEPT = 50;
+/** Questions and answers in one conversation, after which it takes no more. */
+const ASSISTANT_CONVERSATION_MESSAGES = 100;
+/** Characters of the first question that name a conversation. */
+const ASSISTANT_TITLE = 80;
 /** Characters of a message's text that its vector for search by meaning is made from. */
 const SEARCH_INDEX_TEXT = 2000;
 /** Characters of the recipients that it is made from: a long Bcc list says little. */
@@ -476,7 +489,11 @@ export function timeRange(times: TimeTerm[], now: number, timeZone?: string): { 
   return { since, until };
 }
 
-/** Turns free text into an FTS5 query. Supports `from:`, `to:`, `subject:`, `body:` and quoted phrases. */
+/**
+ * Turns free text into an FTS5 query. Supports `from:`, `to:`, `subject:`, `body:`, quoted
+ * phrases, and as in Gmail `OR` in capitals between two terms, for either: `rent invoice OR bill`
+ * is rent and either invoice or bill.
+ */
 export function buildFtsQuery(q: string): string | null {
   const columns: Record<string, string> = {
     from: "sender",
@@ -485,12 +502,18 @@ export function buildFtsQuery(q: string): string | null {
     subject: "subject",
     body: "body",
   };
-  const terms: string[] = [];
+  // Terms that must all match, each one term or several of which one will do.
+  const groups: string[][] = [];
+  let or = false;
   const re = /(?:(\w+):)?(?:"([^"]*)"|(\S+))/g;
   for (const m of q.matchAll(re)) {
     const field = m[1]?.toLowerCase();
     const phrase = m[2];
     const word = m[3];
+    if (!field && word === "OR") {
+      or = groups.length > 0;
+      continue;
+    }
     const column = field && columns[field];
     let text = phrase ?? word ?? "";
     if (field && !column) text = `${field}:${text}`;
@@ -501,9 +524,13 @@ export function buildFtsQuery(q: string): string | null {
       .map((t) => `"${t.replace(/"/g, '""')}"`);
     if (tokens.length === 0) continue;
     const expr = phrase !== undefined ? tokens.join(" + ") : tokens.map((t) => `${t}*`).join(" ");
-    terms.push(column ? `${column} : (${expr})` : `(${expr})`);
+    const term = column ? `${column} : (${expr})` : `(${expr})`;
+    if (or) groups.at(-1)!.push(term);
+    else groups.push([term]);
+    or = false;
   }
-  return terms.length ? terms.join(" AND ") : null;
+  if (!groups.length) return null;
+  return groups.map((g) => (g.length > 1 ? `(${g.join(" OR ")})` : g[0])).join(" AND ");
 }
 
 /**
@@ -657,6 +684,7 @@ export class Mailbox extends DurableObject<AppEnv> {
       }
       this.db.delete(deliveries).where(lt(deliveries.created_at, now - DELIVERY_KEY_TTL)).run();
       this.db.delete(aiAnswers).where(lt(aiAnswers.created_at, now - AI_ANSWER_TTL)).run();
+      this.deleteAssistantConversations(lt(assistantConversations.updated_at, now - ASSISTANT_TTL));
     });
     // In case a search index job was lost.
     if (this.searchIndexPending()) await this.queueSearchIndex();
@@ -2450,6 +2478,171 @@ export class Mailbox extends DurableObject<AppEnv> {
   /** Deletes every kept answer of these kinds, when an admin turns their feature off. */
   clearAiAnswers(kinds: AiAnswerKind[]): void {
     if (kinds.length) this.db.delete(aiAnswers).where(inArray(aiAnswers.kind, kinds)).run();
+  }
+
+  // ---------------------------------------------------------------- Ask your inbox
+
+  /** A person's conversations with Ask your inbox, the most recent first. */
+  assistantConversations(userId: string): AssistantConversation[] {
+    return this.db
+      .select({
+        id: assistantConversations.id,
+        title: assistantConversations.title,
+        created_at: assistantConversations.created_at,
+        updated_at: assistantConversations.updated_at,
+      })
+      .from(assistantConversations)
+      .where(eq(assistantConversations.user_id, userId))
+      .orderBy(desc(assistantConversations.updated_at))
+      .all();
+  }
+
+  /** One of a person's conversations, with its questions and answers, or null. */
+  assistantConversation(userId: string, id: string): AssistantConversationDetail | null {
+    const conversation = this.db
+      .select({
+        id: assistantConversations.id,
+        title: assistantConversations.title,
+        created_at: assistantConversations.created_at,
+        updated_at: assistantConversations.updated_at,
+      })
+      .from(assistantConversations)
+      .where(and(eq(assistantConversations.user_id, userId), eq(assistantConversations.id, id)))
+      .get();
+    return conversation ? { ...conversation, messages: this.assistantMessages(userId, id) } : null;
+  }
+
+  private assistantMessages(userId: string, conversationId: string, newest?: number): AssistantMessage[] {
+    const query = this.db
+      .select({
+        id: assistantMessages.id,
+        role: assistantMessages.role,
+        text: assistantMessages.text,
+        steps: assistantMessages.steps,
+        created_at: assistantMessages.created_at,
+      })
+      .from(assistantMessages)
+      .where(and(eq(assistantMessages.user_id, userId), eq(assistantMessages.conversation_id, conversationId)))
+      .orderBy(desc(assistantMessages.seq));
+    const rows = newest === undefined ? query.all() : query.limit(newest).all();
+    return rows.reverse();
+  }
+
+  /**
+   * Adds a person's question to their conversation, starting the conversation if it is new, and
+   * returns the newest `history` questions and answers that came before it, oldest first, for the
+   * model. A person keeps their newest conversations only; a conversation takes a set number of
+   * questions and answers, then refuses more.
+   */
+  assistantAsk(userId: string, conversationId: string, question: AssistantMessage, history: number): AssistantMessage[] {
+    return this.ctx.storage.transactionSync(() => {
+      const exists = this.db
+        .select({ one: sql`1` })
+        .from(assistantConversations)
+        .where(and(eq(assistantConversations.user_id, userId), eq(assistantConversations.id, conversationId)))
+        .get();
+      if (exists) {
+        const n: number = this.db
+          .select({ n: count() })
+          .from(assistantMessages)
+          .where(and(eq(assistantMessages.user_id, userId), eq(assistantMessages.conversation_id, conversationId)))
+          .get()!.n;
+        if (n >= ASSISTANT_CONVERSATION_MESSAGES) throw conflict("This conversation is full. Start a new one to ask more.");
+      } else {
+        const title = question.text.replace(/\s+/g, " ").trim();
+        this.db
+          .insert(assistantConversations)
+          .values({
+            user_id: userId,
+            id: conversationId,
+            title: title.length > ASSISTANT_TITLE ? `${title.slice(0, ASSISTANT_TITLE - 1).trimEnd()}…` : title,
+            created_at: question.created_at,
+            updated_at: question.created_at,
+          })
+          .run();
+        const oldest = this.db
+          .select({ id: assistantConversations.id })
+          .from(assistantConversations)
+          .where(eq(assistantConversations.user_id, userId))
+          .orderBy(desc(assistantConversations.updated_at), desc(assistantConversations.created_at))
+          .all()
+          .slice(ASSISTANT_CONVERSATIONS_KEPT);
+        if (oldest.length) {
+          this.deleteAssistantConversations(
+            and(eq(assistantConversations.user_id, userId), inArray(assistantConversations.id, oldest.map((r) => r.id)))!,
+          );
+        }
+      }
+      // The same question again, as after an answer that failed, is not kept twice.
+      const newest = exists ? this.assistantMessages(userId, conversationId, 1)[0] : undefined;
+      if (newest?.role === "user" && newest.id === question.id) return this.assistantMessages(userId, conversationId, history + 1).slice(0, -1);
+      const before = this.assistantMessages(userId, conversationId, history);
+      this.addAssistantMessage(userId, conversationId, question);
+      return before;
+    });
+  }
+
+  /** Adds an answer to a person's conversation, unless they deleted the conversation meanwhile. */
+  assistantAnswer(userId: string, conversationId: string, answer: AssistantMessage): void {
+    this.ctx.storage.transactionSync(() => {
+      const exists = this.db
+        .select({ one: sql`1` })
+        .from(assistantConversations)
+        .where(and(eq(assistantConversations.user_id, userId), eq(assistantConversations.id, conversationId)))
+        .get();
+      if (exists) this.addAssistantMessage(userId, conversationId, answer);
+    });
+  }
+
+  private addAssistantMessage(userId: string, conversationId: string, m: AssistantMessage): void {
+    this.db
+      .insert(assistantMessages)
+      .values({ user_id: userId, conversation_id: conversationId, id: m.id, role: m.role, text: m.text, steps: m.steps, created_at: m.created_at })
+      .run();
+    this.db
+      .update(assistantConversations)
+      .set({ updated_at: m.created_at })
+      .where(and(eq(assistantConversations.user_id, userId), eq(assistantConversations.id, conversationId)))
+      .run();
+  }
+
+  /** Deletes one of a person's conversations. False when they have no such conversation. */
+  deleteAssistantConversation(userId: string, id: string): boolean {
+    return this.ctx.storage.transactionSync(() =>
+      this.deleteAssistantConversations(and(eq(assistantConversations.user_id, userId), eq(assistantConversations.id, id))!) > 0,
+    );
+  }
+
+  /**
+   * Deletes the conversations of these people, when they clear them or lose access to the
+   * mailbox, or everyone's, when an admin turns the feature off.
+   */
+  clearAssistant(userIds?: string[]): void {
+    this.ctx.storage.transactionSync(() => {
+      if (userIds === undefined) {
+        this.db.delete(assistantMessages).run();
+        this.db.delete(assistantConversations).run();
+      } else if (userIds.length) {
+        this.deleteAssistantConversations(inArray(assistantConversations.user_id, userIds));
+      }
+    });
+  }
+
+  /** Deletes the conversations that `where` picks, with their messages. Returns how many. */
+  private deleteAssistantConversations(where: SQL): number {
+    const doomed = this.db
+      .select({ user_id: assistantConversations.user_id, id: assistantConversations.id })
+      .from(assistantConversations)
+      .where(where)
+      .all();
+    for (const c of doomed) {
+      this.db
+        .delete(assistantMessages)
+        .where(and(eq(assistantMessages.user_id, c.user_id), eq(assistantMessages.conversation_id, c.id)))
+        .run();
+    }
+    if (doomed.length) this.db.delete(assistantConversations).where(where).run();
+    return doomed.length;
   }
 
   // ---------------------------------------------------------------- sender lists

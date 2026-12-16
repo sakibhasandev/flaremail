@@ -912,6 +912,13 @@ export interface MailboxAiSettings {
    * flaremail's API token; turning it off deletes the index.
    */
   semantic_search: boolean;
+  /**
+   * Ask your inbox: a chat in the web inbox that answers questions about the mailbox's mail,
+   * such as "when is the plumber coming?", and links to the messages it used. Workers AI searches
+   * and reads the mail it needs (with search by meaning too, when that is on), and can neither
+   * change nor send mail. Each person's conversations are kept with the mailbox for 30 days.
+   */
+  assistant: boolean;
 }
 
 /** `GET …/ai/search-index`: how far search by meaning has got through the mailbox's mail. */
@@ -1003,6 +1010,79 @@ export interface AssistRequest {
 export interface AssistResult {
   /** The new text, plain. Nothing is sent or saved. */
   text: string;
+}
+
+// ---------------------------------------------------------------- Ask your inbox
+
+/** The longest question Ask your inbox takes, in characters. */
+export const MAX_ASSISTANT_QUESTION = 2000;
+
+/** What Ask your inbox did to answer, by the name of the tool the model called. */
+export type AssistantTool = "search_messages" | "list_messages" | "get_message" | "get_thread" | "list_folders";
+
+/** A message that one of Ask your inbox's steps found or read, which its answer can cite. */
+export interface AssistantSource {
+  id: Id;
+  thread_id: Id;
+  folder_id: number;
+  /** The sender, as `Name <address>` or the address alone. */
+  from: string | null;
+  subject: string;
+  /** When it was written, or else when it arrived. */
+  date: Millis;
+}
+
+/** One step of an answer: a search, a folder listed, or a message or conversation read. */
+export interface AssistantStep {
+  tool: AssistantTool;
+  /** What the model asked the tool for, such as `{"query": "plumber quote", "sort": "relevance"}`. */
+  input: Record<string, unknown>;
+  /** The messages the step found or read, at most 50. */
+  sources: AssistantSource[];
+  /** Why the step failed, when it did. */
+  error?: string;
+}
+
+/** A question, or Ask your inbox's answer. */
+export interface AssistantMessage {
+  id: string;
+  role: "user" | "assistant";
+  /**
+   * Plain text. An answer cites the messages it used by their IDs in square brackets, such as
+   * `[msg_…]`, only ever IDs that one of its steps, or an earlier answer's in the
+   * conversation, returned.
+   */
+  text: string;
+  /** What the answer did, in order. Empty for a question. */
+  steps: AssistantStep[];
+  created_at: Millis;
+}
+
+/** A conversation with Ask your inbox. Each belongs to the person who started it. */
+export interface AssistantConversation {
+  id: string;
+  /** The start of its first question. */
+  title: string;
+  created_at: Millis;
+  updated_at: Millis;
+}
+
+export interface AssistantConversationDetail extends AssistantConversation {
+  /** Oldest first. */
+  messages: AssistantMessage[];
+}
+
+/** `POST …/assistant`: a question, in a new conversation or one the person already has. */
+export interface AssistantRequest {
+  /**
+   * The conversation: an ID the client makes for a new one (8 to 64 letters, digits, `-` or
+   * `_`), or one of the person's own. Its earlier questions and answers are the model's context.
+   */
+  conversation_id: string;
+  /** The question, up to 2,000 characters. */
+  text: string;
+  /** An ID for the question, made by the client; one is made when it is left out. */
+  message_id?: string;
 }
 
 /** How a key detail was found: by known patterns in the text, or by Workers AI, which can be wrong. */
@@ -1366,7 +1446,15 @@ export const DEFAULT_DEPLOYMENT_DEFAULTS: DeploymentDefaults = {
   show_images: true,
   mailbox_quota_bytes: null,
   mailbox_daily_send_limit: 500,
-  mailbox_ai: { spam_filter: false, smart_tabs: false, key_details: false, summaries: false, writing_help: false, semantic_search: false },
+  mailbox_ai: {
+    spam_filter: false,
+    smart_tabs: false,
+    key_details: false,
+    summaries: false,
+    writing_help: false,
+    semantic_search: false,
+    assistant: false,
+  },
 };
 
 // ---------------------------------------------------------------- onboarding

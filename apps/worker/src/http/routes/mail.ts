@@ -174,7 +174,7 @@ mailRoutes.get("/mailboxes/:mailbox/messages", async (c) => {
 });
 
 /** An IANA time zone name, such as `Asia/Dhaka` or `UTC`. */
-function timeZoneParam(value: string | undefined): string | undefined {
+export function timeZoneParam(value: string | undefined): string | undefined {
   if (value === undefined || value === "") return undefined;
   try {
     return new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone;
@@ -574,12 +574,12 @@ async function openAi(c: Ctx, feature: keyof typeof AI_OFF) {
 }
 
 /** Who "you" is when the model reads the mailbox's mail, with dates in the `tz` the request names. */
-async function readerOf(c: Ctx, mailbox: MailboxRow): Promise<Reader> {
+export async function readerOf(c: Ctx, mailbox: MailboxRow): Promise<Reader> {
   const addresses = (await mailboxAddresses(db(c.env), [mailbox.id])).get(mailbox.id) ?? [];
   return { name: mailbox.display_name, addresses: addresses.map((a) => a.toLowerCase()), timeZone: timeZoneParam(c.req.query("tz")) };
 }
 
-const aiUnavailable = () => new ApiError(503, "ai_unavailable", "Workers AI did not answer. Try again in a moment.");
+export const aiUnavailable = () => new ApiError(503, "ai_unavailable", "Workers AI did not answer. Try again in a moment.");
 
 /** The most messages of a conversation a summary reads: the newest. */
 const SUMMARY_MESSAGES = 30;

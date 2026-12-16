@@ -20,7 +20,7 @@ import { db } from "../directory/db";
 import { mailboxAddresses, type ApiKeyRow } from "../directory/directory";
 import { forbidden, toApiError, unauthorized } from "../lib/errors";
 import { VERSION } from "../version";
-import { runTool, ToolError, TOOLS, toolsFor, type ToolContext } from "./tools";
+import { inProcessContext, runTool, ToolError, TOOLS, toolsFor, type ToolContext } from "./tools";
 
 const MODERN = ["2026-07-28"];
 const LEGACY = ["2025-11-25", "2025-06-18", "2025-03-26"];
@@ -318,37 +318,13 @@ async function callTool(id: Id, params: Json, c: Call): Promise<{ result: Json }
 
 /** The tools' way into the HTTP API: in-process, as the agent, under its mailbox. */
 function toolContext(agent: Agent, origin: string, authorization: string, call: (request: Request) => Promise<Response>): ToolContext {
-  return {
+  return inProcessContext({
+    mailboxId: agent.mailboxId,
+    origin,
     keyId: agent.key.id,
     addresses: agent.addresses,
-    async api<T>(method: string, path: string, init: { query?: Record<string, string | undefined>; body?: unknown; headers?: Record<string, string> } = {}) {
-      const url = new URL(`/v1/mailboxes/${encodeURIComponent(agent.mailboxId)}${path}`, origin);
-      for (const [k, v] of Object.entries(init.query ?? {})) if (v !== undefined) url.searchParams.set(k, v);
-      const headers = new Headers(init.headers);
-      headers.set("Authorization", authorization);
-      let body: string | undefined;
-      if (init.body !== undefined) {
-        headers.set("Content-Type", "application/json");
-        body = JSON.stringify(init.body);
-      }
-      const request = new Request(url, { method, headers, body });
-      agentCalls.add(request);
-      const res = await call(request);
-      const text = await res.text();
-      if (!res.ok) throw new ToolError(apiErrorText(res.status, text));
-      return (text ? JSON.parse(text) : null) as T;
-    },
-  };
-}
-
-/** The API's error message, for the agent. */
-function apiErrorText(status: number, text: string): string {
-  if (status === 500) return "Something went wrong in flaremail. Try again in a moment.";
-  try {
-    const parsed = JSON.parse(text) as { error?: { message?: unknown } };
-    if (typeof parsed.error?.message === "string") return parsed.error.message;
-  } catch {
-    // Not JSON: say what the status says.
-  }
-  return `The request failed with status ${status}.`;
+    credential: { Authorization: authorization },
+    call,
+    mark: (request) => agentCalls.add(request),
+  });
 }

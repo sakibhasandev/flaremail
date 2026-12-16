@@ -40,7 +40,7 @@ export interface RequestOptions {
 let reloading = false;
 
 /** When the Access session ends, Access answers API calls with a redirect to its sign-in page. */
-function sessionEnded(): never {
+export function sessionEnded(): never {
   if (!reloading) {
     reloading = true;
     window.location.reload();

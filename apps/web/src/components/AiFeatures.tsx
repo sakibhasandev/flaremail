@@ -4,7 +4,7 @@
 
 import { useId, type ComponentType } from "react";
 import type { MailboxAiSettings } from "@flaremail/api";
-import { Inbox, Passcode, PenLine, Search, ShieldAlert, Sparkles } from "./icons";
+import { Inbox, MessagesSquare, Passcode, PenLine, Search, ShieldAlert, Sparkles } from "./icons";
 import { cx, Switch } from "./ui";
 
 export interface AiFeature {
@@ -57,6 +57,13 @@ export const AI_FEATURES: AiFeature[] = [
     icon: Search,
     summary:
       "Finds mail by what it is about, such as \u201cthe plumber\u2019s quote\u201d, and lists the best matches first. Keeps a Vectorize index of the mailbox\u2019s own, which needs Vectorize: Edit on the API token. About $0.001 per 1,000 messages added; Vectorize includes about 100,000 messages a month, then about $0.55 a month per 100,000 kept.",
+  },
+  {
+    key: "assistant",
+    title: "Ask your inbox",
+    icon: MessagesSquare,
+    summary:
+      "A chat beside the inbox that answers questions about the mailbox\u2019s mail, such as when the plumber is coming, by searching and reading it, with links to the messages it used. It can only read. Works best with search by meaning on. About $0.40 to $1 per 1,000 questions, by how much mail each reads.",
   },
 ];
 

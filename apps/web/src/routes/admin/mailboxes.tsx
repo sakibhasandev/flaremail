@@ -84,6 +84,7 @@ function Mailboxes() {
                   m.ai.summaries ? "Summaries on" : null,
                   m.ai.writing_help ? "Writing help on" : null,
                   m.ai.semantic_search ? "Search by meaning on" : null,
+                  m.ai.assistant ? "Ask your inbox on" : null,
                 ]}
               />
             ))}

@@ -48,6 +48,7 @@ import {
   setAddressTargets,
   setMailboxUsers,
   setUserAccess,
+  userMailboxIds,
   toAddress,
   toUsers,
   updateDomain,
@@ -291,6 +292,12 @@ adminRoutes.get("/cloudflare/zones", async (c) => {
 
 // ---------------------------------------------------------------- mailboxes
 
+/** Deletes the conversations with Ask your inbox of people who can no longer open these mailboxes. */
+async function forgetConversations(env: AppEnv, mailboxIds: string[], userIds: string[]): Promise<void> {
+  if (!userIds.length) return;
+  await Promise.all(mailboxIds.map((m) => mailboxStub(env, m).clearAssistant(userIds)));
+}
+
 adminRoutes.get("/mailboxes", async (c) => {
   const auth = c.get("auth");
   let ids: string[] | undefined;
@@ -383,11 +390,15 @@ adminRoutes.patch("/mailboxes/:mailbox", async (c) => {
     if (!set.ai.spam_filter) await stub.clearSpamExamples();
     const off = [...(set.ai.summaries ? [] : (["summary"] as const)), ...(set.ai.writing_help ? [] : (["replies"] as const))];
     if (off.length) await stub.clearAiAnswers(off);
+    // Everyone's conversations with Ask your inbox go when it is turned off.
+    if (!set.ai.assistant) await stub.clearAssistant();
   }
   if (body.user_ids !== undefined) {
     const userIds = stringArray(body.user_ids, "user_ids");
     for (const u of userIds) if (!(await getUser(db(c.env), u))) throw badRequest(`User ${u} does not exist.`);
+    const before = await mailboxUserIds(db(c.env), id);
     await setMailboxUsers(db(c.env), id, userIds);
+    await forgetConversations(c.env, [id], before.filter((u) => !userIds.includes(u)));
   }
   return c.json((await listMailboxes(db(c.env), [id]))[0]);
 });
@@ -521,7 +532,9 @@ adminRoutes.patch("/users/:user", async (c) => {
   const mailboxIds = body.mailbox_ids === undefined ? undefined : stringArray(body.mailbox_ids, "mailbox_ids");
   const domainIds = body.domain_ids === undefined ? undefined : stringArray(body.domain_ids, "domain_ids");
   await checkAccessLists(c.env, mailboxIds ?? [], domainIds ?? []);
+  const before = mailboxIds === undefined ? [] : await userMailboxIds(db(c.env), id);
   await setUserAccess(db(c.env), id, mailboxIds, domainIds);
+  if (mailboxIds !== undefined) await forgetConversations(c.env, before.filter((m) => !mailboxIds.includes(m)), [id]);
   return c.json(await userResponse(c.env, id));
 });
 
@@ -535,7 +548,9 @@ adminRoutes.delete("/users/:user", async (c) => {
   if (row.role === "owner") {
     if ((await ownerCount(db(c.env))) <= 1) throw conflict("A deployment needs at least one owner.");
   }
+  const opened = await userMailboxIds(db(c.env), id);
   await db(c.env).delete(users).where(eq(users.id, id));
+  await forgetConversations(c.env, opened, [id]);
   await trySyncAccessPolicy(c.env);
   return c.body(null, 204);
 });

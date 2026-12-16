@@ -227,6 +227,11 @@ describe("search operators", () => {
     // A message is in one folder; an unknown one matches nothing.
     expect(await find("in:inbox label:city-bank")).toEqual([]);
     expect(await find("label:nope invoice")).toEqual([]);
+    // OR in capitals takes either term, and binds tighter than the terms around it, as in Gmail.
+    expect(await find("op one OR two")).toEqual(["op invoice one", "op invoice two"]);
+    expect(await find("op one OR nothing")).toEqual(["op invoice one"]);
+    expect(await find("op junk OR two in:anywhere")).toEqual(["op invoice junk", "op invoice two"]);
+    expect(await find("op one or two")).toEqual([]);
     await json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "flags", ids: [two.id], flags: { remove: ["\\Flagged"] } } }));
   });
 });

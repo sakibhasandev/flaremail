@@ -7,7 +7,7 @@
 
 import { sql } from "drizzle-orm";
 import { customType, index, integer, primaryKey, sqliteTable, text, unique } from "drizzle-orm/sqlite-core";
-import type { Category, DeliveryStatus, FolderRole, MessageAi, SenderAction } from "@flaremail/api";
+import type { AssistantStep, Category, DeliveryStatus, FolderRole, MessageAi, SenderAction } from "@flaremail/api";
 import type { AiAnswerContent } from "./types";
 
 /** Counters and markers: modseq, storage_bytes, tombstone_floor and the like. */
@@ -156,6 +156,40 @@ export const aiAnswers = sqliteTable(
     created_at: integer().notNull(),
   },
   (t) => [primaryKey({ columns: [t.kind, t.key] }), index("ai_answers_created").on(t.created_at)],
+);
+
+/**
+ * Conversations with Ask your inbox (docs/ai-features.md, 4.10), each belonging to the person who
+ * started it, by their user ID: the ID is the client's, so two people's can be the same. The
+ * daily alarm deletes those not added to for 30 days; turning the feature off, or the person
+ * losing access to the mailbox, deletes them too.
+ */
+export const assistantConversations = sqliteTable(
+  "assistant_conversations",
+  {
+    user_id: text().notNull(),
+    id: text().notNull(),
+    title: text().notNull(),
+    created_at: integer().notNull(),
+    updated_at: integer().notNull(),
+  },
+  (t) => [primaryKey({ columns: [t.user_id, t.id] }), index("assistant_conversations_updated").on(t.updated_at)],
+);
+
+/** Questions and answers in Ask your inbox's conversations, in the order they were asked. */
+export const assistantMessages = sqliteTable(
+  "assistant_messages",
+  {
+    seq: integer().primaryKey({ autoIncrement: true }),
+    user_id: text().notNull(),
+    conversation_id: text().notNull(),
+    id: text().notNull(),
+    role: text().$type<"user" | "assistant">().notNull(),
+    text: text().notNull(),
+    steps: text({ mode: "json" }).$type<AssistantStep[]>().notNull(),
+    created_at: integer().notNull(),
+  },
+  (t) => [index("assistant_messages_conversation").on(t.user_id, t.conversation_id, t.seq)],
 );
 
 /**

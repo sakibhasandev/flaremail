@@ -58,3 +58,13 @@ export const SEARCH_EMBEDDER = {
 export const WRITER = {
   name: "@cf/google/gemma-4-26b-a4b-it",
 } as const;
+
+/**
+ * Answers questions about a mailbox in Ask your inbox (docs/ai-features.md, 4.10), calling tools
+ * to search and read its mail. Reasoning off, which the provider sends as
+ * `chat_template_kwargs.enable_thinking: false`.
+ */
+export const ASSISTANT = {
+  name: "@cf/google/gemma-4-26b-a4b-it",
+  options: { reasoningEffort: null },
+} as const;

@@ -5,6 +5,9 @@
   "name": "flaremail",
   "main": "apps/worker/src/index.ts",
   "compatibility_date": "2026-11-20",
+  // Node.js APIs, for the Agents SDK and the AI SDK, which Ask your inbox uses
+  // (apps/worker/src/ai/assistant.ts).
+  "compatibility_flags": ["nodejs_compat"],
   "upload_source_maps": true,
   "observability": { "enabled": true },
 

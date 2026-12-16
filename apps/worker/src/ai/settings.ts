@@ -6,7 +6,15 @@
 import type { MailboxAiSettings } from "@flaremail/api";
 
 /** Every AI feature a mailbox has a setting for. */
-export const AI_FEATURES = ["spam_filter", "smart_tabs", "key_details", "summaries", "writing_help", "semantic_search"] as const satisfies readonly (keyof MailboxAiSettings)[];
+export const AI_FEATURES = [
+  "spam_filter",
+  "smart_tabs",
+  "key_details",
+  "summaries",
+  "writing_help",
+  "semantic_search",
+  "assistant",
+] as const satisfies readonly (keyof MailboxAiSettings)[];
 
 /** Settings as stored, with every feature they have no setting for off. */
 export function aiSettings(stored: Partial<MailboxAiSettings> | null | undefined): MailboxAiSettings {
@@ -17,5 +25,6 @@ export function aiSettings(stored: Partial<MailboxAiSettings> | null | undefined
     summaries: stored?.summaries === true,
     writing_help: stored?.writing_help === true,
     semantic_search: stored?.semantic_search === true,
+    assistant: stored?.assistant === true,
   };
 }
