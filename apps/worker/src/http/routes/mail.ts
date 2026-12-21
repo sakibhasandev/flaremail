@@ -3,6 +3,7 @@
 
 import { Hono } from "hono";
 import type {
+  ApiErrorBody,
   AssistRequest,
   AssistResult,
   BatchRequest,
@@ -10,7 +11,6 @@ import type {
   Contact,
   CreateFolderRequest,
   CreateSenderRuleRequest,
-  EmailAddress,
   EmptyFolderResult,
   FolderRole,
   MessageDetail,
@@ -37,14 +37,15 @@ import { assist, MAX_ASSIST_TEXT, suggestReplies } from "../../ai/writing";
 import type { Reader } from "../../ai/write";
 import { db } from "../../directory/db";
 import { normalizeAddress, splitAddress } from "../../lib/address";
-import { base64Decode } from "../../lib/crypto";
 import { ApiError, badRequest, forbidden, notFound } from "../../lib/errors";
+import { getConfig } from "../../config";
 import { readCloudflareAuthResults } from "../../mail/auth-results";
+import { fetchRemote } from "../../mail/remote";
 import { composeMessage, newMessageId } from "../../mail/compose";
 import { parseContent } from "../../mail/content";
 import { deleteUnreferenced, indexMessage, putRaw } from "../../mail/ingest";
 import { parseHeaderFields, type HeaderField } from "../../mail/mime";
-import { sendFields, sendRaw } from "../../mail/send";
+import { readAddress, readAddressList, readAttachments, sendFields, sendRaw } from "../../mail/send";
 import { findUnsubscribe, parseMailto, postOneClick } from "../../mail/unsubscribe";
 import type { AiAnswerContent, AiSourceMessage, BatchOptions, FolderRef } from "../../mailbox/types";
 import type { MessageFilter } from "../../mailbox/mailbox";
@@ -352,11 +353,38 @@ mailRoutes.post("/mailboxes/:mailbox/messages/:id/unsubscribe", async (c) => {
   return c.json(result);
 });
 
+/**
+ * The one byte range a `Range` header asks for in a message of `size` bytes (RFC 9110, 14.1.2).
+ * Null when the header is not a single valid range, which is then ignored and the whole
+ * message sent; "unsatisfiable" when the range starts past the end.
+ */
+export function byteRange(header: string, size: number): { offset: number; length: number } | "unsatisfiable" | null {
+  const m = /^bytes=(\d*)-(\d*)$/i.exec(header.trim());
+  if (!m || (m[1] === "" && m[2] === "")) return null;
+  if (m[1] === "") {
+    const suffix = Number(m[2]);
+    if (suffix === 0 || size === 0) return "unsatisfiable";
+    const offset = Math.max(size - suffix, 0);
+    return { offset, length: size - offset };
+  }
+  const first = Number(m[1]);
+  const last = m[2] === "" ? Infinity : Number(m[2]);
+  if (last < first) return null;
+  if (first >= size) return "unsatisfiable";
+  return { offset: first, length: Math.min(last, size - 1) - first + 1 };
+}
+
 /** The original bytes. Supports `Range`, so one MIME part can be read using the offsets in its structure. */
 mailRoutes.get("/mailboxes/:mailbox/messages/:id/raw", async (c) => {
   const entry = await messageOr404(c);
   const rangeHeader = c.req.header("Range");
-  const obj = await c.env.MESSAGES.get(entry.r2_key, rangeHeader ? { range: c.req.raw.headers } : undefined);
+  const range = rangeHeader ? byteRange(rangeHeader, entry.size) : null;
+  if (range === "unsatisfiable") {
+    // With the API's error body, as every refusal has: the proxy takes a 4xx without one to come from in front of the Worker.
+    const body: ApiErrorBody = { error: { code: "bad_request", message: "The range starts past the end of the message." } };
+    return Response.json(body, { status: 416, headers: { "Content-Range": `bytes */${entry.size}` } });
+  }
+  const obj = await c.env.MESSAGES.get(entry.r2_key, range ? { range } : undefined);
   if (!obj) throw notFound("Message content");
   const headers = new Headers({
     "Content-Type": "message/rfc822",
@@ -366,16 +394,28 @@ mailRoutes.get("/mailboxes/:mailbox/messages/:id/raw", async (c) => {
     "Cache-Control": "private, no-store",
   });
   if (c.get("web")) headers.set("Content-Disposition", `attachment; filename="message-${entry.id}.eml"`);
-  const range = obj.range as { offset?: number; length?: number; suffix?: number } | undefined;
-  if (rangeHeader && range) {
-    const start = range.suffix !== undefined ? Math.max(obj.size - range.suffix, 0) : (range.offset ?? 0);
-    const length = range.suffix !== undefined ? obj.size - start : (range.length ?? obj.size - start);
-    headers.set("Content-Range", `bytes ${start}-${start + length - 1}/${obj.size}`);
-    headers.set("Content-Length", String(length));
+  if (range) {
+    headers.set("Content-Range", `bytes ${range.offset}-${range.offset + range.length - 1}/${obj.size}`);
+    headers.set("Content-Length", String(range.length));
     return new Response(obj.body, { status: 206, headers });
   }
   headers.set("Content-Length", String(obj.size));
   return new Response(obj.body, { headers });
+});
+
+/**
+ * A message's remote image, fetched here for the web inbox so that the browser never follows
+ * a sender's URL with the reader's cookie (mail/remote.ts). Only on the web hostname, the one
+ * that shows messages.
+ */
+mailRoutes.get("/mailboxes/:mailbox/remote", async (c) => {
+  if (!c.get("web")) throw new ApiError(404, "not_found", "Remote content is shown only in the web inbox.");
+  await open(c, "read");
+  const target = c.req.query("url");
+  if (!target) throw badRequest("url is required.");
+  const { webHostname } = await getConfig(c.env);
+  const ownHosts = [new URL(c.req.url).hostname, ...(webHostname ? [webHostname] : [])];
+  return fetchRemote(target, ownHosts);
 });
 
 const INLINE_SAFE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp", "image/avif"]);
@@ -422,48 +462,47 @@ mailRoutes.delete("/mailboxes/:mailbox/messages/:id", async (c) => {
 
 // ---------------------------------------------------------------- drafts and sending
 
-function addressList(list: (string | EmailAddress)[] | undefined): EmailAddress[] {
-  return (list ?? []).map((a) => (typeof a === "string" ? { name: null, address: a } : { name: a.name ?? null, address: a.address }));
-}
-
 mailRoutes.post("/mailboxes/:mailbox/drafts", async (c) => {
   const body = await readJson<SaveDraftRequest>(c);
   const { mailbox, stub } = await open(c, "write");
   const addresses = (await mailboxAddresses(db(c.env), [mailbox.id])).get(mailbox.id) ?? [];
-  const fromInput = body.from ? addressList([body.from])[0]! : { name: mailbox.display_name, address: addresses[0] ?? "" };
+  const fromInput = body.from ? readAddress(body.from, "from") : { name: mailbox.display_name, address: addresses[0] ?? "" };
   const fromAddress = normalizeAddress(fromInput.address);
   if (!fromAddress || !addresses.includes(fromAddress)) throw badRequest("from must be an address of this mailbox.");
+  if (body.subject !== undefined && typeof body.subject !== "string") throw badRequest("subject must be text.");
   const raw = composeMessage({
     from: { name: fromInput.name, address: fromAddress },
-    to: addressList(body.to),
-    cc: addressList(body.cc),
-    bcc: addressList(body.bcc),
-    replyTo: body.reply_to ? addressList([body.reply_to])[0] : null,
+    to: readAddressList(body.to, "to"),
+    cc: readAddressList(body.cc, "cc"),
+    bcc: readAddressList(body.bcc, "bcc"),
+    replyTo: body.reply_to ? readAddress(body.reply_to, "reply_to") : null,
     subject: body.subject ?? "",
     text: body.text,
     html: body.html,
     inReplyTo: body.in_reply_to ?? null,
     references: body.references,
-    attachments: (body.attachments ?? []).map((a) => ({
-      filename: a.filename,
-      contentType: a.content_type,
-      content: base64Decode(a.content),
-      disposition: a.disposition,
-      contentId: a.content_id,
-    })),
+    attachments: readAttachments(body.attachments),
     messageId: newMessageId(splitAddress(fromAddress)!.domain),
   });
+  if (raw.length > MAX_MESSAGE_BYTES) throw new ApiError(413, "payload_too_large", "Messages are limited to 25 MiB.");
   const { index, search } = await indexMessage(raw);
   const key = await putRaw(c.env, mailbox.id, raw);
-  const result = await stub.append({
-    r2_key: key,
-    size: raw.length,
-    received_at: Date.now(),
-    index,
-    search,
-    folder: "drafts",
-    flags: ["\\Draft", "\\Seen"],
-  });
+  let result;
+  try {
+    result = await stub.append({
+      r2_key: key,
+      size: raw.length,
+      received_at: Date.now(),
+      index,
+      search,
+      folder: "drafts",
+      flags: ["\\Draft", "\\Seen"],
+      quota_bytes: mailbox.quota_bytes,
+    });
+  } catch (err) {
+    await deleteUnreferenced(c.env, mailbox.id, [key]);
+    throw err;
+  }
   // Only a draft is replaced; an ID that names other mail leaves it alone.
   if (body.replace_id !== undefined) await stub.deleteDraft(body.replace_id).catch(() => undefined);
   return c.json(result, 201);
@@ -535,7 +574,8 @@ mailRoutes.post("/mailboxes/:mailbox/senders", async (c) => {
 
 mailRoutes.delete("/mailboxes/:mailbox/senders/:pattern", async (c) => {
   const { stub } = await open(c, "write");
-  if (!(await stub.deleteSenderRule(senderPattern(decodeURIComponent(c.req.param("pattern")))))) {
+  // Hono has already decoded the parameter; decoding it again breaks patterns with "%".
+  if (!(await stub.deleteSenderRule(senderPattern(c.req.param("pattern"))))) {
     throw notFound("Sender rule");
   }
   return c.body(null, 204);

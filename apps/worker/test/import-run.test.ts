@@ -4,8 +4,8 @@
 // saved, so that order is what these tests pin.
 
 import { describe, expect, it } from "vitest";
-import { ImapClient, type Transport } from "../src/import/imap";
-import { MailboxFull, runImport, summarize, type ImportState, type RunDeps } from "../src/import/run";
+import { ImapClient, type FetchedMessage, type Transport } from "../src/import/imap";
+import { MailboxFull, runImport, summarize, windowAnswers, type ImportState, type RunDeps } from "../src/import/run";
 import type { ImportFolder } from "../src/mailbox/types";
 import { fakeImapServer, rawMessage, type FakeAccount, type FakeMessage } from "./fake-imap";
 
@@ -137,7 +137,6 @@ describe("an import run, step by step", () => {
     const mailbox: Mailbox = {
       has: new Set(["a2", "a4"]),
       answers: { a6: "duplicate" },
-      putFails: ["b1"],
       // a7 is deleted between reading its metadata and downloading it.
       onExisting: () => (inbox.messages = inbox.messages.filter((m) => m.uid !== 7)),
     };
@@ -181,15 +180,37 @@ describe("an import run, step by step", () => {
       "imap A16 UID FETCH 1:2 (UID FLAGS INTERNALDATE RFC822.SIZE BODY.PEEK[])",
       "put b1",
       "put b2",
-      // R2 refused b1, so it is skipped.
-      "store b2 archive [] 1577836800000 r2/b2",
-      "save 5/3/2 INBOX:3:8:8/8! Archive:9:2:2/2 Empty:null:0:0/0",
-      "save 5/3/2 INBOX:3:8:8/8! Archive:9:2:2/2 Empty:null:0:0/0",
-      "save 5/3/2 INBOX:3:8:8/8! Archive:9:2:2/2! Empty:null:0:0/0",
+      "store b1 archive [] 1577836800000 r2/b1 | b2 archive [] 1577836800000 r2/b2",
+      "save 6/3/1 INBOX:3:8:8/8! Archive:9:2:2/2 Empty:null:0:0/0",
+      "save 6/3/1 INBOX:3:8:8/8! Archive:9:2:2/2 Empty:null:0:0/0",
+      "save 6/3/1 INBOX:3:8:8/8! Archive:9:2:2/2! Empty:null:0:0/0",
       // An empty folder is not searched.
       'imap A17 EXAMINE "Empty"',
-      "save 5/3/2 INBOX:3:8:8/8! Archive:9:2:2/2! Empty:4:0:0/0!",
+      "save 6/3/1 INBOX:3:8:8/8! Archive:9:2:2/2! Empty:4:0:0/0!",
     ]);
+  });
+
+  it("stops, without passing over the messages, when R2 refuses a write, and imports them on the next run", async () => {
+    const account: FakeAccount = {
+      username: "u",
+      password: "p",
+      folders: [{ name: "INBOX", attributes: [], uidValidity: 3, messages: [message(1, "c1"), message(2, "c2"), message(3, "c3")] }],
+    };
+    const mailbox: Mailbox = { has: new Set(), putFails: ["c2"] };
+    const state = newState();
+    const first = await traceRun(account, state, mailbox, { groupSize: 3 });
+    expect(first.result).toBe("Error: R2 is down");
+    // What the group had already written is deleted, and nothing is stored or counted.
+    expect(first.trace).toContain("delete r2/c1");
+    expect(first.trace.some((t) => t.startsWith("store"))).toBe(false);
+    expect(state.job.skipped).toBe(0);
+    expect(state.folders![0]!.last_uid).toBe(0);
+
+    mailbox.putFails = [];
+    const second = await traceRun(account, state, mailbox, { groupSize: 3 });
+    expect(second.result).toBe("done");
+    expect(state.job.imported).toBe(3);
+    expect(state.job.skipped).toBe(0);
   });
 
   it("puts each Gmail message in the folder its labels choose, skipping the one that stopped earlier runs", async () => {
@@ -343,6 +364,37 @@ describe("an import run, step by step", () => {
       "delete r2/e5",
       // Counted up to e5, which did not fit; e6 waits for more room.
       "save 3/0/1 INBOX:3:4:4/6",
+    ]);
+  });
+});
+
+describe("a window's FETCH answers", () => {
+  const answer = (uid: number, extra: Partial<FetchedMessage> = {}): FetchedMessage => ({
+    uid,
+    flags: [],
+    internal_date: null,
+    size: null,
+    gmail_message_id: null,
+    gmail_labels: null,
+    message_id: null,
+    raw: null,
+    ...extra,
+  });
+
+  it("keeps only the UIDs asked about, so a flag change on new mail cannot move the position past the rest", () => {
+    const got = windowAnswers(
+      [
+        answer(2002, { size: 10, message_id: "<a@x>" }),
+        // Unsolicited (RFC 3501, 7.4.2): a message read elsewhere while the import runs.
+        answer(30005, { flags: ["\\Seen"] }),
+        answer(2001, { size: 5 }),
+        answer(2002, { flags: ["\\Seen"] }),
+      ],
+      [2001, 2002, 2003],
+    );
+    expect(got.map((m) => [m.uid, m.size])).toEqual([
+      [2001, 5],
+      [2002, 10],
     ]);
   });
 });

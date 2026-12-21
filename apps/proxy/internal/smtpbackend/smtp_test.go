@@ -23,6 +23,11 @@ func TestSendError(t *testing.T) {
 		{&api.Error{Status: 503, Code: "something_new"}, 451},
 		{&api.Error{Status: 418, Code: "something_new"}, 554},
 		{errors.New("connection refused"), 451},
+		// The first send with this Idempotency-Key is still in progress.
+		{&api.Error{Status: 409, Code: "conflict"}, 451},
+		// Refused in front of the Worker, which never saw the message.
+		{&api.Error{Status: 403, Code: api.CodeIntercepted}, 451},
+		{&api.Error{Status: 400, Code: api.CodeIntercepted}, 451},
 	}
 	for _, c := range cases {
 		got := sendError(c.err)

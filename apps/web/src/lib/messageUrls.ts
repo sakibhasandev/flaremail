@@ -1,6 +1,14 @@
 // Keeps a message from loading anything on this site. Such a request carries the
 // reader's cookies: an image of /cdn-cgi/access/logout would sign them out.
 //
+// Remote images go through the Worker (GET /v1/mailboxes/:id/remote?url=…) once the
+// reader allows them, and the frame's CSP allows no other remote image. Fetched by the
+// browser, a remote image could redirect back to this site, and that request too would
+// carry the reader's cookies and have its Set-Cookie applied; checking the URL as written
+// cannot see where it redirects. The Worker follows redirects itself, with no cookies.
+// Fonts in @font-face still load directly: the browser fetches them in CORS mode, which
+// drops cookies once a redirect has crossed origins.
+//
 // Everything here reads text a sender wrote, so it runs in one pass, with no
 // regular expression that could backtrack over that text.
 
@@ -35,6 +43,27 @@ export function urlKind(value: string, pageUrl: string): UrlKind {
   return bareHost(url.hostname) === bareHost(new URL(pageUrl).hostname) ? "local" : "remote";
 }
 
+/**
+ * Where the frame loads a remote URL from: the Worker at `remotePath`, such as
+ * `/v1/mailboxes/mb1/remote`, which fetches it (see the top of this file). The URL is read
+ * against the page, as `urlKind` reads it.
+ */
+export function remoteViaWorker(value: string, pageUrl: string, remotePath: string): string {
+  const page = new URL(pageUrl);
+  return `${page.origin}${remotePath}?url=${encodeURIComponent(new URL(value.trim(), page).href)}`;
+}
+
+/** `value` as a CSS string in double quotes, with what would end it escaped. */
+export function cssString(value: string): string {
+  let out = '"';
+  for (const c of value) {
+    if (c === '"' || c === "\\") out += `\\${c}`;
+    else if (c < " " || c === "\x7f") out += `\\${c.charCodeAt(0).toString(16)} `;
+    else out += c;
+  }
+  return `${out}"`;
+}
+
 /** CSS functions that load what their strings name, as `image-set("a.png" 1x)` does. */
 const URL_FUNCTIONS = new Set(["url", "src", "image", "image-set", "-webkit-image-set", "cross-fade", "-webkit-cross-fade"]);
 
@@ -62,8 +91,8 @@ function readEscape(css: string, i: number): [string, number] {
   return [valid ? String.fromCodePoint(code) : "�", j];
 }
 
-/** A quoted string starting at the quote at `i`, with its escapes decoded, and where the CSS goes on. */
-function readString(css: string, i: number): [string, number] {
+/** A quoted string starting at the quote at `i`, with its escapes decoded, where the CSS goes on, and whether its quote closed it. */
+function readString(css: string, i: number): [string, number, boolean] {
   const quote = css[i];
   let value = "";
   let j = i + 1;
@@ -79,7 +108,7 @@ function readString(css: string, i: number): [string, number] {
       j = next;
     }
   }
-  return [value, css[j] === quote ? j + 1 : j];
+  return css[j] === quote ? [value, j + 1, true] : [value, j, false];
 }
 
 /** A name (an identifier, or a number's digits and unit), with its escapes decoded, and where the CSS goes on. */
@@ -123,19 +152,20 @@ interface CleanCss {
 }
 
 /**
- * CSS without the declarations, or rule preludes, that refer to a URL on this site. The
- * frame's CSP stops these while remote content is blocked; once the reader allows it, the
- * CSP lets every https: URL through, this site's included.
+ * CSS without the declarations, or rule preludes, that refer to a URL on this site. With
+ * `remotePath`, once the reader allows remote content, remote URLs are rewritten to load
+ * through the Worker there (see `remoteViaWorker`), but for fonts in @font-face, which load
+ * directly; without it, they stay as written and the frame's CSP blocks them.
  *
  * It reads the CSS as the browser does: comments, quoted strings, escapes (`u\72l(`,
  * `mail\2e example.com`), `url()`, and strings in `image-set()`. Where it cannot tell what a
  * URL would be, such as `image-set(var(--x))`, the declaration goes too: dropping a
  * declaration from hostile mail is better than loading something on this site.
  */
-export function cleanCss(css: string, pageUrl: string): CleanCss {
+export function cleanCss(css: string, pageUrl: string, remotePath?: string): CleanCss {
   // Every reference to a URL takes a parenthesis.
   if (!css.includes("(")) return { css, remote: false };
-  return new CssCleaner(css, pageUrl).clean();
+  return new CssCleaner(css, pageUrl, remotePath).clean();
 }
 
 /** Whether `c` closes what `top` opened: "]" a "[", "}" a "{", and ")" a function or "(". */
@@ -153,16 +183,34 @@ class CssCleaner {
   // Open functions (by name) and brackets; ";", "{" and "}" end a declaration only outside them.
   private readonly open: string[] = [];
   private inUrlFunction = 0;
+  /** Remote URLs in the declaration being read, rewritten to load through the Worker: where each is, and what replaces it. */
+  private edits: { from: number; to: number; text: string }[] = [];
+  /** The at-keyword the declaration, or rule prelude, being read starts with, lowercased; "" when it starts with something else, and null before it starts. */
+  private atRule: string | null = null;
+  /** For each block open outside functions and brackets, whether it is an @font-face rule's. */
+  private readonly blocks: boolean[] = [];
 
   constructor(
     private readonly css: string,
     private readonly pageUrl: string,
+    private readonly remotePath: string | undefined,
   ) {}
 
   clean(): CleanCss {
     while (this.i < this.css.length) this.token();
-    if (!this.local) this.out += this.css.slice(this.start);
+    if (!this.local) this.out += this.edited(this.css.length);
     return { css: this.out, remote: this.remote };
+  }
+
+  /** The declaration being read, up to `to`, with its remote URLs rewritten. */
+  private edited(to: number): string {
+    let text = "";
+    let at = this.start;
+    for (const e of this.edits) {
+      text += this.css.slice(at, e.from) + e.text;
+      at = e.to;
+    }
+    return text + this.css.slice(at, to);
   }
 
   /** Reads the token at `i`. */
@@ -170,6 +218,7 @@ class CssCleaner {
     const { css, i } = this;
     const c = css[i]!;
     if (c === "/" && css[i + 1] === "*") return this.comment();
+    if (this.atRule === null && !isSpace(c)) this.atRule = c === "@" ? readName(css, i + 1)[0].toLowerCase() : "";
     if (isNameChar(c) || isEscape(css, i)) return this.name();
     switch (c) {
       case '"':
@@ -197,29 +246,32 @@ class CssCleaner {
   }
 
   private string(): void {
-    const [value, next] = readString(this.css, this.i);
+    const from = this.i;
+    const [value, next, closed] = readString(this.css, from);
     this.i = next;
     // Strings in a function that loads them, but not a format's, as in `type("image/png")`.
-    if (this.inUrlFunction > 0 && this.open.at(-1) !== "type") this.refer(value);
+    // One a line break cut short loads nothing, so it is not rewritten into one that does.
+    if (this.inUrlFunction > 0 && this.open.at(-1) !== "type") this.refer(value, closed ? { from, to: next, url: false } : undefined);
   }
 
   /** A name, which may start a function. */
   private name(): void {
-    const [name, next] = readName(this.css, this.i);
+    const from = this.i;
+    const [name, next] = readName(this.css, from);
     this.i = next;
     if (this.css[this.i] !== "(") return;
     this.i++;
-    this.func(name.toLowerCase());
+    this.func(name.toLowerCase(), from);
   }
 
-  /** A function, after its "(": an unquoted `url(` is read whole, and any other stays open until its ")". */
-  private func(fn: string): void {
+  /** A function, after its "(", whose name starts at `from`: an unquoted `url(` is read whole, and any other stays open until its ")". */
+  private func(fn: string, from: number): void {
     let j = this.i;
     while (isSpace(this.css[j])) j++;
     if (fn === "url" && this.css[j] !== '"' && this.css[j] !== "'") {
       const [value, after] = readUrl(this.css, this.i);
       this.i = after;
-      return this.refer(value);
+      return this.refer(value, { from, to: after, url: true });
     }
     if (this.inUrlFunction > 0 && (OPAQUE_FUNCTIONS.has(fn) || fn.startsWith("--"))) this.local = true;
     this.open.push(fn);
@@ -247,17 +299,32 @@ class CssCleaner {
 
   /** The end of a declaration or rule prelude, which is kept unless it refers to this site. */
   private end(c: string): void {
-    if (!this.local) this.out += this.css.slice(this.start, this.i);
+    if (!this.local) this.out += this.edited(this.i);
     this.out += c;
+    // A block is a font's only when its prelude starts with the at-keyword @font-face, as the
+    // browser reads it; any other, or one inside it, has its URLs rewritten.
+    if (c === "{") this.blocks.push(this.atRule === "font-face");
+    else if (c === "}") this.blocks.pop();
     this.i++;
     this.start = this.i;
     this.local = false;
+    this.edits = [];
+    this.atRule = null;
   }
 
-  private refer(value: string): void {
+  /**
+   * A URL the CSS refers to, written from `token.from` to `token.to` as a string, or as a
+   * whole `url()` when `token.url`; without `token`, it is not rewritten.
+   */
+  private refer(value: string, token?: { from: number; to: number; url: boolean }): void {
     const kind = urlKind(value, this.pageUrl);
     if (kind === "local") this.local = true;
-    else if (kind === "remote") this.remote = true;
+    else if (kind === "remote") {
+      this.remote = true;
+      if (!token || this.remotePath === undefined || this.blocks.at(-1) === true) return;
+      const text = cssString(remoteViaWorker(value, this.pageUrl, this.remotePath));
+      this.edits.push({ from: token.from, to: token.to, text: token.url ? `url(${text})` : text });
+    }
   }
 
   private close(): void {

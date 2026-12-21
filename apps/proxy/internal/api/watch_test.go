@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"sync/atomic"
@@ -44,6 +45,45 @@ func TestWatcherStopsWhenLoginRevoked(t *testing.T) {
 	// The first login, then one renewal when the socket was refused.
 	if n, d := w.logins.Load(), dials.Load(); n != 2 || d != 1 {
 		t.Fatalf("%d logins and %d connection attempts; a revoked login must not be retried", n, d)
+	}
+}
+
+// A socket refused with the Worker's JSON error keeps its code; a bare 401
+// from something in front of the Worker does not end the session, as a
+// revoked login would.
+func TestWatcherErrorsFromTheAnswer(t *testing.T) {
+	shortRetries(t)
+	w := newWorker()
+	var dials atomic.Int32
+	w.mux.HandleFunc("GET /v1/mailboxes/mbx_1/events", func(rw http.ResponseWriter, r *http.Request) {
+		if dials.Add(1) == 1 {
+			rw.WriteHeader(403)
+			fmt.Fprint(rw, `{"error":{"code":"forbidden","message":"No."}}`)
+			return
+		}
+		rw.WriteHeader(401)
+		fmt.Fprint(rw, "<html>blocked</html>")
+	})
+	s := w.login(t)
+	if _, err := s.DialEvents(context.Background()); Code(err) != "forbidden" {
+		t.Fatalf("JSON refusal: %v", err)
+	}
+	_, err := s.DialEvents(context.Background())
+	if _, ok := Intercepted(err); !ok || IsUnauthorized(err) {
+		t.Fatalf("bare 401: %v", err)
+	}
+
+	watch := s.Watch(quiet)
+	defer watch.Close()
+	deadline := time.Now().Add(5 * time.Second)
+	for dials.Load() < 6 {
+		if time.Now().After(deadline) {
+			t.Fatalf("only %d connection attempts", dials.Load())
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	if err := watch.Err(); err != nil {
+		t.Fatalf("Err() = %v", err)
 	}
 }
 

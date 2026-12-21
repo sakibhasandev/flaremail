@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { Folder } from "@flaremail/api";
-import { STARRED, formatBytes, parseAddressInput, relativeTime, viewQuery } from "./format";
+import { STARRED, formatAddress, formatAddressList, formatBytes, parseAddressInput, relativeTime, viewQuery } from "./format";
 
 describe("relativeTime", () => {
   const now = Date.UTC(2026, 5, 15, 12, 0, 0);
@@ -77,6 +77,37 @@ describe("parseAddressInput", () => {
     });
     expect(parseAddressInput("")).toEqual({ addresses: [], invalid: [] });
     expect(parseAddressInput("Ann <ann@example.com> trailing")).toEqual({ addresses: [], invalid: ["Ann <ann@example.com> trailing"] });
+  });
+
+  it("reads back a name formatAddress quoted, with escaped quotes and a comma", () => {
+    const john = { name: 'John "JD, Jr" Doe', address: "john@example.com" };
+    expect(formatAddress(john)).toBe(`"John \\"JD, Jr\\" Doe" <john@example.com>`);
+    expect(parseAddressInput(formatAddress(john))).toEqual({ addresses: [john], invalid: [] });
+    const ends = { name: "back\\slash", address: "b@example.com" };
+    expect(parseAddressInput(formatAddressList([ends, john])).addresses).toEqual([ends, john]);
+  });
+
+  it("does not let a sender's name end its quote and add recipients", () => {
+    const sender = { name: 'x" <a@evil.co>, boss@corp.com, "y', address: "sender@example.com" };
+    expect(parseAddressInput(formatAddress(sender))).toEqual({ addresses: [sender], invalid: [] });
+    // As a reply's To field holds it, with another recipient after.
+    expect(parseAddressInput(`${formatAddress(sender)}, ann@example.com`).addresses.map((a) => a.address)).toEqual([
+      "sender@example.com",
+      "ann@example.com",
+    ]);
+  });
+
+  it("finds the address in the last angle brackets, after a name holding its own", () => {
+    expect(parseAddressInput(`"Ann <ann@old.example>" <ann@example.com>`).addresses).toEqual([{ name: "Ann <ann@old.example>", address: "ann@example.com" }]);
+    expect(parseAddressInput("Ann <<ann@example.com>").addresses).toEqual([{ name: "Ann <", address: "ann@example.com" }]);
+    expect(parseAddressInput("Ann <ann@example.com>>").invalid).toEqual(["Ann <ann@example.com>>"]);
+  });
+
+  it("parses a long run of angle brackets at once", () => {
+    const hostile = "<".repeat(200_000);
+    const started = performance.now();
+    expect(parseAddressInput(`"${hostile}" <ann@example.com>, ${hostile}`).addresses).toEqual([{ name: hostile, address: "ann@example.com" }]);
+    expect(performance.now() - started).toBeLessThan(1000);
   });
 
   it("keeps an unclosed quote's separators in one part", () => {

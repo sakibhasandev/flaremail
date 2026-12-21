@@ -530,14 +530,17 @@ func (s *Session) DialEvents(ctx context.Context) (*websocket.Conn, error) {
 			continue
 		}
 		if res != nil && res.StatusCode/100 != 1 && res.StatusCode != 0 {
-			return nil, &Error{Status: res.StatusCode, Code: statusCode(res.StatusCode), Message: "WebSocket refused"}
+			// websocket.Dial keeps the start of the body, which holds the
+			// API's error when the Worker refused.
+			return nil, errorFrom(res)
 		}
 		return nil, err
 	}
 }
 
-// IsUnauthorized reports whether err means the login is no longer valid.
+// IsUnauthorized reports whether err means the login is no longer valid. A
+// 401 that did not come from the Worker (see CodeIntercepted) does not.
 func IsUnauthorized(err error) bool {
 	var apiErr *Error
-	return errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized
+	return errors.As(err, &apiErr) && apiErr.Status == http.StatusUnauthorized && apiErr.Code == "unauthorized"
 }

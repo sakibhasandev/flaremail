@@ -347,6 +347,10 @@ func (c *conn) login(user, pass string) (bool, error) {
 	defer cancel()
 	sess, err := c.srv.API.Login(ctx, user, pass, c.ip, "pop3")
 	if err != nil {
+		if status, ok := api.Intercepted(err); ok {
+			c.log.Error("login refused in front of the API: check the WAF and IP access rules of the API's hostname", "address", user, "status", status, "err", err)
+			return false, c.reply(false, "[SYS/TEMP] The mail service is unavailable, try again later")
+		}
 		switch api.Code(err) {
 		case "unauthorized", "bad_request", "forbidden":
 			c.log.Info("login failed", "address", user)
@@ -524,7 +528,9 @@ func (c *conn) top(m *message, n int) error {
 	defer cancel()
 	var out bytes.Buffer
 	tw := &topWriter{w: &out, n: n}
-	end := min(m.size, topPrefetch+int64(n)*1024)
+	// A message has at most one line per byte; clamping first keeps the
+	// estimate from overflowing for huge counts.
+	end := min(m.size, topPrefetch+min(int64(n), m.size)*1024)
 	read := func(start, end int64) error {
 		rc, err := c.sess.Raw(ctx, m.id, start, end)
 		if err != nil {

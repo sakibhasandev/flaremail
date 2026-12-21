@@ -164,8 +164,21 @@ async function afterSend(
 
 // ---------------------------------------------------------------- JSON sends
 
-function toAddressList(list: (string | EmailAddress)[] | undefined): EmailAddress[] {
-  return (list ?? []).map((a) => (typeof a === "string" ? { name: null, address: a } : { name: a.name ?? null, address: a.address }));
+/** One address from a JSON body: a string, or `{ name, address }`. */
+export function readAddress(a: unknown, field: string): EmailAddress {
+  if (typeof a === "string") return { name: null, address: a };
+  if (a && typeof a === "object" && typeof (a as EmailAddress).address === "string") {
+    const { name, address } = a as EmailAddress;
+    return { name: typeof name === "string" ? name : null, address };
+  }
+  throw badRequest(`${field} must be an address, or an object with name and address.`);
+}
+
+/** A list of addresses from a JSON body; a missing list is empty. */
+export function readAddressList(list: unknown, field: string): EmailAddress[] {
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list)) throw badRequest(`${field} must be a list of addresses.`);
+  return list.map((a) => readAddress(a, field));
 }
 
 function forBinding(a: EmailAddress): string | { email: string; name: string } {
@@ -196,29 +209,37 @@ function checkedAddresses(list: EmailAddress[], what: string): EmailAddress[] {
 
 async function readFields(env: AppEnv, mailbox: MailboxRow, body: SendRequest): Promise<Fields> {
   if (typeof body.subject !== "string") throw badRequest("subject is required.");
-  const fromInput = toAddressList([body.from])[0];
-  if (!fromInput) throw badRequest("from is required.");
+  if (!body.from) throw badRequest("from is required.");
+  const fromInput = readAddress(body.from, "from");
   const from = { name: fromInput.name, address: await checkFrom(env, mailbox, fromInput.address) };
-  const to = checkedAddresses(toAddressList(body.to), "recipient");
-  const cc = checkedAddresses(toAddressList(body.cc), "recipient");
-  const bcc = checkedAddresses(toAddressList(body.bcc), "recipient");
+  const to = checkedAddresses(readAddressList(body.to, "to"), "recipient");
+  const cc = checkedAddresses(readAddressList(body.cc, "cc"), "recipient");
+  const bcc = checkedAddresses(readAddressList(body.bcc, "bcc"), "recipient");
   const recipients = checkRecipients([...to, ...cc, ...bcc].map((a) => a.address));
-  const replyTo = body.reply_to ? checkedAddresses(toAddressList([body.reply_to]), "reply_to address")[0]! : null;
+  const replyTo = body.reply_to ? checkedAddresses([readAddress(body.reply_to, "reply_to")], "reply_to address")[0]! : null;
   const attachments = readAttachments(body.attachments);
   const total = attachments.reduce((n, a) => n + a.content.length, 0) + (body.text?.length ?? 0) + (body.html?.length ?? 0);
   if (total > MAX_MESSAGE_BYTES) throw new ApiError(413, "payload_too_large", "The message is larger than 25 MiB.");
   return { from, to, cc, bcc, replyTo, recipients, attachments, references: referencesOf(body) };
 }
 
-function readAttachments(list: SendRequest["attachments"]): ComposeAttachment[] {
-  return (list ?? []).map((a) => {
-    if (!a.filename || !a.content_type || typeof a.content !== "string") {
+export function readAttachments(list: SendRequest["attachments"]): ComposeAttachment[] {
+  if (list === undefined || list === null) return [];
+  if (!Array.isArray(list)) throw badRequest("attachments must be a list.");
+  return list.map((a) => {
+    if (!a || typeof a.filename !== "string" || !a.filename || typeof a.content_type !== "string" || !a.content_type || typeof a.content !== "string") {
       throw badRequest("Each attachment needs filename, content_type and base64 content.");
+    }
+    let content: Uint8Array;
+    try {
+      content = base64Decode(a.content);
+    } catch {
+      throw badRequest(`The content of ${JSON.stringify(a.filename)} is not valid base64.`);
     }
     return {
       filename: a.filename,
       contentType: a.content_type,
-      content: base64Decode(a.content),
+      content,
       disposition: a.disposition ?? "attachment",
       contentId: a.content_id,
     };

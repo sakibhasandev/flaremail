@@ -15,7 +15,7 @@ import type { AttachmentInfo } from "@flaremail/api";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Button, cx, PlainButton, Spinner, Tip } from "./ui";
 import { markHtml, Marked, useHighlight } from "../lib/highlight";
-import { cleanCss, urlKind } from "../lib/messageUrls";
+import { cleanCss, remoteViaWorker, urlKind } from "../lib/messageUrls";
 
 interface Sanitized {
   html: string;
@@ -49,6 +49,9 @@ function foldQuote(html: string): { html: string; folded: boolean } {
   const doc = new DOMParser().parseFromString(html, "text/html");
   const quote = trailingQuote(doc.body);
   if (!quote) return { html, folded: false };
+  // The parser moves <style> blocks that open the HTML, as sanitizing leaves them, into
+  // <head>; they go back in front. Left in <body>, their CSS would count as written text.
+  const headStyles = [...doc.head.querySelectorAll("style")].map((s) => s.outerHTML).join("");
   const prev = quote.previousElementSibling;
   if (prev?.classList.contains("moz-cite-prefix")) prev.remove();
   // Line breaks that only separated the reply from the quote.
@@ -59,11 +62,15 @@ function foldQuote(html: string): { html: string; folded: boolean } {
     gap = before;
   }
   quote.remove();
-  return { html: doc.body.innerHTML, folded: true };
+  return { html: headStyles + doc.body.innerHTML, folded: true };
 }
 
 interface SanitizeOptions {
-  allowRemote: boolean;
+  /**
+   * Where remote images load through the Worker once the reader allows them, such as
+   * `/v1/mailboxes/mb1/remote` (see lib/messageUrls.ts); null while they are hidden.
+   */
+  remotePath: string | null;
   noImages?: boolean;
   cidUrl: (cid: string) => string | null;
   foldQuote?: boolean;
@@ -83,7 +90,8 @@ function openOutside(el: Element) {
 /**
  * Keeps, points elsewhere or removes one URL attribute, and says whether removing it hid an image:
  * `cid:` URLs load the message's own attachment, URLs on this site are removed, and remote ones are
- * removed until the reader allows them. With `noImages`, every one is removed.
+ * removed until the reader allows them, and then load through the Worker. With `noImages`, every
+ * one is removed.
  */
 function checkUrl(el: Element, attr: string, opts: SanitizeOptions, page: string): boolean {
   const value = el.getAttribute(attr);
@@ -104,35 +112,41 @@ function checkUrl(el: Element, attr: string, opts: SanitizeOptions, page: string
     el.removeAttribute(attr);
     return false;
   }
-  if (kind === "remote" && !opts.allowRemote) {
-    el.removeAttribute(attr);
-    return true;
+  if (kind === "remote") {
+    if (opts.remotePath === null) {
+      el.removeAttribute(attr);
+      return true;
+    }
+    el.setAttribute(attr, remoteViaWorker(value, page, opts.remotePath));
   }
   return false;
 }
 
 /** Cleans an element's style attribute, and says whether it refers to anything remote. */
-function cleanStyleAttribute(el: Element, page: string): boolean {
+function cleanStyleAttribute(el: Element, page: string, remotePath: string | null): boolean {
   const style = el.getAttribute("style");
   if (!style) return false;
-  const clean = cleanCss(style, page);
+  const clean = cleanCss(style, page, remotePath ?? undefined);
   if (clean.css !== style) el.setAttribute("style", clean.css);
   return clean.remote;
 }
 
 /** Cleans a <style> block, and says whether it refers to anything remote. */
-function cleanStyleBlock(el: Element, page: string): boolean {
+function cleanStyleBlock(el: Element, page: string, remotePath: string | null): boolean {
   if (el.tagName !== "STYLE" || !el.textContent) return false;
-  const clean = cleanCss(el.textContent, page);
+  const clean = cleanCss(el.textContent, page, remotePath ?? undefined);
   if (clean.css !== el.textContent) el.textContent = clean.css;
   return clean.remote;
 }
 
-/** srcset can name remote images too; drops it rather than parse it, and says whether that hid images the reader has not allowed. */
+/**
+ * srcset can name remote images too; drops it rather than parse it, leaving src, and says
+ * whether that hid images the reader has not allowed.
+ */
 function dropSrcset(el: Element, opts: SanitizeOptions): boolean {
   if (!el.hasAttribute("srcset")) return false;
   el.removeAttribute("srcset");
-  return !opts.allowRemote || Boolean(opts.noImages);
+  return opts.remotePath === null || Boolean(opts.noImages);
 }
 
 /**
@@ -151,9 +165,9 @@ function* sanitizeSteps(html: string, opts: SanitizeOptions): Generator<void, Sa
     for (const attr of URL_ATTRIBUTES) if (checkUrl(el, attr, opts, page)) blocked++;
     // <style> blocks and style attributes are kept, because mail layouts depend on them,
     // without what they would load from this site. The frame's CSP stops their remote
-    // url()s until the reader allows them.
-    if (cleanStyleAttribute(el, page)) remoteCss = true;
-    if (cleanStyleBlock(el, page)) remoteCss = true;
+    // url()s until the reader allows them; then they load through the Worker.
+    if (cleanStyleAttribute(el, page, opts.remotePath)) remoteCss = true;
+    if (cleanStyleBlock(el, page, opts.remotePath)) remoteCss = true;
     if (dropSrcset(el, opts)) blocked++;
   });
   // Mail often keeps its <style> in <head>, which sanitizing the body alone would drop.
@@ -167,7 +181,7 @@ function* sanitizeSteps(html: string, opts: SanitizeOptions): Generator<void, Sa
     FORBID_ATTR: ["action", "formaction", "ping"],
     ALLOW_DATA_ATTR: false,
   });
-  if (!opts.allowRemote && remoteCss) blocked++;
+  if (opts.remotePath === null && remoteCss) blocked++;
   if (!opts.foldQuote) return { html: html2, blocked, folded: false };
   yield;
   return { ...foldQuote(html2), blocked };
@@ -232,7 +246,8 @@ function fingerprint(text: string): string {
 }
 
 interface PrepareOptions {
-  allowRemote: boolean;
+  /** Where remote images load through the Worker, or null while they are hidden (see `SanitizeOptions`). */
+  remotePath: string | null;
   noImages: boolean;
   cidUrl: (cid: string) => string | null;
   foldQuote: boolean;
@@ -264,8 +279,8 @@ async function prepareLater(html: string, opts: PrepareOptions): Promise<Sanitiz
   }
 }
 
-const preparedKey = (key: string, opts: Pick<PrepareOptions, "allowRemote" | "noImages" | "foldQuote" | "hits">) =>
-  ["prepared-html", key, opts.allowRemote, opts.noImages, opts.foldQuote, opts.hits ? `${opts.hits.flags}:${opts.hits.source}` : null] as const;
+const preparedKey = (key: string, opts: Pick<PrepareOptions, "remotePath" | "noImages" | "foldQuote" | "hits">) =>
+  ["prepared-html", key, opts.remotePath, opts.noImages, opts.foldQuote, opts.hits ? `${opts.hits.flags}:${opts.hits.source}` : null] as const;
 
 /** A body made safe to show. `key` names the body: the same key must always mean the same HTML. */
 function preparedQuery(key: string, html: string, opts: PrepareOptions) {
@@ -296,16 +311,24 @@ interface HtmlBodyProps {
    */
   cacheKey?: string;
   allowRemote: boolean;
+  /**
+   * Where the Worker fetches remote images for this mailbox, such as `/v1/mailboxes/mb1/remote`
+   * (see lib/messageUrls.ts). Without it they stay hidden, allowed or not.
+   */
+  remotePath?: string;
   /** Show no images at all, as for spam: not the message's own, not data ones, not remote ones. */
   noImages?: boolean;
   cidUrl: (cid: string) => string | null;
-  /** Where this message's own attachments are served, such as `/v1/…/messages/m1/attachments/`: the only place on this site the frame loads images from. */
+  /** Where this message's own attachments are served, such as `/v1/…/messages/m1/attachments/`: with `remotePath`, the only places on this site the frame loads images from. */
   attachmentsPath?: string;
   /** Hide a reply's quoted earlier message behind "•••", as for plain-text mail. */
   foldQuote?: boolean;
   /** Shown above the body, given how many images it hides, such as a banner offering to show them. */
   banner?: (blocked: number) => ReactNode;
 }
+
+/** Where remote images load through the Worker, once they are allowed and there is a Worker path to load them through. */
+const remotePathOf = (props: Pick<HtmlBodyProps, "allowRemote" | "remotePath">) => (props.allowRemote ? (props.remotePath ?? null) : null);
 
 /** A message's HTML in a sandboxed frame, with a spinner in its place while a large one is prepared. */
 export function HtmlBody(props: HtmlBodyProps) {
@@ -318,7 +341,7 @@ export function HtmlBody(props: HtmlBodyProps) {
     () =>
       props.html.length <= PREPARE_AT_ONCE ||
       qc.getQueryData(
-        preparedKey(key, { allowRemote: props.allowRemote, noImages: props.noImages ?? false, foldQuote: props.foldQuote ?? true, hits }),
+        preparedKey(key, { remotePath: remotePathOf(props), noImages: props.noImages ?? false, foldQuote: props.foldQuote ?? true, hits }),
       ) !== undefined,
   );
   useEffect(() => {
@@ -342,21 +365,23 @@ function PreparedHtmlBody({
   bodyKey,
   hits,
   allowRemote,
+  remotePath: workerPath,
   noImages = false,
   cidUrl,
   attachmentsPath,
   foldQuote = true,
   banner,
 }: HtmlBodyProps & { bodyKey: string; hits: RegExp | undefined }) {
+  const remotePath = remotePathOf({ allowRemote, remotePath: workerPath });
   const [showQuoted, setShowQuoted] = useState(false);
   // Showing the quote prepares the body again; the folded one stays until that is done.
   const [unfolding, startUnfolding] = useTransition();
-  const { data } = useSuspenseQuery(preparedQuery(bodyKey, html, { allowRemote, noImages, cidUrl, foldQuote: foldQuote && !showQuoted, hits }));
+  const { data } = useSuspenseQuery(preparedQuery(bodyKey, html, { remotePath, noImages, cidUrl, foldQuote: foldQuote && !showQuoted, hits }));
   const { html: clean, folded, blocked } = data;
   const frame = useRef<HTMLIFrameElement>(null);
   const [height, setHeight] = useState(120);
 
-  const csp = frameCsp(window.location.origin, attachmentsPath, noImages ? "none" : allowRemote);
+  const csp = frameCsp(window.location.origin, attachmentsPath, noImages ? "none" : remotePath !== null, remotePath ?? undefined);
   const srcDoc = `<!doctype html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${csp.replaceAll('"', "&quot;")}"><meta name="referrer" content="no-referrer"><base target="_blank"><style>${FRAME_STYLE}</style></head><body>${clean}</body></html>`;
 
   // Sizes the frame to the message, so it scrolls with the page as in other webmail.
@@ -365,16 +390,25 @@ function PreparedHtmlBody({
   const stopWatching = useRef<() => void>(undefined);
   const onLoad = useCallback(() => {
     stopWatching.current?.();
-    const doc = frame.current?.contentDocument;
-    const win = frame.current?.contentWindow;
+    const el = frame.current;
+    const doc = el?.contentDocument;
+    const win = el?.contentWindow;
     const body = doc?.body;
-    if (!doc || !win || !body) return;
-    const measure = () => {
+    if (!el || !doc || !win || !body) return;
+    /** How tall the body would have the frame, with the frame `height` tall. */
+    const needAt = (height: number) => {
+      el.style.height = `${height}px`;
       const rect = body.getBoundingClientRect();
       const marginBottom = parseFloat(win.getComputedStyle(body).marginBottom) || 0;
       // scrollHeight covers a body whose own CSS fixes its height, such as `height: 100%`.
-      const bottom = Math.max(rect.bottom, rect.top + body.scrollHeight) + marginBottom;
-      setHeight(Math.max(40, Math.ceil(bottom)));
+      return Math.ceil(Math.max(rect.bottom, rect.top + body.scrollHeight) + marginBottom);
+    };
+    const measure = () => {
+      const shown = parseFloat(el.style.height) || el.clientHeight;
+      const next = nextFrameHeight(shown, needAt);
+      // As it was until React renders the new height, so trying one changes nothing an observer sees.
+      el.style.height = `${shown}px`;
+      setHeight(next);
     };
     measure();
     const observer = new ResizeObserver(measure);
@@ -420,20 +454,51 @@ function PreparedHtmlBody({
   );
 }
 
+/** The tallest a message's frame grows, about 500 screens; a longer message scrolls inside it. */
+const MAX_FRAME_HEIGHT = 500_000;
+
+/**
+ * The frame's next height, from its height now and `needAt`, which sets the frame to a height
+ * and says how tall the body would then have it: tall enough for the body, taller as late
+ * images and fonts make it taller, shorter as it gets shorter. A body whose height follows the
+ * frame's own, as with `html, body { height: 100% }` or `body { height: 100vh }`, is always
+ * taller than the frame by its padding or margin, so fitting the frame to it would grow both
+ * forever. So a taller frame is tried first, and kept only if the body does not then grow by
+ * as much again; and a shorter one is kept only if the body fits in it, as one that grows as
+ * the frame shrinks would have the frame shrink and grow by turns.
+ */
+export function nextFrameHeight(shown: number, needAt: (height: number) => number): number {
+  const want = needAt(shown);
+  if (want <= shown) {
+    const shorter = Math.max(40, want);
+    return shorter >= shown || needAt(shorter) <= shorter ? shorter : shown;
+  }
+  const next = Math.min(want, MAX_FRAME_HEIGHT);
+  if (next <= shown) return shown;
+  const again = needAt(next);
+  // A pixel either way is rounding.
+  return again > want && again - want >= next - shown - 1 ? shown : next;
+}
+
 /**
  * The frame's Content-Security-Policy. Images load from data, and on this site only from
- * the message's own attachments; remote images, fonts and media only once allowed. With
+ * the message's own attachments; remote ones only once allowed, and then only through the
+ * Worker at `remotePath` (see lib/messageUrls.ts), never from the sender's URL itself. Remote
+ * fonts load directly once allowed. Media never loads: the browser would fetch it itself. With
  * `"none"`, as for spam, no image loads from anywhere, whatever got past preparing it.
  */
-export function frameCsp(origin: string, attachmentsPath: string | undefined, allowRemote: boolean | "none"): string {
+export function frameCsp(origin: string, attachmentsPath: string | undefined, allowRemote: boolean | "none", remotePath?: string): string {
   // A source's path ends at ";" or "," and its list at whitespace, so those stay encoded.
-  const own = attachmentsPath ? ` ${origin}${attachmentsPath.replace(/[;,\s]/g, encodeURIComponent)}` : "";
+  const source = (path: string) => ` ${origin}${path.replace(/[;,\s]/g, encodeURIComponent)}`;
+  const own = attachmentsPath ? source(attachmentsPath) : "";
+  // A path source without a trailing slash matches that path alone; the query does not count.
+  const remote = allowRemote === true && remotePath ? source(remotePath) : "";
   return [
     "default-src 'none'",
-    allowRemote === "none" ? "img-src 'none'" : `img-src data: blob:${own}${allowRemote ? " https: http:" : ""}`,
+    allowRemote === "none" ? "img-src 'none'" : `img-src data: blob:${own}${remote}`,
     "style-src 'unsafe-inline'",
     `font-src data:${allowRemote === true ? " https:" : ""}`,
-    `media-src ${allowRemote === true ? "https:" : "'none'"}`,
+    "media-src 'none'",
   ].join("; ");
 }
 

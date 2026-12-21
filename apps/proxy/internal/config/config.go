@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"strconv"
 	"strings"
 )
 
@@ -24,10 +25,21 @@ type Config struct {
 	// Listen addresses; empty disables a listener.
 	IMAPS, POP3S, SMTPS, Submission, HTTP string
 
+	// MaxConns and MaxConnsPerIP cap the open connections to the mail
+	// listeners, in total and from one client address; 0 means no cap.
+	MaxConns, MaxConnsPerIP int
+
 	LogLevel string
 }
 
 const off = "off"
+
+// Default connection caps. A mail app opens a few connections per account
+// (more for IMAP), and an office behind one address may have dozens of them.
+const (
+	DefaultMaxConns      = 2000
+	DefaultMaxConnsPerIP = 100
+)
 
 // Load reads the configuration. getenv is os.Getenv in production.
 func Load(getenv func(string) string) (*Config, error) {
@@ -60,6 +72,16 @@ func Load(getenv func(string) string) (*Config, error) {
 		LogLevel:      strings.ToLower(get("LOG_LEVEL", "info")),
 	}
 	var problems []string
+	count := func(key string, def int) int {
+		v := get(key, strconv.Itoa(def))
+		n, err := strconv.Atoi(v)
+		if err != nil || n < 0 {
+			problems = append(problems, fmt.Sprintf("%s %q must be a whole number, 0 for no limit", key, v))
+		}
+		return n
+	}
+	c.MaxConns = count("MAX_CONNECTIONS", DefaultMaxConns)
+	c.MaxConnsPerIP = count("MAX_CONNECTIONS_PER_IP", DefaultMaxConnsPerIP)
 	if c.Hostname == "" {
 		problems = append(problems, "PROXY_HOSTNAME is required (the proxy's own hostname, such as mail.example.com)")
 	} else if strings.ContainsAny(c.Hostname, "/: ") {

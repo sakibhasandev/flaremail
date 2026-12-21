@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MessageDetail } from "@flaremail/api";
 import { fullDate } from "./format";
-import { forwardQuote, htmlToPlain, sanitizeEditorHtml, sanitizeQuotedHtml, splitDraft } from "./richtext";
+import { forwardQuote, htmlTextLength, htmlToPlain, sanitizeEditorHtml, sanitizeQuotedHtml, splitDraft } from "./richtext";
 
 // DOMPurify needs a DOM, which these tests run without: these stand in for it, keep the hooks
 // richtext adds, and mark what went through sanitize() along with the options it was given.
@@ -321,5 +321,45 @@ describe("htmlToPlain", () => {
   it("puts a space between table cells, and a line for each row", () => {
     const table = h("table", h("tr", h("th", "Item"), h("th", "Qty")), h("tr", h("td", "Pipe "), h("td", "2", br())), h("tr", h("td", "Tap"), h("td", "1")));
     expect(plain(table)).toBe("Item Qty\nPipe 2\nTap 1");
+  });
+});
+
+describe("htmlTextLength", () => {
+  /** What the reader counted before, with regular expressions that backtrack over unclosed tags. */
+  const byRegex = (html: string) =>
+    html
+      .replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, "")
+      .replace(/<[^>]+>/g, "")
+      .replace(/\s+/g, " ").length;
+
+  it("counts text without tags, styles and scripts, with each run of whitespace as one space", () => {
+    expect(htmlTextLength("<p>Hello,\n\n  <b>world</b></p>")).toBe("Hello, world".length);
+    expect(htmlTextLength(`<STYLE type="text/css">p { color: red }</Style><p>Hi</p><script>var x = "<p>";</script>`)).toBe(2);
+    expect(htmlTextLength("<styles>kept</styles>")).toBe(4);
+    expect(htmlTextLength("")).toBe(0);
+  });
+
+  it("counts as the regular expressions did", () => {
+    const cases = [
+      "a <b> c",
+      "a < b and c > d",
+      "<>text<>",
+      "1 < 2",
+      "<style>unclosed p { color: red }<p>x</p>",
+      "<p>a</p><style>p{}</style> <style>q{}</style>b",
+      "x\u00a0\u2003 y\t\r\nz",
+      ("<div class=\"a\"><p>Hello there, this is text.</p></div>\n").repeat(100),
+    ];
+    for (const html of cases) expect(htmlTextLength(html), html).toBe(byRegex(html));
+  });
+
+  it("measures hostile HTML of a few hundred kilobytes at once", () => {
+    const hostile = ["<".repeat(400_000), "<style ".repeat(60_000), "<script ".repeat(50_000), "<a ".repeat(130_000) + ">", "<><".repeat(130_000)];
+    for (const html of hostile) {
+      const started = performance.now();
+      htmlTextLength(html);
+      expect(performance.now() - started, html.slice(0, 10)).toBeLessThan(500);
+    }
+    expect(htmlTextLength("<".repeat(400_000))).toBe(400_000);
   });
 });

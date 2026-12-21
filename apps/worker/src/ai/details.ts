@@ -26,9 +26,16 @@ export interface DetailsSource {
 /** How much of the body the patterns read. */
 const PATTERN_TEXT = 20_000;
 
+/**
+ * How much of the subject anything here reads. Real subjects are far shorter, and the
+ * code patterns take time that grows with the square of a line's length, so a sender
+ * could otherwise spend seconds of CPU on one message with a very long subject.
+ */
+const SUBJECT_TEXT = 1000;
+
 /** The subject, then each line of the body's start, without the white space around them. */
 function lines(source: DetailsSource): string[] {
-  return [source.subject, ...source.body.slice(0, PATTERN_TEXT).split("\n")].map((l) => l.trim()).filter(Boolean);
+  return [source.subject.slice(0, SUBJECT_TEXT), ...source.body.slice(0, PATTERN_TEXT).split("\n")].map((l) => l.trim()).filter(Boolean);
 }
 
 // ---------------------------------------------------------------- codes
@@ -414,7 +421,8 @@ interface FoundDetails {
 }
 
 /** Looks for key details with patterns, and with `useModel`, asks the model for what they missed. */
-export async function findDetails(env: Pick<AppEnv, "AI">, source: DetailsSource, useModel: boolean): Promise<FoundDetails> {
+export async function findDetails(env: Pick<AppEnv, "AI">, given: DetailsSource, useModel: boolean): Promise<FoundDetails> {
+  const source = { ...given, subject: given.subject.slice(0, SUBJECT_TEXT) };
   const patterns: KeyDetails = {};
   const code = findCode(source);
   if (code) patterns.code = { value: code, source: "pattern" };

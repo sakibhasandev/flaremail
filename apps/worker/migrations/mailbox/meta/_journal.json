@@ -57,6 +57,13 @@
       "when": 1797422272051,
       "tag": "0007_assistant",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "6",
+      "when": 1797848007951,
+      "tag": "0008_message_lookups",
+      "breakpoints": true
     }
   ]
 }

@@ -13,6 +13,7 @@ import (
 	"os"
 	"slices"
 	"strings"
+	"sync"
 	"syscall"
 	"testing"
 	"time"
@@ -242,3 +243,127 @@ func TestDeadlineWriterChunks(t *testing.T) {
 		t.Fatalf("writes %v, want %v", nc.writes, want)
 	}
 }
+
+// popClient is a logged-out POP3 connection to srv.
+type popClient struct {
+	t    *testing.T
+	conn net.Conn
+	r    *bufio.Reader
+}
+
+func dialPOP(t *testing.T, srv *Server) *popClient {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(func() { srv.Close() })
+	conn, err := net.Dial("tcp", ln.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { conn.Close() })
+	_ = conn.SetDeadline(time.Now().Add(20 * time.Second))
+	c := &popClient{t: t, conn: conn, r: bufio.NewReader(conn)}
+	c.expect("+OK")
+	return c
+}
+
+// cmd sends a command and returns the first line of the reply.
+func (c *popClient) cmd(line string) string {
+	c.t.Helper()
+	fmt.Fprintf(c.conn, "%s\r\n", line)
+	return c.line()
+}
+
+func (c *popClient) line() string {
+	c.t.Helper()
+	l, err := c.r.ReadString('\n')
+	if err != nil {
+		c.t.Fatalf("reading: %v (after %q)", err, l)
+	}
+	return strings.TrimRight(l, "\r\n")
+}
+
+func (c *popClient) expect(prefix string) {
+	c.t.Helper()
+	if l := c.line(); !strings.HasPrefix(l, prefix) {
+		c.t.Fatalf("got %q, want %s", l, prefix)
+	}
+}
+
+// TOP with a line count too large to estimate a byte range from used to
+// overflow, and sent the message twice.
+func TestTopHugeLineCount(t *testing.T) {
+	body := "Subject: a\r\n\r\nline 1\r\n.line 2\r\n"
+	c := dialPOP(t, &Server{API: fakeWorker(t, []byte(body)), Log: quiet})
+	if l := c.cmd("USER a@example.com"); !strings.HasPrefix(l, "+OK") {
+		t.Fatal(l)
+	}
+	if l := c.cmd("PASS good"); !strings.HasPrefix(l, "+OK 1 messages") {
+		t.Fatal(l)
+	}
+	want := []string{"Subject: a", "", "line 1", "..line 2", "."}
+	for _, n := range []string{"9007199254740992", "9223372036854775807", "2", "1"} {
+		if l := c.cmd("TOP 1 " + n); l != "+OK" {
+			t.Fatalf("TOP 1 %s: %q", n, l)
+		}
+		var got []string
+		for l := ""; l != "."; {
+			l = c.line()
+			got = append(got, l)
+		}
+		w := want
+		if n == "1" {
+			w = []string{"Subject: a", "", "line 1", "."}
+		}
+		if !slices.Equal(got, w) {
+			t.Fatalf("TOP 1 %s: %q", n, got)
+		}
+	}
+	if l := c.cmd("TOP 1 9223372036854775808"); !strings.HasPrefix(l, "-ERR") {
+		t.Fatalf("TOP over int64: %q", l)
+	}
+}
+
+// A login refused by something in front of the Worker, such as a WAF rule,
+// is a temporary failure, not a wrong password, and does not count toward
+// closing the connection.
+func TestLoginRefusedInFrontOfTheWorker(t *testing.T) {
+	blocked := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusForbidden)
+		fmt.Fprint(w, "<html>Sorry, you have been blocked</html>")
+	}))
+	t.Cleanup(blocked.Close)
+	client, err := api.NewClient(blocked.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	logs := &strings.Builder{}
+	var mu sync.Mutex
+	log := slog.New(slog.NewTextHandler(writerFunc(func(p []byte) (int, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		return logs.Write(p)
+	}), nil))
+	c := dialPOP(t, &Server{API: client, Log: log})
+	for i := range 4 {
+		c.cmd("USER a@example.com")
+		if l := c.cmd("PASS good"); !strings.HasPrefix(l, "-ERR [SYS/TEMP]") {
+			t.Fatalf("login %d: %q", i, l)
+		}
+	}
+	if l := c.cmd("CAPA"); !strings.HasPrefix(l, "+OK") {
+		t.Fatalf("after refused logins: %q", l)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if s := logs.String(); !strings.Contains(s, "level=ERROR") || !strings.Contains(s, "status=403") {
+		t.Fatalf("logs: %s", s)
+	}
+}
+
+type writerFunc func([]byte) (int, error)
+
+func (f writerFunc) Write(p []byte) (int, error) { return f(p) }

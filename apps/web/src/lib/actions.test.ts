@@ -1,7 +1,7 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { QueryClient, type InfiniteData } from "@tanstack/react-query";
-import type { ConversationSummary, MessageDetail, MessageSummary, Page } from "@flaremail/api";
-import { showBatch, undoCategories, undoMoves, type BatchVars } from "./actions";
+import type { ConversationSummary, Folder, MessageDetail, MessageSummary, Page } from "@flaremail/api";
+import { deletesForever, removeAfterAsking, showBatch, undoCategories, undoMoves, type BatchVars } from "./actions";
 import { keys, type ListParams } from "./queries";
 
 const INBOX = 1;
@@ -211,5 +211,50 @@ describe("showBatch", () => {
       run({ ids: ["m1"], action: "copy", toFolderId: 5 });
       expect(list(INBOX)![0]).toBe(row);
     });
+  });
+});
+
+describe("removeAfterAsking", () => {
+  const trash = { id: 6, name: "Trash", role: "trash" } as Folder;
+  const inbox = { id: 1, name: "INBOX", role: "inbox" } as Folder;
+  const folders = [inbox, trash];
+  const setup = (answer: boolean) => {
+    const confirm = vi.fn(async (_options: { title: string }) => answer);
+    const remove = vi.fn(async (_ids: string[], _from?: Folder) => undefined);
+    const actions = { remove, deletesForever: (from: Folder | undefined) => deletesForever(folders, from) };
+    return { confirm, remove, run: (ids: string[], from: Folder | undefined) => removeAfterAsking(confirm, actions, ids, from) };
+  };
+
+  it("asks before deleting from Trash for good, and deletes nothing when not confirmed", async () => {
+    const { confirm, remove, run } = setup(false);
+    expect(await run(["m1", "m2"], trash)).toBe(false);
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "Delete these 2 messages forever?", danger: true }));
+    expect(remove).not.toHaveBeenCalled();
+  });
+
+  it("deletes once confirmed", async () => {
+    const { confirm, remove, run } = setup(true);
+    expect(await run(["m1"], trash)).toBe(true);
+    expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ title: "Delete this message forever?" }));
+    expect(remove).toHaveBeenCalledWith(["m1"], trash);
+  });
+
+  it("moves to Trash from elsewhere without asking", async () => {
+    const { confirm, remove, run } = setup(false);
+    expect(await run(["m1"], inbox)).toBe(true);
+    expect(confirm).not.toHaveBeenCalled();
+    expect(remove).toHaveBeenCalledWith(["m1"], inbox);
+  });
+});
+
+describe("deletesForever", () => {
+  const trash = { id: 6, role: "trash" } as Folder;
+  const inbox = { id: 1, role: "inbox" } as Folder;
+
+  it("is so from Trash, or anywhere in a mailbox without one", () => {
+    expect(deletesForever([inbox, trash], trash)).toBe(true);
+    expect(deletesForever([inbox, trash], inbox)).toBe(false);
+    expect(deletesForever([inbox, trash], undefined)).toBe(false);
+    expect(deletesForever([inbox], inbox)).toBe(true);
   });
 });

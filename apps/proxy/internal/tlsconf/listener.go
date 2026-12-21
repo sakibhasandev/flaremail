@@ -15,15 +15,6 @@ import (
 // goroutine ends with it.
 const HandshakeTimeout = 30 * time.Second
 
-// Listen listens for implicit-TLS connections on addr. See NewListener.
-func Listen(addr string, config *tls.Config, log *slog.Logger) (net.Listener, error) {
-	ln, err := net.Listen("tcp", addr)
-	if err != nil {
-		return nil, err
-	}
-	return NewListener(ln, config, HandshakeTimeout, log), nil
-}
-
 // NewListener returns a listener whose Accept hands out *tls.Conn
 // connections that have completed their handshake.
 //

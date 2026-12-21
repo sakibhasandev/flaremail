@@ -29,8 +29,9 @@ import (
 // one folder (INBOX, id 1) holding one message (UID 1). Set its fields
 // before start.
 type fakeWorker struct {
-	size int64            // message 1's size in the index
-	raw  http.HandlerFunc // message 1's raw bytes
+	size  int64            // message 1's size in the index
+	raw   http.HandlerFunc // message 1's raw bytes
+	flags string           // message 1's flags, as JSON
 	// uidsHook runs before each answer to GET .../folders/1/uids.
 	uidsHook func(r *http.Request)
 
@@ -47,6 +48,7 @@ func newFakeWorker() *fakeWorker {
 	return &fakeWorker{
 		size:          5,
 		raw:           func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, "hello") },
+		flags:         `["\\Seen"]`,
 		appended:      make(chan []byte, 8),
 		sockets:       make(chan *websocket.Conn, 8),
 		socketsClosed: make(chan struct{}, 8),
@@ -83,13 +85,17 @@ func (fw *fakeWorker) start(t *testing.T) string {
 		fmt.Fprint(w, `{"folder_id":1,"uid_validity":1,"uid_next":2,"highest_modseq":1,"total":1,"unseen":0,"first_unseen_uid":null,"uids":"1"}`)
 	})
 	mailbox.HandleFunc("GET /v1/mailboxes/mbx_1/messages", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprintf(w, `{"items":[{"id":"msg_1","folder_id":1,"uid":1,"modseq":1,"flags":["\\Seen"],"received_at":0,"date":null,"size":%d,"message_id":"","from":null,"to":[],"cc":[],"subject":""}],"next_cursor":null}`, fw.size)
+		fmt.Fprintf(w, `{"items":[{"id":"msg_1","folder_id":1,"uid":1,"modseq":1,"flags":%s,"received_at":0,"date":null,"size":%d,"message_id":"","from":null,"to":[],"cc":[],"subject":""}],"next_cursor":null}`, fw.flags, fw.size)
 	})
 	mailbox.HandleFunc("GET /v1/mailboxes/mbx_1/messages/msg_1/raw", func(w http.ResponseWriter, r *http.Request) { fw.raw(w, r) })
 	mailbox.HandleFunc("POST /v1/mailboxes/mbx_1/messages", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		fw.appended <- body
 		fmt.Fprint(w, `{"id":"msg_2","folder_id":1,"uid":2,"uid_validity":1,"modseq":2}`)
+	})
+	// Flag changes answer with message 1's flags as they are.
+	mailbox.HandleFunc("POST /v1/mailboxes/mbx_1/messages/batch", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprintf(w, `{"items":[{"id":"msg_1","folder_id":1,"uid":1,"modseq":2,"flags":%s,"new_id":null,"new_uid":null}],"modified":[],"dest_uid_validity":null,"modseq":2}`, fw.flags)
 	})
 	mailbox.HandleFunc("GET /v1/mailboxes/mbx_1/events", func(w http.ResponseWriter, r *http.Request) {
 		conn, err := websocket.Accept(w, r, nil)

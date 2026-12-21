@@ -50,7 +50,7 @@ import {
   viewLists,
   type ListParams,
 } from "../../../lib/queries";
-import { useMessageActions, type MessageActions } from "../../../lib/actions";
+import { useMessageActions, useRemoveMessages, type MessageActions } from "../../../lib/actions";
 import { listCounts, rowIds, rowIdsInFolder, rowStarred, rowUnread } from "../../../lib/conversations";
 import { displayName, findFolder, folderLabel, folderPathLabel, folderSlug, formatUsage, hasFlag, listDate, STARRED, viewQuery } from "../../../lib/format";
 import { useHotkeys } from "../../../lib/hotkeys";
@@ -404,24 +404,6 @@ function useSelection(messages: MessageSummary[]) {
 }
 
 type Selection = ReturnType<typeof useSelection>;
-
-/** Moves to Trash, or after asking deletes for good when `from` is Trash. Resolves false when not confirmed. */
-function useRemoveMessages(actions: MessageActions) {
-  const confirm = useConfirm();
-  return async (ids: string[], from: Folder | undefined) => {
-    if (from?.role === "trash") {
-      const ok = await confirm({
-        title: ids.length === 1 ? "Delete this message forever?" : `Delete ${ids.length} messages forever?`,
-        description: "This cannot be undone.",
-        confirmLabel: "Delete forever",
-        danger: true,
-      });
-      if (!ok) return false;
-    }
-    await actions.remove(ids, from);
-    return true;
-  };
-}
 
 type RemoveMessages = ReturnType<typeof useRemoveMessages>;
 

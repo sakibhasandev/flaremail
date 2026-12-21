@@ -1,8 +1,12 @@
 import { describe, expect, it } from "vitest";
-import { cleanCss, urlKind } from "./messageUrls";
+import { cleanCss, cssString, remoteViaWorker, urlKind } from "./messageUrls";
 
 const PAGE = "https://mail.example.com/mail/mb1/inbox/msg_1";
 const clean = (css: string) => cleanCss(css, PAGE).css;
+const REMOTE = "/v1/mailboxes/mb1/remote";
+/** Where the frame loads `url` from once remote content is allowed. */
+const via = (url: string) => `https://mail.example.com${REMOTE}?url=${encodeURIComponent(url)}`;
+const rewrite = (css: string) => cleanCss(css, PAGE, REMOTE);
 
 describe("urlKind", () => {
   it("lets a message's own parts and inline data through", () => {
@@ -170,6 +174,8 @@ ess/logout")`)).toBe("");
 
   it("is quick on pathological input", () => {
     const inputs = [
+      "a{b:url(https://cdn.example.net/x) ".repeat(20_000),
+      'a{b:image-set("https://cdn.example.net/x" 1x, '.repeat(20_000),
       "url(" + " ".repeat(200_000),
       "url(" + " ".repeat(200_000) + "x",
       "a{b:url(" + " (".repeat(100_000),
@@ -182,9 +188,87 @@ ess/logout")`)).toBe("");
       "u\\72l(".repeat(50_000),
     ];
     for (const css of inputs) {
-      const t = performance.now();
-      cleanCss(css, PAGE);
-      expect(performance.now() - t).toBeLessThan(500);
+      for (const remotePath of [undefined, REMOTE]) {
+        const t = performance.now();
+        cleanCss(css, PAGE, remotePath);
+        expect(performance.now() - t).toBeLessThan(500);
+      }
     }
+  });
+});
+
+describe("remoteViaWorker", () => {
+  it("reads the URL against the page, as the browser would, and passes it whole in the query", () => {
+    expect(remoteViaWorker("https://cdn.example.net/a.png?x=1&y=2#f", PAGE, REMOTE)).toBe(via("https://cdn.example.net/a.png?x=1&y=2#f"));
+    expect(remoteViaWorker(" //cdn.example.net/a b.png ", PAGE, REMOTE)).toBe(via("https://cdn.example.net/a%20b.png"));
+    expect(remoteViaWorker("http://CDN.example.net/a.png", PAGE, REMOTE)).toBe(via("http://cdn.example.net/a.png"));
+    expect(remoteViaWorker("https://cdn.example.net/a.png", PAGE, REMOTE)).toBe(
+      "https://mail.example.com/v1/mailboxes/mb1/remote?url=https%3A%2F%2Fcdn.example.net%2Fa.png",
+    );
+  });
+});
+
+describe("cssString", () => {
+  it("escapes what would end the string or the line", () => {
+    expect(cssString("https://a.example/x")).toBe(`"https://a.example/x"`);
+    expect(cssString(`a"b\\c`)).toBe(`"a\\"b\\\\c"`);
+    expect(cssString("a\nb\x7f")).toBe(`"a\\a b\\7f "`);
+  });
+});
+
+describe("cleanCss with remote content allowed", () => {
+  const png = "https://cdn.example.net/a.png";
+
+  it("loads a remote url() through the Worker, quoted or not, written in any case", () => {
+    expect(rewrite(`a { background: url(${png}) no-repeat }`)).toEqual({ css: `a { background: url("${via(png)}") no-repeat }`, remote: true });
+    expect(rewrite(`a { background: url( '${png}' ) }`).css).toBe(`a { background: url( "${via(png)}" ) }`);
+    expect(rewrite(`background: URL(//cdn.example.net/a.png)`).css).toBe(`background: url("${via(png)}")`);
+    expect(rewrite(`background: u\\72l(${png})`).css).toBe(`background: url("${via(png)}")`);
+    expect(rewrite(`background: url(https://cdn\\2e example.net/a\\).png)`).css).toBe(`background: url("${via("https://cdn.example.net/a).png")}")`);
+  });
+
+  it("loads the strings of image-set() and the like through the Worker, but not their type()", () => {
+    expect(rewrite(`b: image-set("${png}" type("image/png") 1x, url(${png}) 2x)`).css).toBe(
+      `b: image-set("${via(png)}" type("image/png") 1x, url("${via(png)}") 2x)`,
+    );
+    expect(rewrite(`b: -webkit-cross-fade('${png}', "data:image/png;base64,AAAA", 50%)`).css).toBe(
+      `b: -webkit-cross-fade("${via(png)}", "data:image/png;base64,AAAA", 50%)`,
+    );
+  });
+
+  it("still drops what refers to this site, and keeps what loads nothing", () => {
+    expect(rewrite(`a { b: url(${png}) url(/logout) } c { d: url(${png}) }`).css).toBe(`a {} c { d: url("${via(png)}") }`);
+    expect(rewrite(`a { b: url(data:image/png;base64,AAAA) }`)).toEqual({ css: "a { b: url(data:image/png;base64,AAAA) }", remote: false });
+    expect(rewrite(`a[href="url(${png})"] { color: red } /* url(${png}) */`).css).toBe(`a[href="url(${png})"] { color: red } /* url(${png}) */`);
+  });
+
+  it("keeps the rest of a style attribute or block around a rewritten URL", () => {
+    expect(rewrite(`color: red; background: url(${png}); margin: 0`).css).toBe(`color: red; background: url("${via(png)}"); margin: 0`);
+    expect(rewrite(`@media (min-width: 1px) { a { b: url(${png}) } } c { d: e }`).css).toBe(
+      `@media (min-width: 1px) { a { b: url("${via(png)}") } } c { d: e }`,
+    );
+    expect(rewrite(`a { b: url(${png}) ; c: d } } e { f: url(${png}) }`).css).toBe(`a { b: url("${via(png)}") ; c: d } } e { f: url("${via(png)}") }`);
+  });
+
+  it("leaves fonts in @font-face to load directly", () => {
+    const font = "@font-face { font-family: x; src: url(https://fonts.example.net/x.woff2) format('woff2') }";
+    expect(rewrite(font)).toEqual({ css: font, remote: true });
+    expect(rewrite(`@FONT-FACE{src:url("https://fonts.example.net/x.woff2")}`).css).toBe(`@FONT-FACE{src:url("https://fonts.example.net/x.woff2")}`);
+    const nested = `@media screen { @font-face { src: url(https://fonts.example.net/x.woff2) } a { b: url(${png}) } }`;
+    expect(rewrite(nested).css).toBe(`@media screen { @font-face { src: url(https://fonts.example.net/x.woff2) } a { b: url("${via(png)}") } }`);
+    // Only a rule whose prelude starts with @font-face is one, as the browser reads it.
+    expect(rewrite(`a @font-face { b: url(${png}) }`).css).toBe(`a @font-face { b: url("${via(png)}") }`);
+    expect(rewrite(`@font-face { src: url(/x.woff2) }`).css).toBe("@font-face {}");
+  });
+
+  it("does not rewrite a string a line break cut short, which loads nothing", () => {
+    expect(rewrite(`a { b: image-set("${png}\n 1x) }`).css).toBe(`a { b: image-set("${png}\n 1x) }`);
+  });
+
+  it("puts the URL in a string that cannot end early", () => {
+    // The CSS string decodes to https://cdn.example.net/a"b\c);d
+    const css = rewrite(`a { b: url("https://cdn.example.net/a\\"b\\\\c);d") }`).css;
+    expect(css).toBe(`a { b: url("${via(new URL('https://cdn.example.net/a"b\\c);d').href)}") }`);
+    expect(css).not.toContain(`"b`);
   });
 });

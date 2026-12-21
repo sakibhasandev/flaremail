@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -153,5 +154,51 @@ func TestErrorWithoutJSON(t *testing.T) {
 	}
 	if _, err := NewClient("mailapi.example.com"); err == nil {
 		t.Error("a URL without scheme should be refused")
+	}
+}
+
+// The Worker always answers errors with its JSON body. A 4xx without one
+// comes from something in front of it, such as a WAF rule, and must not
+// pass for the Worker refusing the login.
+func TestErrorsInFrontOfTheWorker(t *testing.T) {
+	cases := []struct {
+		status       int
+		body         string
+		code         string
+		intercepted  bool
+		unauthorized bool
+	}{
+		{403, "<html>Sorry, you have been blocked</html>", CodeIntercepted, true, false},
+		{401, "Unauthorized", CodeIntercepted, true, false},
+		{400, "", CodeIntercepted, true, false},
+		{404, "Not Found", CodeIntercepted, true, false},
+		{409, "", CodeIntercepted, true, false},
+		{413, "<html>Too large</html>", "payload_too_large", false, false},
+		{429, "<html>Rate limited</html>", "rate_limited", false, false},
+		{503, "", "internal", false, false},
+		// The Worker's own answers keep their codes.
+		{403, `{"error":{"code":"forbidden","message":"Mailbox disabled."}}`, "forbidden", false, false},
+		{401, `{"error":{"code":"unauthorized","message":"Invalid address or app password."}}`, "unauthorized", false, true},
+		{400, `{"error":{"code":"bad_request","message":"Invalid address."}}`, "bad_request", false, false},
+	}
+	for _, c := range cases {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cf-Ray", "8f00000000000000-AMS")
+			w.WriteHeader(c.status)
+			fmt.Fprint(w, c.body)
+		}))
+		cl, _ := NewClient(srv.URL)
+		_, err := cl.Login(context.Background(), "a@example.com", "x", "", "imap")
+		srv.Close()
+		status, intercepted := Intercepted(err)
+		if Code(err) != c.code || intercepted != c.intercepted || IsUnauthorized(err) != c.unauthorized {
+			t.Errorf("%d %q: code %q, intercepted %v, unauthorized %v", c.status, c.body, Code(err), intercepted, IsUnauthorized(err))
+		}
+		if intercepted && (status != c.status || !strings.Contains(err.Error(), "Ray ID 8f00000000000000-AMS")) {
+			t.Errorf("%d: status %d, error %q", c.status, status, err)
+		}
+	}
+	if _, ok := Intercepted(errors.New("connection refused")); ok {
+		t.Error("a network error is not an intercepted answer")
 	}
 }

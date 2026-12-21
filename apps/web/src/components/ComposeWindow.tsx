@@ -4,7 +4,7 @@ import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-quer
 import { FileText, Paperclip, Maximize2, Minimize2, Minus, Type, Link2, ImagePlus, Smile, PenLine, Sparkles, Trash2, X } from "./icons";
 import type { AppendResult, AssistAction, AssistResult, Mailbox, MessageDetail, SaveDraftRequest, SendRequest, SendResult } from "@flaremail/api";
 import { MAX_RECIPIENTS } from "@flaremail/api";
-import { api, errorMessage } from "../lib/api";
+import { api, ApiError, errorMessage, outcomeUnknown } from "../lib/api";
 import { aiSettingsQuery, keys, mbPath, meQuery, messageQuery } from "../lib/queries";
 import {
   draftState,
@@ -169,10 +169,20 @@ function ComposeForm({
   const saving = useRef<Promise<void> | null>(null);
   const saveTimer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const idempotencyKey = useRef(crypto.randomUUID());
+  /** Set once a send may have gone out with no answer to say so; its key is kept from then on. */
+  const mayHaveSent = useRef(false);
+  /** The form as it is now, ahead of the render that shows it, for a save or send that starts before that render. */
   const stateRef = useRef(state);
-  stateRef.current = state;
   /** Set once the message is sent or discarded, so leaving does not save it as a draft again. */
   const sentRef = useRef(false);
+  /** Set while the message is sent: the send carries the form and deletes its draft, so no draft is saved meanwhile. */
+  const sendingRef = useRef(false);
+  /** Set once the window has closed, after its last save: a file read that finishes later saves nothing. */
+  const closedRef = useRef(false);
+  /** Files being read to attach; a send waits for them, so they go with it. */
+  const reading = useRef(new Set<Promise<unknown>>());
+  /** Where focus was when sending made the form read-only, to put it back should the send fail. */
+  const focusAfterSend = useRef<HTMLElement | null>(null);
   const qc = useQueryClient();
   const toast = useToast();
   const confirm = useConfirm();
@@ -252,19 +262,26 @@ function ComposeForm({
   );
 
   const set = <K extends keyof ComposeState>(key: K, value: ComposeState[K]) => {
-    setState((s) => ({ ...s, [key]: value }));
+    stateRef.current = { ...stateRef.current, [key]: value };
+    setState(stateRef.current);
     dirty.current = true;
     setError(null);
+    scheduleSave();
+  };
+
+  /** Saves the draft a moment after the last change, unless the window is closed or the message sent or discarded. */
+  const scheduleSave = () => {
     clearTimeout(saveTimer.current);
-    saveTimer.current = setTimeout(() => void saveDraft(), 2500);
+    if (!closedRef.current && !sentRef.current) saveTimer.current = setTimeout(() => void saveDraft(), 2500);
   };
 
   const saveDraft = useCallback(async (): Promise<void> => {
-    if (saving.current) {
-      await saving.current;
-      if (!dirty.current) return;
-    }
-    if (!dirty.current) return;
+    // The window's last save starts as it closes; nothing is saved after.
+    if (closedRef.current) return;
+    if (saving.current) await saving.current;
+    // A draft saved while sending would outlive the send, which deletes only the draft it
+    // carried; changes made meanwhile are saved should the send fail (see `send`).
+    if (!dirty.current || sendingRef.current || sentRef.current) return;
     dirty.current = false;
     setDraftStatus("saving");
     const req: SaveDraftRequest = { ...requestBody(stateRef.current, mailbox.display_name), replace_id: draftId.current };
@@ -286,18 +303,29 @@ function ComposeForm({
 
   // Save on leaving the page with unsaved changes.
   useEffect(() => {
+    closedRef.current = false;
     const onUnload = (e: BeforeUnloadEvent) => {
-      if (dirty.current || saving.current) e.preventDefault();
+      if (dirty.current || saving.current || sendingRef.current) e.preventDefault();
     };
     window.addEventListener("beforeunload", onUnload);
     return () => {
       window.removeEventListener("beforeunload", onUnload);
       clearTimeout(saveTimer.current);
-      if (dirty.current && !sentRef.current) void saveDraft();
+      if (dirty.current && !sentRef.current && !sendingRef.current) void saveDraft();
+      closedRef.current = true;
     };
   }, [saveDraft]);
 
+  // Sending makes the form read-only, which takes focus from it; a failed send puts it back.
+  useEffect(() => {
+    if (sending) return;
+    const el = focusAfterSend.current;
+    focusAfterSend.current = null;
+    if (el?.isConnected && (document.activeElement === null || document.activeElement === document.body)) el.focus();
+  }, [sending]);
+
   const send = async () => {
+    if (sendingRef.current || sentRef.current) return;
     const to = parseAddressInput(state.to);
     const cc = parseAddressInput(state.cc);
     const bcc = parseAddressInput(state.bcc);
@@ -307,15 +335,21 @@ function ComposeForm({
     if (count === 0) return setError("Add at least one recipient.");
     if (count > MAX_RECIPIENTS) return setError(`A message can have at most ${MAX_RECIPIENTS} recipients.`);
     if (!state.subject.trim() && !(await confirm({ title: "Send without a subject?", confirmLabel: "Send" }))) return;
+    if (sendingRef.current || sentRef.current) return;
+    focusAfterSend.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    sendingRef.current = true;
     setSending(true);
     setError(null);
     clearTimeout(saveTimer.current);
+    await Promise.allSettled(reading.current);
     if (saving.current) await saving.current;
+    // The form as it is now, with files that were still being read; it is read-only until the send ends.
+    const s = stateRef.current;
     const req: SendRequest = {
-      ...requestBody(state, mailbox.display_name),
+      ...requestBody(s, mailbox.display_name),
       draft_id: draftId.current,
-      reply_to_message_id: state.replyToMessageId,
-      forwarded: state.forwarded,
+      reply_to_message_id: s.replyToMessageId,
+      forwarded: s.forwarded,
     };
     try {
       const res = await api<SendResult>(`${base}/send`, {
@@ -337,9 +371,17 @@ function ComposeForm({
       leave();
     } catch (err) {
       // A refused send can be retried after changes; a new key keeps it from replaying the refusal.
-      idempotencyKey.current = crypto.randomUUID();
-      setError(errorMessage(err));
+      // One that may have gone out all the same (the connection dropped, the server failed, or it
+      // is still at work) keeps its key, so trying again answers with what became of it rather
+      // than send it twice. So does any refused after it: the server checks a request before its
+      // key, so a refusal then says nothing of whether the earlier one went out.
+      if (outcomeUnknown(err)) mayHaveSent.current = true;
+      else if (!mayHaveSent.current) idempotencyKey.current = crypto.randomUUID();
+      sendingRef.current = false;
+      setError(err instanceof ApiError && err.status === 409 ? "This message is still being sent. Wait a moment before trying again." : errorMessage(err));
       setSending(false);
+      // Changes not yet saved, made before Send or by a file read that finished during it, are saved as before.
+      if (dirty.current) scheduleSave();
     }
   };
 
@@ -356,13 +398,24 @@ function ComposeForm({
   };
 
   const addFiles = async (files: FileList | File[], inline = false) => {
+    // Files dropped while sending would not go with the message.
+    if (sendingRef.current || sentRef.current) return;
     const list = [...files];
-    const total = state.attachments.reduce((n, a) => n + a.size, 0) + list.reduce((n, f) => n + f.size, 0);
+    const total = stateRef.current.attachments.reduce((n, a) => n + a.size, 0) + list.reduce((n, f) => n + f.size, 0);
     if (total > MAX_ATTACHMENT_BYTES) {
       setError(`Attachments can total at most ${formatBytes(MAX_ATTACHMENT_BYTES)}.`);
       return;
     }
-    const added = await Promise.all(list.map(fileToAttachment));
+    const read = Promise.all(list.map(fileToAttachment));
+    reading.current.add(read);
+    let added: ComposeAttachment[];
+    try {
+      added = await read;
+    } finally {
+      reading.current.delete(read);
+    }
+    // Closed, or sent or discarded, while the files were read.
+    if (closedRef.current || sentRef.current) return;
     if (inline) {
       for (const a of added) {
         if (!/^image\/(png|jpeg|gif|webp)$/i.test(a.content_type)) continue;
@@ -377,7 +430,7 @@ function ComposeForm({
   const removeAttachment = (a: ComposeAttachment) =>
     set(
       "attachments",
-      state.attachments.filter((x) => x.key !== a.key),
+      stateRef.current.attachments.filter((x) => x.key !== a.key),
     );
 
   const row = "flex items-center gap-2 border-b border-line px-4";
@@ -409,7 +462,7 @@ function ComposeForm({
       onDragOver={(e) => {
         if (e.dataTransfer.types.includes("Files")) {
           e.preventDefault();
-          setDragging(true);
+          if (!sending) setDragging(true);
         }
       }}
       onDragLeave={() => setDragging(false)}
@@ -437,7 +490,8 @@ function ComposeForm({
         sending={sending}
         onClose={() => void saveDraft().then(() => { if (!dirty.current) leave(); else setMode("dock"); })}
       />
-      <div className="scroll-pane flex min-h-0 flex-1 flex-col">
+      {/* Read-only while sending: what is sent is what the form held when Send was pressed. */}
+      <div className="scroll-pane flex min-h-0 flex-1 flex-col" inert={sending}>
         {mailbox.addresses.length > 1 && <div className={row}>
           <span className={label}>From</span>
           <Select
@@ -479,74 +533,76 @@ function ComposeForm({
           {error}
         </div>
       )}
-      <div ref={setToolbar} className="mx-3 shrink-0 overflow-x-auto" />
+      <div ref={setToolbar} className="mx-3 shrink-0 overflow-x-auto" inert={sending} />
       <div className="relative flex flex-wrap items-center gap-1 px-3 py-3">
         <Tip label="Send (Ctrl+Enter)" side="top">
           <Button className="rounded-full px-5" variant="primary" busy={sending} onClick={() => void send()}>
             Send
           </Button>
         </Tip>
-        <input
-          ref={fileRef}
-          type="file"
-          multiple
-          hidden
-          onChange={(e) => {
-            if (e.target.files?.length) void addFiles(e.target.files);
-            e.target.value = "";
-          }}
-        />
-        <IconButton label="Formatting options" render={<Toggle pressed={formatting} onPressedChange={setFormatting} />}><Type className="size-4" /></IconButton>
-        <IconButton label="Attach files" onClick={() => fileRef.current?.click()}>
-          <Paperclip className="size-4" />
-        </IconButton>
-        <IconButton label="Insert link" onMouseDown={(e) => e.preventDefault()} onClick={() => editorRef.current?.link()}><Link2 className="size-4" /></IconButton>
-        <Popover.Root open={emoji} onOpenChange={setEmoji}>
-          {/* The mouse leaves focus, and the selection, in the editor. */}
-          <IconButton label="Insert emoji" render={<Popover.Trigger />} onMouseDown={(e) => e.preventDefault()}><Smile className="size-4" /></IconButton>
-          <Popover.Portal>
-            <Popover.Positioner side="top" align="start" sideOffset={6} className="z-50">
-              <Popover.Popup
-                ref={emojiPopup}
-                aria-label="Choose emoji"
-                // From the keyboard, focus goes to the first emoji; from the mouse, it stays in the editor.
-                initialFocus={(type) => type === "keyboard"}
-                // Back to the button only if focus is still in the picker; after a pick it is in the editor.
-                finalFocus={() => emojiPopup.current?.contains(document.activeElement) ?? false}
-                className="theme-light flex rounded-xl border border-line bg-surface p-1 shadow-md outline-none transition-opacity duration-100 data-starting-style:opacity-0 data-ending-style:opacity-0"
-              >
-                {EMOJI.map((item) => (
-                  <PlainButton
-                    key={item}
-                    className="rounded p-2 hover:bg-hover"
-                    onMouseDown={(e) => e.preventDefault()}
-                    onClick={() => {
-                      editorRef.current?.insertText(item);
-                      setEmoji(false);
-                    }}
-                  >
-                    {item}
-                  </PlainButton>
-                ))}
-              </Popover.Popup>
-            </Popover.Positioner>
-          </Popover.Portal>
-        </Popover.Root>
-        <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden ref={photoRef} onChange={(e) => { if (e.target.files) void addFiles(e.target.files, true); e.target.value = ""; }} />
-        <IconButton label="Insert photos" onClick={() => photoRef.current?.click()}><ImagePlus className="size-4" /></IconButton>
-        <IconButton label="Insert signature" onMouseDown={(e) => e.preventDefault()} onClick={() => editorRef.current?.insertText(`\n—\n${mailbox.display_name}\n${state.from}`)}><PenLine className="size-4" /></IconButton>
-        {ai.data?.writing_help && <HelpMeWrite assisting={assisting} onAssist={(action) => void assist(action)} />}
-        <div className="flex-1" />
-        <IconButton
-          label="Discard"
-          onClick={async () => {
-            if (!htmlToPlain(state.html).trim() && !state.to && !state.subject) return void discard();
-            const ok = await confirm({ title: "Discard this message?", description: "Its draft is deleted too.", confirmLabel: "Discard", danger: true });
-            if (ok) void discard();
-          }}
-        >
-          <Trash2 className="size-4" />
-        </IconButton>
+        <div className="contents" inert={sending}>
+          <input
+            ref={fileRef}
+            type="file"
+            multiple
+            hidden
+            onChange={(e) => {
+              if (e.target.files?.length) void addFiles(e.target.files);
+              e.target.value = "";
+            }}
+          />
+          <IconButton label="Formatting options" render={<Toggle pressed={formatting} onPressedChange={setFormatting} />}><Type className="size-4" /></IconButton>
+          <IconButton label="Attach files" onClick={() => fileRef.current?.click()}>
+            <Paperclip className="size-4" />
+          </IconButton>
+          <IconButton label="Insert link" onMouseDown={(e) => e.preventDefault()} onClick={() => editorRef.current?.link()}><Link2 className="size-4" /></IconButton>
+          <Popover.Root open={emoji} onOpenChange={setEmoji}>
+            {/* The mouse leaves focus, and the selection, in the editor. */}
+            <IconButton label="Insert emoji" render={<Popover.Trigger />} onMouseDown={(e) => e.preventDefault()}><Smile className="size-4" /></IconButton>
+            <Popover.Portal>
+              <Popover.Positioner side="top" align="start" sideOffset={6} className="z-50">
+                <Popover.Popup
+                  ref={emojiPopup}
+                  aria-label="Choose emoji"
+                  // From the keyboard, focus goes to the first emoji; from the mouse, it stays in the editor.
+                  initialFocus={(type) => type === "keyboard"}
+                  // Back to the button only if focus is still in the picker; after a pick it is in the editor.
+                  finalFocus={() => emojiPopup.current?.contains(document.activeElement) ?? false}
+                  className="theme-light flex rounded-xl border border-line bg-surface p-1 shadow-md outline-none transition-opacity duration-100 data-starting-style:opacity-0 data-ending-style:opacity-0"
+                >
+                  {EMOJI.map((item) => (
+                    <PlainButton
+                      key={item}
+                      className="rounded p-2 hover:bg-hover"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        editorRef.current?.insertText(item);
+                        setEmoji(false);
+                      }}
+                    >
+                      {item}
+                    </PlainButton>
+                  ))}
+                </Popover.Popup>
+              </Popover.Positioner>
+            </Popover.Portal>
+          </Popover.Root>
+          <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden ref={photoRef} onChange={(e) => { if (e.target.files) void addFiles(e.target.files, true); e.target.value = ""; }} />
+          <IconButton label="Insert photos" onClick={() => photoRef.current?.click()}><ImagePlus className="size-4" /></IconButton>
+          <IconButton label="Insert signature" onMouseDown={(e) => e.preventDefault()} onClick={() => editorRef.current?.insertText(`\n—\n${mailbox.display_name}\n${state.from}`)}><PenLine className="size-4" /></IconButton>
+          {ai.data?.writing_help && <HelpMeWrite assisting={assisting} onAssist={(action) => void assist(action)} />}
+          <div className="flex-1" />
+          <IconButton
+            label="Discard"
+            onClick={async () => {
+              if (!htmlToPlain(state.html).trim() && !state.to && !state.subject) return void discard();
+              const ok = await confirm({ title: "Discard this message?", description: "Its draft is deleted too.", confirmLabel: "Discard", danger: true });
+              if (ok) void discard();
+            }}
+          >
+            <Trash2 className="size-4" />
+          </IconButton>
+        </div>
       </div>
       {dragging && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center bg-surface/80 text-sm font-medium text-accent">

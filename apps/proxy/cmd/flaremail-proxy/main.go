@@ -20,6 +20,7 @@ import (
 
 	"github.com/flaremail/flaremail/apps/proxy/internal/api"
 	"github.com/flaremail/flaremail/apps/proxy/internal/config"
+	"github.com/flaremail/flaremail/apps/proxy/internal/connlimit"
 	"github.com/flaremail/flaremail/apps/proxy/internal/imapbackend"
 	"github.com/flaremail/flaremail/apps/proxy/internal/pop3"
 	"github.com/flaremail/flaremail/apps/proxy/internal/smtpbackend"
@@ -82,8 +83,22 @@ func run() error {
 			}
 		}()
 	}
+	// One cap covers all the mail listeners. It counts raw TCP connections,
+	// so a client stalling the TLS handshake counts too.
+	limiter := connlimit.New(cfg.MaxConns, cfg.MaxConnsPerIP, log)
+	listenMail := func(addr string) (net.Listener, error) {
+		ln, err := net.Listen("tcp", addr)
+		if err != nil {
+			return nil, err
+		}
+		return limiter.Listener(ln), nil
+	}
 	listenTLS := func(addr string) (net.Listener, error) {
-		return tlsconf.Listen(addr, tlsConfig, log)
+		ln, err := listenMail(addr)
+		if err != nil {
+			return nil, err
+		}
+		return tlsconf.NewListener(ln, tlsConfig, tlsconf.HandshakeTimeout, log), nil
 	}
 
 	// Port 80 tells flaremail which version runs, so that it can offer
@@ -135,14 +150,15 @@ func run() error {
 			serve("smtps", cfg.SMTPS, ln, srv.Serve)
 		}
 		if cfg.Submission != "" {
-			ln, err := net.Listen("tcp", cfg.Submission)
+			ln, err := listenMail(cfg.Submission)
 			if err != nil {
 				return fmt.Errorf("submission listener: %w", err)
 			}
 			serve("submission (STARTTLS)", cfg.Submission, ln, srv.Serve)
 		}
 	}
-	log.Info("flaremail proxy started", "version", version, "hostname", cfg.Hostname, "api", client.BaseURL())
+	log.Info("flaremail proxy started", "version", version, "hostname", cfg.Hostname, "api", client.BaseURL(),
+		"max_connections", cfg.MaxConns, "max_connections_per_ip", cfg.MaxConnsPerIP)
 
 	var result error
 	select {

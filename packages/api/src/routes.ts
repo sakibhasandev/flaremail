@@ -431,12 +431,27 @@ export const API_ROUTES: readonly RouteDoc[] = [
     tag: "Messages",
     summary: "Get the raw message",
     description:
-      "The message as stored, byte for byte. Supports `Range: bytes=a-b`, answered with `206 Partial Content`: with the byte offsets in a `MimePart` (from `fields=structure`), a client can fetch one part.",
+      "The message as stored, byte for byte. Supports one range, `Range: bytes=a-b`, `bytes=a-` or `bytes=-n`, answered with `206 Partial Content`: with the byte offsets in a `MimePart` (from `fields=structure`), a client can fetch one part. A range that starts past the end gets `416`; any other `Range`, such as several ranges, is ignored and the whole message sent.",
     access: "read",
     params: MESSAGE_ID,
     headers: [{ name: "Range", type: "string", description: "`bytes=a-b` for part of the message, such as one MIME part." }],
     response: { contentType: "message/rfc822", description: "The message." },
-    others: [{ status: 206, contentType: "message/rfc822", description: "The bytes asked for with `Range`." }],
+    others: [
+      { status: 206, contentType: "message/rfc822", description: "The bytes asked for with `Range`." },
+      { status: 416, description: "The range starts past the end of the message." },
+    ],
+  },
+  {
+    method: "GET",
+    path: "/v1/mailboxes/:mailbox/remote",
+    tag: "Messages",
+    summary: "Load a message's remote image",
+    description:
+      "For the web inbox only: an image that a message links to, fetched by the Worker, which follows its redirects without the reader's cookies and does not pass on the reader's IP address. Anything but an image, a URL on this install's own hosts, or more than 25 MiB is refused with an empty answer. `404` on other hostnames.",
+    access: "read",
+    query: [{ name: "url", type: "string", description: "The http or https URL from the message.", required: true }],
+    response: { contentType: "image/*", description: "The image, with the type the remote server gave it." },
+    internal: true,
   },
   {
     method: "GET",

@@ -3,7 +3,7 @@
 // being typed, who matches it, and the field once a suggestion is picked.
 
 import { contactMatches, type Contact, type EmailAddress } from "@flaremail/api";
-import { formatAddress, parseAddressInput } from "./format";
+import { formatAddress, parseAddressInput, recipientSeparators } from "./format";
 
 /** Where one recipient in a field starts and ends, and its text. */
 interface RecipientSpan {
@@ -16,19 +16,11 @@ interface RecipientSpan {
 export function recipientAt(value: string, caret: number): RecipientSpan {
   let start = 0;
   let end = value.length;
-  let quoted = false;
-  let angle = false;
-  for (let i = 0; i < value.length; i++) {
-    const ch = value[i];
-    if (ch === '"') quoted = !quoted;
-    else if (ch === "<" && !quoted) angle = true;
-    else if (ch === ">" && !quoted) angle = false;
-    else if ((ch === "," || ch === ";" || ch === "\n") && !quoted && !angle) {
-      if (i < caret) start = i + 1;
-      else {
-        end = i;
-        break;
-      }
+  for (const at of recipientSeparators(value)) {
+    if (at < caret) start = at + 1;
+    else {
+      end = at;
+      break;
     }
   }
   return { start, end, text: value.slice(start, end) };

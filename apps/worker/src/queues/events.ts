@@ -2,11 +2,11 @@
 // spam filter's examples, and keeping search by meaning's indexes up to date.
 
 import type { WebhookEvent } from "@flaremail/api";
-import type { AppEnv } from "../env";
+import { mailboxStub, type AppEnv } from "../env";
 import { embedSpamExamples } from "../ai/examples";
 import { dropSearchIndex, indexMailbox } from "../ai/meaning";
 import { db } from "../directory/db";
-import { getWebhook, matchingWebhooks, type WebhookRow } from "../directory/directory";
+import { getMailbox, getWebhook, matchingWebhooks, type WebhookRow } from "../directory/directory";
 import { hmacSha256Hex } from "../lib/crypto";
 
 export type EventsMessage =
@@ -57,7 +57,14 @@ async function deliverWebhook(webhook: WebhookRow, event: WebhookEvent, attempt:
   }
 }
 
+/**
+ * Deletes a deleted mailbox's object and its stored messages, a part at a time; true while
+ * there is more. Deleting a mailbox queues this before it starts, so that this finishes the
+ * work if that request stops part way, and a mailbox still in the directory is left alone.
+ */
 async function purgeMailbox(env: AppEnv, mailboxId: string): Promise<boolean> {
+  if (await getMailbox(db(env), mailboxId)) return false;
+  await mailboxStub(env, mailboxId).destroy();
   const list = await env.MESSAGES.list({ prefix: `mailboxes/${mailboxId}/`, limit: 1000 });
   if (list.objects.length) await env.MESSAGES.delete(list.objects.map((o) => o.key));
   return list.truncated;

@@ -20,7 +20,11 @@ interface FlagColumns {
   keywords: string;
 }
 
-const KEYWORD = /^[^\s(){%*"\\\]\x00-\x1f\x7f]{1,64}$/;
+/**
+ * A keyword is an IMAP atom (RFC 3501, 9): printable ASCII without the characters IMAP
+ * gives a meaning. Mail apps see keywords through the proxy, which cannot write others.
+ */
+const KEYWORD = /^[^\s(){%*"\\\]\x00-\x1f\x7f-\uffff]{1,64}$/;
 const MAX_KEYWORDS = 64;
 
 /** Normalizes a flag: system flags get their canonical case; invalid flags are refused. */

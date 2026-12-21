@@ -159,6 +159,26 @@ interface Stored {
   item: ImportItem;
 }
 
+/**
+ * The FETCH answers for the UIDs a window asked about, one per UID, in UID order. A server
+ * may add answers for other messages, such as a flag change on mail that just arrived
+ * (RFC 3501, 7.4.2); importing one of those would move the folder's position past the
+ * messages between, which would then never be read. When a UID has two answers, the
+ * fuller one is kept.
+ */
+export function windowAnswers(metas: FetchedMessage[], window: number[]): FetchedMessage[] {
+  const asked = new Set(window);
+  const known = (m: FetchedMessage) =>
+    [m.size, m.internal_date, m.message_id, m.gmail_message_id, m.gmail_labels].filter((v) => v !== null && v !== undefined).length;
+  const byUid = new Map<number, FetchedMessage>();
+  for (const m of metas) {
+    if (!asked.has(m.uid)) continue;
+    const seen = byUid.get(m.uid);
+    if (!seen || known(m) > known(seen)) byUid.set(m.uid, m);
+  }
+  return [...byUid.values()].sort((a, b) => a.uid - b.uid);
+}
+
 /** Records how storing each message went, and returns the R2 keys of those not stored. */
 function settle(stored: Stored[], results: (ImportItemResult | null)[]): string[] {
   const unused: string[] = [];
@@ -216,7 +236,7 @@ class ImportRun {
    * it has, and downloads the rest in groups. False when the budget ran out first.
    */
   private async importWindow(folder: SourceFolder, window: number[]): Promise<boolean> {
-    const metas = (await this.deps.client.fetch(formatUidSet(window), { messageId: true })).sort((a, b) => a.uid - b.uid);
+    const metas = windowAnswers(await this.deps.client.fetch(formatUidSet(window), { messageId: true }), window);
     const entries = metas.map((meta) => newEntry(this.state, folder, meta));
     const existing = entries.length ? await this.deps.mailbox.importExisting(entries.map((e) => e.candidate)) : [];
 
@@ -276,9 +296,15 @@ class ImportRun {
     const wanted = group.filter((e) => e.download);
     const bodies = await this.download(wanted);
     const stored: Stored[] = [];
-    for (const e of wanted) {
-      const s = await this.prepare(folder, e, bodies.get(e.meta.uid));
-      if (s) stored.push(s);
+    try {
+      for (const e of wanted) {
+        const s = await this.prepare(folder, e, bodies.get(e.meta.uid));
+        if (s) stored.push(s);
+      }
+    } catch (err) {
+      // R2 refused a write: what this group already wrote is not kept, and the run is tried again later.
+      if (stored.length) await this.deps.deleteRaw(stored.map((s) => s.item.r2_key)).catch(() => undefined);
+      throw err;
     }
     const results = stored.length ? await this.store(folder, stored) : [];
     const unused = settle(stored, results);
@@ -312,27 +338,30 @@ class ImportRun {
       return null;
     }
     this.bytes += raw.length;
+    let parsed: Awaited<ReturnType<typeof indexMessage>>;
     try {
-      const { index, search } = await indexMessage(raw);
-      const r2Key = await this.deps.putRaw(raw);
-      return {
-        entry: e,
-        item: {
-          r2_key: r2Key,
-          size: raw.length,
-          received_at: e.meta.internal_date ?? index.date ?? this.deps.now(),
-          index,
-          search,
-          key: e.candidate.key,
-          folder: e.candidate.folder,
-          flags: e.flags,
-        },
-      };
+      parsed = await indexMessage(raw);
     } catch (err) {
       console.warn("import: could not read a message", folder.display, e.meta.uid, err);
       e.outcome = "skipped";
       return null;
     }
+    // Not caught: when R2 fails, the message is not to blame and must not be passed over.
+    const r2Key = await this.deps.putRaw(raw);
+    const { index, search } = parsed;
+    return {
+      entry: e,
+      item: {
+        r2_key: r2Key,
+        size: raw.length,
+        received_at: e.meta.internal_date ?? index.date ?? this.deps.now(),
+        index,
+        search,
+        key: e.candidate.key,
+        folder: e.candidate.folder,
+        flags: e.flags,
+      },
+    };
   }
 
   /**

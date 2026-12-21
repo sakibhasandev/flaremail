@@ -7,7 +7,7 @@ import { api } from "./api";
 import { keys, mbPath, type ListParams } from "./queries";
 import { rowIds } from "./conversations";
 import { folderPathLabel } from "./format";
-import { useToast } from "../components/ui";
+import { useConfirm, useToast } from "../components/ui";
 import { CATEGORY_META } from "../components/categories";
 
 type ListData = InfiniteData<Page<MessageSummary>> | MessageSummary[];
@@ -176,6 +176,12 @@ export function undoCategories(items: Pick<BatchItem, "id" | "previous_category"
 
 export type MessageActions = ReturnType<typeof useMessageActions>;
 
+/** Whether deleting from `from` deletes for good: from Trash, or in a mailbox without one. */
+export function deletesForever(folders: Folder[] | undefined, from: Folder | undefined): boolean {
+  const trash = folders?.find((f) => f.role === "trash");
+  return !trash || from?.id === trash.id;
+}
+
 /** Convenience wrappers over `useBatch` that speak in terms of folders and flags. */
 export function useMessageActions(mb: string, folders: Folder[] | undefined) {
   const batch = useBatch(mb);
@@ -236,16 +242,50 @@ export function useMessageActions(mb: string, folders: Folder[] | undefined) {
         return res;
       });
     },
-    /** Moves to Trash, or deletes for good when already in Trash. */
+    deletesForever: (from: Folder | undefined) => deletesForever(folders, from),
+    /** Moves to Trash, or deletes for good when already in Trash. Ask first: see `useRemoveMessages`. */
     remove: (ids: string[], from?: Folder) => {
       const trash = byRole("trash");
-      if (!trash || from?.id === trash.id) {
-        return batch.mutateAsync({ ids, action: "delete" }).then((res) => {
-          toast.info(ids.length === 1 ? "Message deleted." : `${ids.length} messages deleted.`);
-          return res;
-        });
-      }
-      return move(ids, trash);
+      if (trash && !deletesForever(folders, from)) return move(ids, trash);
+      return batch.mutateAsync({ ids, action: "delete" }).then((res) => {
+        toast.info(ids.length === 1 ? "Message deleted." : `${ids.length} messages deleted.`);
+        return res;
+      });
     },
   };
+}
+
+/** What deleting needs of `useMessageActions`. */
+interface RemoveActions {
+  remove: (ids: string[], from?: Folder) => Promise<unknown>;
+  deletesForever: (from: Folder | undefined) => boolean;
+}
+
+/**
+ * Moves to Trash, or after asking deletes for good when `from` is Trash, as Delete does from
+ * the list, the open message's toolbar and the `#` key alike. Resolves false when not confirmed.
+ */
+export function useRemoveMessages(actions: RemoveActions) {
+  const confirm = useConfirm();
+  return (ids: string[], from: Folder | undefined) => removeAfterAsking(confirm, actions, ids, from);
+}
+
+/** What `useRemoveMessages` does, given the confirm dialog. */
+export async function removeAfterAsking(
+  confirm: ReturnType<typeof useConfirm>,
+  actions: RemoveActions,
+  ids: string[],
+  from: Folder | undefined,
+): Promise<boolean> {
+  if (actions.deletesForever(from)) {
+    const ok = await confirm({
+      title: ids.length === 1 ? "Delete this message forever?" : `Delete these ${ids.length} messages forever?`,
+      description: "This cannot be undone.",
+      confirmLabel: "Delete forever",
+      danger: true,
+    });
+    if (!ok) return false;
+  }
+  await actions.remove(ids, from);
+  return true;
 }

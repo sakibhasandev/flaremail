@@ -76,31 +76,63 @@ function isValidAddress(s: string): boolean {
 
 const SEPARATORS = new Set([",", ";", "\n"]);
 
-/** Splits a recipient field on the separators that are not inside quotes or angle brackets. */
-function splitRecipients(input: string): string[] {
-  const parts: string[] = [];
-  let cur = "";
+/**
+ * Where a recipient field splits: the separators that are not inside quotes or angle
+ * brackets. Inside quotes a backslash escapes the next character, as `formatAddress`
+ * writes a name's own quotes, so a sender's name cannot end the quote and add recipients.
+ */
+export function recipientSeparators(input: string): number[] {
+  const at: number[] = [];
   let quoted = false;
   let angle = false;
-  for (const ch of input) {
-    if (ch === '"') quoted = !quoted;
-    else if (ch === "<" && !quoted) angle = true;
-    else if (ch === ">" && !quoted) angle = false;
-    if (SEPARATORS.has(ch) && !quoted && !angle) {
-      parts.push(cur);
-      cur = "";
-    } else cur += ch;
+  for (let i = 0; i < input.length; i++) {
+    const ch = input[i]!;
+    if (quoted) {
+      if (ch === "\\") i++;
+      else if (ch === '"') quoted = false;
+    } else if (ch === '"') quoted = true;
+    else if (ch === "<") angle = true;
+    else if (ch === ">") angle = false;
+    else if (!angle && SEPARATORS.has(ch)) at.push(i);
   }
-  parts.push(cur);
+  return at;
+}
+
+/** Splits a recipient field at its separators (see `recipientSeparators`). */
+function splitRecipients(input: string): string[] {
+  const parts: string[] = [];
+  let start = 0;
+  for (const at of recipientSeparators(input)) {
+    parts.push(input.slice(start, at));
+    start = at + 1;
+  }
+  parts.push(input.slice(start));
   return parts;
+}
+
+/** A display name without its quotes and their backslash escapes: `"Lee, Bob \"B\""` is `Lee, Bob "B"`. */
+function unquoteName(name: string): string {
+  let out = "";
+  let quoted = false;
+  for (let i = 0; i < name.length; i++) {
+    const ch = name[i]!;
+    if (quoted && ch === "\\" && i + 1 < name.length) out += name[++i];
+    else if (ch === '"') quoted = !quoted;
+    else out += ch;
+  }
+  return out.trim();
 }
 
 /** One recipient, as `address` or `Name <address>`, or null when its address is not valid. */
 function parseRecipient(part: string): EmailAddress | null {
-  const m = /^(.*)<([^>]+)>\s*$/.exec(part);
-  if (!m) return isValidAddress(part) ? { name: null, address: part } : null;
-  const address = m[2]!.trim();
-  const name = m[1]!.trim().replace(/^"(.*)"$/, "$1").replace(/\\(.)/g, "$1") || null;
+  // The address is in the last <…>, which ends the part; a quoted name before it may hold < and > of its own.
+  const open = part.lastIndexOf("<");
+  const inner = part.slice(open + 1, -1);
+  if (open < 0 || !part.endsWith(">") || !inner || inner.includes(">")) {
+    return isValidAddress(part) ? { name: null, address: part } : null;
+  }
+  const address = inner.trim();
+  const name = unquoteName(part.slice(0, open)) || null;
   return isValidAddress(address) ? { name, address } : null;
 }
 

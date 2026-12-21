@@ -243,6 +243,61 @@ function tidy(s: string): string {
     .trim();
 }
 
+/** Whether a UTF-16 code unit is whitespace, as `\s` in a regular expression. */
+function isSpace(c: number): boolean {
+  return (c >= 9 && c <= 13) || c === 32 || c === 0xa0 || c === 0x1680 || (c >= 0x2000 && c <= 0x200a) || c === 0x2028 || c === 0x2029 || c === 0x202f || c === 0x205f || c === 0x3000 || c === 0xfeff;
+}
+
+/** A block whose content is not text, and what ends it; `end` is null once none is left to find. */
+interface SkippedBlock {
+  name: string;
+  end: RegExp | null;
+}
+
+/** Where the `<style>` or `<script>` block that opens at `i` ends, or -1 when none opens there or it is not closed. */
+function blockEnd(html: string, i: number, blocks: SkippedBlock[]): number {
+  for (const b of blocks) {
+    const at = i + 1 + b.name.length;
+    if (!b.end || html.slice(i + 1, at).toLowerCase() !== b.name || /\w/.test(html[at] ?? "")) continue;
+    b.end.lastIndex = at;
+    if (b.end.exec(html)) return b.end.lastIndex;
+    // None closes later either, so later ones are not looked for.
+    b.end = null;
+  }
+  return -1;
+}
+
+/**
+ * About how many characters of text a message's HTML has: without tags, `<style>` and
+ * `<script>` blocks, with each run of whitespace as one space. One pass over the HTML, which
+ * the sender writes: regular expressions that backtrack over unclosed tags took a minute on
+ * 400 kB of them.
+ */
+export function htmlTextLength(html: string): number {
+  const blocks: SkippedBlock[] = [
+    { name: "style", end: /<\/style>/gi },
+    { name: "script", end: /<\/script>/gi },
+  ];
+  // A tag is "<", at least one character, and the next ">"; after the last ">" there is none.
+  const lastClose = html.lastIndexOf(">");
+  let n = 0;
+  let space = false;
+  for (let i = 0; i < html.length; i++) {
+    if (html.charCodeAt(i) === 60 /* < */ && i + 1 < lastClose) {
+      const end = blockEnd(html, i, blocks);
+      const close = end >= 0 ? end - 1 : html.indexOf(">", i + 1);
+      if (close > i + 1) {
+        i = close;
+        continue;
+      }
+    }
+    const s = isSpace(html.charCodeAt(i));
+    if (!s || !space) n++;
+    space = s;
+  }
+  return n;
+}
+
 /** The plain-text version of a message's HTML: lists, links and quotes as mail apps write them. */
 export function htmlToPlain(html: string): string {
   const doc = new DOMParser().parseFromString(html, "text/html");

@@ -97,10 +97,11 @@ type session struct {
 	clientIP string
 	log      *slog.Logger
 
-	api     *api.Session
-	watch   *api.Watcher
-	folders folderCache
-	sel     *selected
+	api          *api.Session
+	watch        *api.Watcher
+	folders      folderCache
+	sel          *selected
+	failedLogins int
 
 	// idle is held while Idle runs; see waitIdle.
 	idle sync.Mutex
@@ -146,21 +147,39 @@ func (s *session) Close() error {
 	return nil
 }
 
+// failedLoginDelay slows down each failed login, and maxFailedLogins ends the
+// connection, as POP3 and SMTP do: guessing passwords takes a new connection
+// every few tries, and every try reaches the Worker's throttle.
+var failedLoginDelay = time.Second
+
+const maxFailedLogins = 3
+
 func (s *session) Login(username, password string) error {
 	ctx, cancel := s.ctx()
 	defer cancel()
 	sess, err := s.b.API.Login(ctx, username, password, s.clientIP, "imap")
 	if err != nil {
+		if status, ok := api.Intercepted(err); ok {
+			s.log.Error("login refused in front of the API: check the WAF and IP access rules of the API's hostname", "address", username, "status", status, "err", err)
+			return noError(imap.ResponseCodeUnavailable, "The mail service is unavailable, try again later")
+		}
 		switch api.Code(err) {
 		case "unauthorized", "bad_request", "forbidden":
 			s.log.Info("login failed", "address", username)
+			s.failedLogins++
+			time.Sleep(failedLoginDelay)
+			if s.failedLogins >= maxFailedLogins {
+				// imapserver has no way to send the tagged NO first: BYE
+				// carries the reason, and the connection ends.
+				_ = s.conn.Bye("Too many failed logins: check the address and app password")
+			}
 			return imapserver.ErrAuthFailed
 		case "rate_limited":
 			s.log.Warn("login throttled", "address", username)
-			return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeUnavailable, Text: "Too many failed logins, try again later"}
+			return noError(imap.ResponseCodeUnavailable, "Too many failed logins, try again later")
 		}
 		s.log.Error("login error", "address", username, "err", err)
-		return &imap.Error{Type: imap.StatusResponseTypeNo, Code: imap.ResponseCodeUnavailable, Text: "The mail service is unavailable, try again later"}
+		return noError(imap.ResponseCodeUnavailable, "The mail service is unavailable, try again later")
 	}
 	s.api = sess
 	s.log = s.log.With("address", sess.Address())
@@ -197,6 +216,10 @@ func (s *session) imapErr(err error, what string) error {
 	}
 	resp := &imap.Error{Type: imap.StatusResponseTypeNo, Text: apiErr.Message}
 	switch apiErr.Code {
+	case api.CodeIntercepted:
+		s.log.Error(what+" refused in front of the API: check the WAF and IP access rules of the API's hostname", "status", apiErr.Status, "err", err)
+		resp.Code = imap.ResponseCodeUnavailable
+		resp.Text = "The mail service is unavailable, try again later"
 	case "not_found":
 		resp.Code = imap.ResponseCodeNonExistent
 	case "conflict":

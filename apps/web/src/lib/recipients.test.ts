@@ -21,6 +21,12 @@ describe("recipientAt", () => {
     expect(recipientAt(value, 3).text).toBe('"Stone, Bob" <bob@x.test>');
   });
 
+  it("honours backslash escapes inside quotes", () => {
+    const value = '"John \\"JD, Jr\\" Doe" <john@x.test>, ca';
+    expect(recipientAt(value, value.length).text).toBe(" ca");
+    expect(recipientAt(value, 14).text).toBe('"John \\"JD, Jr\\" Doe" <john@x.test>');
+  });
+
   it("is empty right after a separator", () => {
     expect(recipientQuery(recipientAt("bob@x.test,", 11))).toBe("");
   });

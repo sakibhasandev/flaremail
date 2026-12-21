@@ -71,7 +71,9 @@
         "queue": "flaremail-email-events",
         "max_batch_size": 50,
         "max_batch_timeout": 5,
-        "max_retries": 5
+        // About 14 hours of retries (queues/events.ts, retryDelay), so a bounce
+        // still reaches its sender after D1 or a mailbox was out for a while.
+        "max_retries": 20
       }
     ]
   },

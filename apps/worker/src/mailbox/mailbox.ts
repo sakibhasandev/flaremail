@@ -156,6 +156,8 @@ const SEARCH_INDEX_TEXT = 2000;
 const SEARCH_INDEX_RECIPIENTS = 300;
 /** A search index job queued longer ago than this is taken as lost, and another is queued. */
 const SEARCH_INDEX_JOB_STALE = 10 * 60 * 1000;
+/** A send with no result after this long was stopped part way, and its idempotency key is let go. */
+const STALE_SEND_MS = 15 * 60 * 1000;
 /** Seconds a job waits on the queue, so that mail arriving together is embedded together. */
 const SEARCH_INDEX_JOB_DELAY = 5;
 /** Ranked search's candidates from the full-text index, the best by its own score. */
@@ -875,13 +877,15 @@ export class Mailbox extends DurableObject<AppEnv> {
     return this.db.select().from(folders).where(eq(folders.name, name)).get();
   }
 
-  /** The folders inside `name`, at any depth. */
+  /**
+   * The folders inside `name`, at any depth. Matched exactly, not with LIKE, which ignores
+   * case: folder names are case-sensitive, so "projects/B" is not inside "Projects".
+   */
   private subfolders(name: string) {
-    const pattern = `${name.replace(/[\\%_]/g, "\\$&")}/%`;
     return this.db
       .select({ id: folders.id, name: folders.name })
       .from(folders)
-      .where(sql`${folders.name} LIKE ${pattern} ESCAPE '\\'`);
+      .where(sql`instr(${folders.name}, ${`${name}/`}) = 1`);
   }
 
   /** The IDs of the folders with these roles, as a subquery. */
@@ -1886,9 +1890,11 @@ export class Mailbox extends DurableObject<AppEnv> {
     if (req.ids?.length) {
       if (req.ids.length > 5000) throw badRequest("At most 5000 messages per request.");
       if (!req.ids.every((id) => typeof id === "string")) throw badRequest("ids must be message IDs, such as msg_….");
+      // Once each: an ID repeated in another chunk would otherwise be read, and acted on, twice.
+      const ids = [...new Set(req.ids)];
       const rows: TargetRow[] = [];
-      for (let i = 0; i < req.ids.length; i += 100) {
-        rows.push(...this.db.select(TARGET).from(messages).where(inArray(messages.id, req.ids.slice(i, i + 100))).all());
+      for (let i = 0; i < ids.length; i += 100) {
+        rows.push(...this.db.select(TARGET).from(messages).where(inArray(messages.id, ids.slice(i, i + 100))).all());
       }
       return rows.sort((a, b) => a.folder_id - b.folder_id || a.uid - b.uid);
     }
@@ -2860,12 +2866,19 @@ export class Mailbox extends DurableObject<AppEnv> {
     return this.ctx.storage.transactionSync((): BeginSendResult => {
       if (input.idempotency_key) {
         const existing = this.db
-          .select({ state: outbound.state, result: outbound.result })
+          .select({ id: outbound.id, result: outbound.result, updated_at: outbound.updated_at })
           .from(outbound)
           .where(eq(outbound.idempotency_key, input.idempotency_key))
           .get();
         if (existing?.result) return { status: "replay", result: JSON.parse(existing.result) as SendResult };
-        if (existing) return { status: "in_progress" };
+        if (existing && Date.now() - existing.updated_at < STALE_SEND_MS) return { status: "in_progress" };
+        if (existing) {
+          // The attempt holding this key never finished, as when its Worker was stopped
+          // mid-send. Its key is let go so the send can be tried again, rather than
+          // being "in progress" for good; its recipients stay counted for the day.
+          this.db.delete(outboundRecipients).where(eq(outboundRecipients.outbound_id, existing.id)).run();
+          this.db.delete(outbound).where(eq(outbound.id, existing.id)).run();
+        }
       }
       const today = new Date().toISOString().slice(0, 10);
       const used = this.sendsToday();

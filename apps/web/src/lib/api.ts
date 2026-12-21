@@ -95,6 +95,17 @@ export async function api<T>(path: string, opts: RequestOptions = {}): Promise<T
   return (await res.json()) as T;
 }
 
+/**
+ * Whether a failed request may have been carried out all the same: the connection failed or
+ * dropped (status 0, which can come after the server took the request), the server failed
+ * (5xx), it is still at work on the same Idempotency-Key (409), or its answer could not be
+ * read. Only another 4xx is a sure refusal.
+ */
+export function outcomeUnknown(err: unknown): boolean {
+  if (!(err instanceof ApiError)) return true;
+  return err.status === 0 || err.status === 409 || err.status >= 500;
+}
+
 export function errorMessage(err: unknown): string {
   if (err instanceof ApiError) return err.message;
   if (err instanceof Error) return err.message;

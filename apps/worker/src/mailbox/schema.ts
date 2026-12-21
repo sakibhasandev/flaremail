@@ -73,7 +73,11 @@ export const messages = sqliteTable(
     // Inbox tabs list one folder's mail in some categories, newest first.
     index("messages_folder_category").on(t.folder_id, t.category, sql`${t.received_at} DESC`, sql`${t.seq} DESC`),
     index("messages_modseq").on(t.modseq),
-    index("messages_message_id").on(t.message_id),
+    // With the folder, so "this Message-ID in this folder" (an import's duplicate check) does
+    // not fall back to scanning the folder.
+    index("messages_message_folder").on(t.message_id, t.folder_id),
+    // Threading a new message under a reply that arrived before it.
+    index("messages_in_reply_to").on(t.in_reply_to),
     index("messages_thread").on(t.thread_id),
     index("messages_thread_subject").on(t.thread_subject),
     index("messages_r2_key").on(t.r2_key),

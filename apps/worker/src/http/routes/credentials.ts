@@ -160,7 +160,8 @@ credentialRoutes.post("/api-keys", async (c) => {
   const user = requireUser(auth);
   const body = await readJson<CreateApiKeyRequest>(c);
   const label = requireString(body.label, "label", 100);
-  const permissions = [...new Set(body.permissions ?? [])];
+  if (!Array.isArray(body.permissions)) throw badRequest("permissions must be a non-empty list of read, send and manage.");
+  const permissions = [...new Set(body.permissions)];
   if (permissions.length === 0 || !permissions.every((p) => PERMISSIONS.includes(p))) {
     throw badRequest("permissions must be a non-empty list of read, send and manage.");
   }

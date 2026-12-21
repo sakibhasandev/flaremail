@@ -65,8 +65,9 @@ import {
 } from "../../../../lib/queries";
 import { listCounts, lookAtOpen, type Looked } from "../../../../lib/conversations";
 import { categoryPrefs, inboxType as inboxTypePref, suggestedReplies as suggestedRepliesPref, TAB_CATEGORIES } from "../../../../lib/display";
-import { useMessageActions, type MessageActions } from "../../../../lib/actions";
+import { useMessageActions, useRemoveMessages, type MessageActions } from "../../../../lib/actions";
 import { api } from "../../../../lib/api";
+import { htmlTextLength } from "../../../../lib/richtext";
 import { displayName, findFolder, formatBytes, fullDate, hasFlag, listDate, folderLabel, folderSlug } from "../../../../lib/format";
 import { showImagesByDefault, trustedImageSenders } from "../../../../lib/prefs";
 import { useHotkeys } from "../../../../lib/hotkeys";
@@ -91,7 +92,6 @@ import {
   Separator,
   Spinner,
   Tip,
-  useConfirm,
   useToast,
 } from "../../../../components/ui";
 
@@ -244,13 +244,16 @@ function OpenMessage({
       search: mode === "forward" ? { forward: m.id } : { reply: m.id, all: mode === "all" ? true : undefined, text },
     });
   const suggest = useSuggestReplies(mailboxId, m, folder, thread.data);
+  const removeMessages = useRemoveMessages(actions);
+  /** Delete, from the toolbar or the `#` key: in Trash it asks first, as it deletes for good. */
+  const remove = () => void removeMessages(ids, folder).then((removed) => removed && close());
 
   useHotkeys({
     r: () => compose("reply"),
     a: () => compose("all"),
     f: () => compose("forward"),
     e: () => folder?.role !== "archive" && void actions.archive(ids).then(close),
-    "#": () => void actions.remove(ids, folder).then(close),
+    "#": remove,
     s: () => actions.setFlagged([m.id], !hasFlag(m.flags, "\\Flagged")),
     u: () => {
       actions.setRead([m.id], false);
@@ -260,7 +263,7 @@ function OpenMessage({
 
   return (
     <div className="flex h-full flex-col">
-      <ReaderToolbar mailboxId={mailboxId} message={m} folder={folder} folders={folders} ids={ids} actions={actions} close={close}>
+      <ReaderToolbar mailboxId={mailboxId} message={m} folder={folder} folders={folders} ids={ids} actions={actions} remove={remove} close={close}>
         <ListPager pager={pager} />
       </ReaderToolbar>
 
@@ -397,6 +400,7 @@ function ReaderToolbar({
   folders,
   ids,
   actions,
+  remove,
   close,
   children,
 }: {
@@ -407,22 +411,11 @@ function ReaderToolbar({
   /** What the actions act on. */
   ids: string[];
   actions: MessageActions;
+  /** Delete, which asks first where it deletes for good. */
+  remove: () => void;
   close: () => void;
   children: ReactNode;
 }) {
-  const confirm = useConfirm();
-  const remove = async () => {
-    if (folder?.role === "trash") {
-      const ok = await confirm({
-        title: ids.length === 1 ? "Delete this message forever?" : `Delete these ${ids.length} messages forever?`,
-        description: "This cannot be undone.",
-        confirmLabel: "Delete forever",
-        danger: true,
-      });
-      if (!ok) return;
-    }
-    void actions.remove(ids, folder).then(close);
-  };
   return (
     <div className="flex min-h-12 shrink-0 flex-wrap items-center gap-0.5 px-2 py-1">
       <IconButton round label="Back to list" onClick={close}>
@@ -440,7 +433,7 @@ function ReaderToolbar({
           <ShieldAlert className="size-5" />
         </IconButton>
       )}
-      <IconButton round label={folder?.role === "trash" ? "Delete forever" : "Delete (#)"} onClick={() => void remove()}>
+      <IconButton round label={folder?.role === "trash" ? "Delete forever" : "Delete (#)"} onClick={remove}>
         <Trash2 className="size-5" />
       </IconButton>
       <MoveMenu folders={folders} exclude={m.folder_id} onPick={(f) => void actions.move(ids, f).then(close)} />
@@ -851,13 +844,9 @@ function Conversation({
 const LONG_MESSAGE = 3000;
 
 /** About how much text a message has, without its HTML's markup and styles. */
-function textLength(m: MessageDetail): number {
-  if (m.text) return m.text.length;
-  if (!m.html) return 0;
-  return m.html
-    .replace(/<(style|script)\b[\s\S]*?<\/\1>/gi, "")
-    .replace(/<[^>]+>/g, "")
-    .replace(/\s+/g, " ").length;
+function textLength(text: string | null, html: string | null): number {
+  if (text) return text.length;
+  return html ? htmlTextLength(html) : 0;
 }
 
 /**
@@ -881,18 +870,21 @@ function ConversationSummary({
   const ai = useQuery(aiSettingsQuery(mailboxId));
   const [hidden, setHidden] = useState(false);
   const role = folder?.role;
+  const summaries = ai.data?.summaries === true;
+  // Measured once a message, not on every render, and only where summaries are on.
+  const length = useMemo(() => (summaries ? textLength(m.text, m.html) : 0), [summaries, m.text, m.html]);
   // What a summary reads: the conversation outside Junk, Trash and Drafts.
   const counted = thread.filter((t) => {
     const r = folders.find((f) => f.id === t.folder_id)?.role;
     return r !== "junk" && r !== "trash" && r !== "drafts";
   }).length;
   const offered =
-    ai.data?.summaries === true &&
+    summaries &&
     role !== "junk" &&
     role !== "trash" &&
     role !== "drafts" &&
     !spamFlagged(m) &&
-    (counted >= 3 || textLength(m) >= LONG_MESSAGE);
+    (counted >= 3 || length >= LONG_MESSAGE);
   const kept = useQuery({ ...threadSummaryQuery(mailboxId, m.thread_id), enabled: offered });
   const qc = useQueryClient();
   const toast = useToast();
@@ -1159,6 +1151,7 @@ function MessageCard({
             html={m.html}
             cacheKey={`${mailboxId}/${m.id}`}
             allowRemote={images.imagesOn}
+            remotePath={`${mbPath(mailboxId)}/remote`}
             noImages={spamHold !== null}
             cidUrl={cidUrl}
             attachmentsPath={`${base}/attachments/`}

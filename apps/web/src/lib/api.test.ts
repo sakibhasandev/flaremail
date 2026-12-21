@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { api, ApiError, request, withQuery } from "./api";
+import { api, ApiError, outcomeUnknown, request, withQuery } from "./api";
 
 describe("withQuery", () => {
   it("leaves the path alone without a query, or with only empty values", () => {
@@ -105,5 +105,32 @@ describe("request", () => {
     expect(await api("/v1/me")).toEqual({ id: "u1" });
     fetchMock.mockResolvedValueOnce(new Response(null, { status: 204 }));
     expect(await api("/v1/me")).toBeUndefined();
+  });
+});
+
+describe("outcomeUnknown", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("is so when the connection failed or dropped, which can happen after the server took the request", async () => {
+    vi.stubGlobal("fetch", vi.fn<typeof fetch>().mockRejectedValue(new TypeError("Failed to fetch")));
+    const err = await request("/v1/send", { method: "POST" }).catch((e: unknown) => e);
+    expect(err).toMatchObject({ status: 0 });
+    expect(outcomeUnknown(err)).toBe(true);
+  });
+
+  it("is so when the server failed, is still at work on the same key, or its answer could not be read", () => {
+    expect(outcomeUnknown(new ApiError(500, "internal", "x"))).toBe(true);
+    expect(outcomeUnknown(new ApiError(502, "internal", "x"))).toBe(true);
+    expect(outcomeUnknown(new ApiError(409, "conflict", "x"))).toBe(true);
+    expect(outcomeUnknown(new SyntaxError("Unexpected end of JSON input"))).toBe(true);
+  });
+
+  it("is not so for a sure refusal", () => {
+    expect(outcomeUnknown(new ApiError(400, "bad_request", "x"))).toBe(false);
+    expect(outcomeUnknown(new ApiError(403, "sender_not_allowed", "x"))).toBe(false);
+    expect(outcomeUnknown(new ApiError(413, "payload_too_large", "x"))).toBe(false);
+    expect(outcomeUnknown(new ApiError(429, "send_limit_reached", "x"))).toBe(false);
   });
 });

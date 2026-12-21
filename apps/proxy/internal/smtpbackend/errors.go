@@ -23,6 +23,10 @@ func sendError(err error) *smtp.SMTPError {
 		return &smtp.SMTPError{Code: code, EnhancedCode: enh, Message: text}
 	}
 	switch apiErr.Code {
+	case api.CodeIntercepted:
+		// Something in front of the Worker refused, not the Worker: the
+		// message was not looked at, so the app should try again later.
+		return &smtp.SMTPError{Code: 451, EnhancedCode: smtp.EnhancedCode{4, 4, 1}, Message: "The mail service is unavailable, try again later"}
 	case "rate_limited":
 		return reply(451, smtp.EnhancedCode{4, 7, 0}, "Sending rate limit reached, try again later")
 	case "send_limit_reached":

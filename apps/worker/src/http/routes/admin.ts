@@ -104,6 +104,9 @@ async function managedAddress(c: Ctx): Promise<AddressRow> {
   return row;
 }
 
+/** How long a deleted mailbox's purge waits, so that it runs after the mailbox has left the directory. */
+const PURGE_DELAY_SECONDS = 60;
+
 /** The mailbox in the path, when the signed-in person manages it. Others get a 404. */
 async function managedMailbox(c: Ctx): Promise<MailboxRow> {
   const mailbox = await getMailbox(db(c.env), c.req.param("mailbox")!);
@@ -439,10 +442,17 @@ adminRoutes.delete("/mailboxes/:mailbox", async (c) => {
     .from(imports)
     .where(and(eq(imports.mailbox_id, id), inArray(imports.status, ["running", "waiting"])));
   await Promise.all(active.map((r) => c.env.IMPORTS.getByName(r.id).cancel()));
-  await db(c.env).delete(mailboxes).where(eq(mailboxes.id, id));
-  await mailboxStub(c.env, id).destroy();
-  await c.env.EVENTS.send({ kind: "purge_mailbox", mailbox_id: id });
+  // The purge is queued first, to run once the mailbox is gone from the directory. It also
+  // destroys the mailbox object, so if this request stops after the directory row is
+  // deleted, nothing is left that no one can reach.
+  await c.env.EVENTS.send({ kind: "purge_mailbox", mailbox_id: id }, { delaySeconds: PURGE_DELAY_SECONDS });
   if (searchIndex) await c.env.EVENTS.send({ kind: "drop_search_index", index: searchIndex });
+  await db(c.env).delete(mailboxes).where(eq(mailboxes.id, id));
+  try {
+    await mailboxStub(c.env, id).destroy();
+  } catch (err) {
+    console.warn("Could not destroy a deleted mailbox's object now; its purge will", id, err);
+  }
   return c.body(null, 204);
 });
 
