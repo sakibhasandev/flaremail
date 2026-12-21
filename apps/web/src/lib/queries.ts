@@ -125,6 +125,8 @@ export const messagesQuery = (mb: string, params: ListParams) =>
       }),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.next_cursor ?? undefined,
+    // Lists are kept a day, as the router's QueryClient keeps every query; searches go sooner.
+    ...(params.q && { gcTime: 5 * 60_000 }),
   });
 
 /**
@@ -207,6 +209,8 @@ export const messageQuery = (mb: string, id: string) =>
     queryKey: keys.message(mb, id),
     queryFn: () => api<MessageDetail>(`${mbPath(mb)}/messages/${encodeURIComponent(id)}`),
     staleTime: 30_000,
+    // A message holds its whole body: one not opened for a while is let go.
+    gcTime: 30 * 60_000,
   });
 
 /** A conversation's messages, wherever they are. */

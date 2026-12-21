@@ -1,7 +1,8 @@
-import { createFileRoute, Outlet, redirect } from "@tanstack/react-router";
+import { createFileRoute, Outlet, redirect, useRouterState } from "@tanstack/react-router";
 import { useSuspenseQuery } from "@tanstack/react-query";
 import { Bot, Globe, Inbox, LayoutDashboard, SlidersHorizontal, Smartphone, Users } from "../components/icons";
 import { meQuery } from "../lib/queries";
+import { ArrivalScope } from "../lib/motion";
 import { NavLink, SectionNav, Shell } from "../components/Shell";
 import { UpdateBanner } from "../components/Updates";
 
@@ -15,6 +16,7 @@ export const Route = createFileRoute("/admin")({
 
 function AdminLayout() {
   const { data: me } = useSuspenseQuery(meQuery);
+  const page = useRouterState({ select: (s) => s.location.pathname });
   return (
     <Shell
       title="Admin"
@@ -53,9 +55,12 @@ function AdminLayout() {
       }
     >
       <div className="pane-solid scroll-pane flex-1 bg-surface">
-        <div className="page-enter mx-auto max-w-5xl px-4 py-6 sm:px-8 sm:py-8">
+        <div className="mx-auto max-w-5xl px-4 py-6 sm:px-8 sm:py-8">
           {me.is_owner && <UpdateBanner />}
-          <Outlet />
+          {/* A page shows what it has at once; only what loads after it is open animates in. */}
+          <ArrivalScope key={page}>
+            <Outlet />
+          </ArrivalScope>
         </div>
       </div>
     </Shell>

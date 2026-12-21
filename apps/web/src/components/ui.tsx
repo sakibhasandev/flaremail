@@ -38,6 +38,7 @@ import { Toast } from "@base-ui/react/toast";
 import { Tooltip } from "@base-ui/react/tooltip";
 import { Check, ChevronRight, ChevronsUpDown, Copy, Loader2, Minus, X } from "./icons";
 import { errorMessage } from "../lib/api";
+import { useArrival } from "../lib/motion";
 
 export function cx(...classes: (string | false | null | undefined)[]): string {
   return classes.filter(Boolean).join(" ");
@@ -339,8 +340,9 @@ export function CheckboxControl({ className, ...rest }: Omit<BaseCheckbox.Root.P
       )}
     >
       <BaseCheckbox.Indicator
-        // Shown again from display: none, the tick replays its animation each time.
-        className="flex animate-pop-in data-unchecked:hidden"
+        // The tick pops in as the box is ticked. A box shown already ticked just has it, and so
+        // does one shown again from display: none, where an animation would play again.
+        className="flex transition-[scale,opacity] duration-280 ease-pop data-starting-style:scale-40 data-starting-style:opacity-0 data-unchecked:hidden"
         render={(props, state) => (
           <span {...props}>{state.indeterminate ? <Minus className="size-3" /> : <Check className="size-3" />}</span>
         )}
@@ -456,7 +458,7 @@ export function Notice({ tone = "info", children }: { tone?: "info" | "warn" | "
 
 export function EmptyState({ icon, title, children }: { icon?: ReactNode; title: string; children?: ReactNode }) {
   return (
-    <div className="flex h-full animate-rise-in flex-col items-center justify-center gap-2 p-8 text-center">
+    <div className={cx("flex h-full flex-col items-center justify-center gap-2 p-8 text-center", useArrival() && "animate-rise-in")}>
       {icon && <div className="text-faint">{icon}</div>}
       <p className="font-medium">{title}</p>
       {children && <div className="max-w-sm text-sm text-muted">{children}</div>}

@@ -2,7 +2,7 @@
 // live in index.css; with reduced motion they shrink to nothing there, and
 // crossfade below skips the fade.
 
-import { useEffect, useState, type AnimationEvent } from "react";
+import { createContext, createElement, useContext, useEffect, useRef, useState, type AnimationEvent, type ReactNode } from "react";
 
 const reducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
@@ -76,4 +76,36 @@ export function usePresence(
       if (!open && e.target === e.currentTarget) setMounted(false);
     },
   };
+}
+
+/** Whether the scope around has been on screen: set once it first commits. */
+const ScopeShown = createContext<{ current: boolean } | null>(null);
+
+/**
+ * A part of the page, such as a list or an open message, inside which entrances play only for
+ * what arrives once it is on screen: rows after the list's spinner, new mail, a summary that
+ * loads. What is there from the start, as when it opens again from the cache, shows as it is,
+ * so moving between pages does not flicker. Key it by what it shows, to start over for each.
+ */
+export function ArrivalScope({ children }: { children: ReactNode }) {
+  const shown = useRef(false);
+  useEffect(() => {
+    shown.current = true;
+  }, []);
+  return createElement(ScopeShown.Provider, { value: shown }, children);
+}
+
+/**
+ * Whether something plays its entrance animation: when it first shows (`ready`) after its
+ * ArrivalScope was on screen. Decided once, when it first shows. Outside a scope it always does.
+ */
+export function useArrival(ready = true): boolean {
+  const shown = useContext(ScopeShown);
+  const [late, setLate] = useState<boolean | null>(() => (ready ? (shown?.current ?? true) : null));
+  if (late === null && ready) {
+    const now = shown?.current ?? true;
+    setLate(now);
+    return now;
+  }
+  return late ?? false;
 }

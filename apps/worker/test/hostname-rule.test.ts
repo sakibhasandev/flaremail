@@ -9,6 +9,7 @@ import type { CreateApiKeyResponse, Mailbox } from "@flaremail/api";
 import type { AppEnv } from "../src/env";
 import { invalidateConfig } from "../src/config";
 import { aliceMailbox, API, fetchApp, json, WEB, web } from "./helpers";
+import { personTag } from "../src/http/app";
 
 const appEnv = env as unknown as AppEnv;
 
@@ -122,6 +123,35 @@ describe("the web hostname", () => {
     expect(moved.status).toBe(301);
     expect(moved.headers.get("Location")).toBe(`${WEB}/${alice.id}/inbox?q=1`);
     expect(await json<{ credential: string }>(request(`${WEB}/v1/me`))).toMatchObject({ credential: "access" });
+  });
+
+  it("names the person signed in to the page, which the browser never reuses for someone else", async () => {
+    const pageFor = async (email: string, headers: Record<string, string> = {}) => {
+      const res = await request(`${WEB}/${alice.id}/inbox`, { headers: { Accept: "text/html", ...headers }, bindings: { DEV_AUTH_EMAIL: email } });
+      return { res, text: await res.text() };
+    };
+    const owner = await pageFor(appEnv.DEV_AUTH_EMAIL!);
+    expect(owner.res.status).toBe(200);
+    const tag = await personTag(appEnv.DEV_AUTH_EMAIL!);
+    expect(tag).toMatch(/^[0-9a-f]{32}$/);
+    expect(owner.text).toContain(`<meta name="flaremail-person" content="${tag}" />`);
+    expect(owner.text).toContain('<div id="root">');
+    expect(owner.res.headers.get("Cache-Control")).toBe("private, no-cache");
+    expect(owner.res.headers.get("ETag")).toBeNull();
+    // The address's case does not make another person.
+    expect(await personTag(appEnv.DEV_AUTH_EMAIL!.toUpperCase())).toBe(tag);
+    const other = await pageFor("bob@example.com");
+    expect(other.text).toContain(`content="${await personTag("bob@example.com")}"`);
+    expect(other.text).not.toContain(tag);
+    // A copy the browser kept does not stand in for the page.
+    const kept = await pageFor(appEnv.DEV_AUTH_EMAIL!, { "If-None-Match": '"anything"', "If-Modified-Since": new Date().toUTCString() });
+    expect(kept.res.status).toBe(200);
+    expect(kept.text).toContain(tag);
+    // Files are served as they are.
+    const icon = await request(`${WEB}/flaremail-mark.png`);
+    expect(icon.status).toBe(200);
+    expect(icon.headers.get("Cache-Control")).not.toBe("private, no-cache");
+    await icon.body?.cancel();
   });
 });
 

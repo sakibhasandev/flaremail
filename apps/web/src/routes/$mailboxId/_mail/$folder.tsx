@@ -95,6 +95,7 @@ import { endMessageDrag, startMessageDrag, useDropTargets } from "../../../lib/d
 import { FileIcon } from "../../../components/FileIcon";
 import { freshCode, showsDetails, trackingLink, useCopy } from "../../../components/KeyDetails";
 import { HighlightSearch, Marked } from "../../../lib/highlight";
+import { ArrivalScope, useArrival } from "../../../lib/motion";
 
 interface ListSearch {
   q?: string;
@@ -546,7 +547,8 @@ function MessageList({
       : undefined;
 
   return (
-    <>
+    // The list opened again shows its rows as they are; rows that arrive later fade in.
+    <ArrivalScope>
       <header className="border-b border-line px-2">
         {showChips && <SearchChips query={q ?? ownQuery} apply={applyQuery} messages={messages} sort={sortChoice} />}
         <div className="flex min-h-12 flex-wrap items-center gap-1">
@@ -596,7 +598,7 @@ function MessageList({
         <ListFooter mailboxId={mailboxId} folders={folders} />
       </div>
       </HighlightSearch>
-    </>
+    </ArrivalScope>
   );
 }
 
@@ -705,14 +707,26 @@ function SelectMenu({ selection }: { selection: Selection }) {
   );
 }
 
-/** With nothing selected: Refresh, and how many rows the list shows of how many (`count`, when known). */
+/**
+ * With nothing selected: Refresh, and how many rows the list shows of how many (`count`, when
+ * known). Refresh turns to a spinner while a refresh it started runs; the list refreshing by
+ * itself, as when it opens again or new mail comes, shows nothing, as in Gmail.
+ */
 function ListStatus({ query, count }: { query: MessagePages["query"]; count: string | null }) {
+  const [refreshing, setRefreshing] = useState(false);
   return (
     <>
-      {query.isFetching && !query.isFetchingNextPage ? (
+      {refreshing ? (
         <Spinner className="mx-2" />
       ) : (
-        <IconButton round label="Refresh" onClick={() => void query.refetch()}>
+        <IconButton
+          round
+          label="Refresh"
+          onClick={() => {
+            setRefreshing(true);
+            void query.refetch().finally(() => setRefreshing(false));
+          }}
+        >
           <RefreshCw className="size-5" />
         </IconButton>
       )}
@@ -965,9 +979,13 @@ function MessageRow({
   // Only the default density shows attachments under the message.
   const files = density === "default" ? (m.attachment_preview ?? []) : [];
   const compact = density === "compact";
+  // Dropped once the fade has played: shown again after a message is closed, the list would replay it.
+  const [entering, setEntering] = useState(useArrival());
   return (
     <div
       role="listitem"
+      data-entering={entering || undefined}
+      onAnimationEnd={(e) => e.target === e.currentTarget && setEntering(false)}
       className={cx(
         "mail-row group relative flex cursor-pointer items-center gap-3 border-b border-line/70 px-4 hover:z-10 hover:bg-row-hover",
         compact ? "py-1 sm:min-h-8" : "py-2 sm:min-h-10",
@@ -1246,6 +1264,9 @@ function listTotal(folder: Folder, category: Category | undefined, tabs: Categor
   return counts.total - tabs.reduce((sum, c) => sum + listCounts(folder.categories?.[c]).total, 0);
 }
 
+/** When an inbox tab was last clicked. The tab it opens draws its underline in; one shown any other way just has it. */
+let tabClickedAt = -Infinity;
+
 /** The inbox's tabs: Primary, then each category shown as a tab, with how many are unread. */
 function CategoryTabs({
   mailboxId,
@@ -1262,6 +1283,8 @@ function CategoryTabs({
   onDropOn: (category: Category | "primary", ids: string[]) => void;
 }) {
   const dropTarget = useDropTargets(mailboxId);
+  // Dropped once drawn: shown again after a message is closed, the tab would draw it again.
+  const [drawing, setDrawing] = useState(() => performance.now() - tabClickedAt < 1000);
   return (
     <nav aria-label="Inbox categories" className="flex overflow-x-auto">
       {(["primary", ...tabs] as const).map((c) => {
@@ -1276,6 +1299,8 @@ function CategoryTabs({
             params={{ mailboxId, folder: "inbox" }}
             search={c === "primary" ? {} : { category: c }}
             aria-current={active ? "page" : undefined}
+            onClick={() => (tabClickedAt = performance.now())}
+            onAnimationEnd={() => active && setDrawing(false)}
             // Messages from the inbox dropped here move to this tab.
             {...dropTarget(
               c,
@@ -1287,7 +1312,8 @@ function CategoryTabs({
               "data-drop:bg-accent-soft data-drop:text-fg",
               active
                 ? cx(
-                    "font-semibold after:absolute after:inset-x-0 after:bottom-0 after:h-[3px] after:origin-bottom after:animate-[tab-underline_260ms_var(--ease-smooth)_backwards] after:rounded-t-full after:bg-current",
+                    "font-semibold after:absolute after:inset-x-0 after:bottom-0 after:h-[3px] after:origin-bottom after:rounded-t-full after:bg-current",
+                    drawing && "after:animate-[tab-underline_260ms_var(--ease-smooth)_backwards]",
                     meta.color,
                   )
                 : "text-muted",
@@ -1358,7 +1384,7 @@ function ListSection({
             <ErrorBox error={query.error} onRetry={() => void query.refetch()} />
           </div>
         ) : children.length === 0 ? (
-          <p className="animate-fade-in px-6 py-5 text-sm text-muted">{empty}</p>
+          <SectionEmpty>{empty}</SectionEmpty>
         ) : (
           <>
             <div role="list" aria-label={title}>
@@ -1370,6 +1396,11 @@ function ListSection({
       </Collapse>
     </section>
   );
+}
+
+/** What a section of the inbox says when it holds nothing. */
+function SectionEmpty({ children }: { children: ReactNode }) {
+  return <p className={cx("px-6 py-5 text-sm text-muted", useArrival() && "animate-fade-in")}>{children}</p>;
 }
 
 const EMPTY: Record<FolderRole | "search" | "starred" | "custom", { icon: typeof Inbox; title: string; body: string }> = {

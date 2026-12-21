@@ -16,6 +16,7 @@ import {
   type MessageSummary,
 } from "@flaremail/api";
 import { api } from "../lib/api";
+import { useArrival } from "../lib/motion";
 import { keys, mbPath } from "../lib/queries";
 import { Copy, ExternalLink, ThumbsDown, ThumbsUp } from "./icons";
 import { IconButton, PlainButton, cx, useToast } from "./ui";
@@ -79,6 +80,7 @@ export function KeyDetailsCard({ mailboxId, message: m, details }: { mailboxId: 
   const toast = useToast();
   const qc = useQueryClient();
   const [said, setSaid] = useState<DetailsFeedback | null>(null);
+  const fade = useArrival();
   const feedback = useMutation({
     mutationFn: (value: DetailsFeedback) =>
       api(`${mbPath(mailboxId)}/messages/${encodeURIComponent(m.id)}`, { method: "PATCH", body: { details_feedback: value } }),
@@ -98,7 +100,7 @@ export function KeyDetailsCard({ mailboxId, message: m, details }: { mailboxId: 
   const link = trackingLink(details);
   const byModel = [code, tracking, amount].some((d) => d?.source === "model");
   return (
-    <section aria-label="Key details" className="mb-4 w-fit max-w-full animate-fade-in print:hidden">
+    <section aria-label="Key details" className={cx("mb-4 w-fit max-w-full print:hidden", fade && "animate-fade-in")}>
       <div className="flex flex-wrap gap-x-14 gap-y-6 rounded-2xl bg-accent-soft/50 px-5 py-4">
         {code && (
           <Detail title={`Code from ${sender}`} value={<span className="font-mono text-2xl tracking-[0.12em]">{code.value}</span>}>

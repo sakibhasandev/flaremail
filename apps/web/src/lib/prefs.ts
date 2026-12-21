@@ -26,6 +26,12 @@ export const lastMailbox = stored<string>("flaremail:last-mailbox");
 export const dismissedRelease = stored<string>("flaremail:dismissed-release");
 /** Whether the account panel lists the other mailboxes, or folds them away under the open one. */
 export const mailboxListPreference = stored<"collapsed" | "expanded">("flaremail:mailbox-list");
+const keepMail = stored<"on" | "off">("flaremail:keep-mail");
+/** Whether this browser keeps a copy of the inbox between visits (lib/persist.ts): on, unless turned off. */
+export const keepMailPreference = {
+  on: () => keepMail.get() !== "off",
+  set: (on: boolean) => keepMail.set(on ? "on" : "off"),
+};
 /** Whether opening a message loads its remote images ("always", the default) or waits to be asked ("ask"). */
 export const imagePreference = stored<"always" | "ask">("flaremail:images");
 /** This browser's choice, or the deployment's default (kept in this browser by lib/display). */

@@ -89,20 +89,54 @@ function isWebHost(config: Config, hostname: string): boolean {
 /** A mailbox's pages in the web inbox, such as /mbx_…/inbox and /mbx_…/settings/ai. */
 const MAILBOX_PAGE = /^\/mbx_[^/]+(\/|$)/;
 
-/** A file of the web inbox, with the headers every page of it gets. */
-async function serveAsset(env: HonoEnv["Bindings"], url: URL, request: Request): Promise<Response> {
+/**
+ * Names the person Access signed in without saying who they are: a fingerprint of their address.
+ * The inbox keeps the mail it saves in the browser under it (apps/web/src/lib/persist.ts), so a
+ * second person who signs in on the same browser never sees the first one's.
+ */
+export async function personTag(email: string): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`flaremail-person:${email.trim().toLowerCase()}`));
+  return [...new Uint8Array(digest).slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
+}
+
+/** The request for a file, without what lets the browser keep its own copy of a page. */
+function withoutValidators(request: Request): Request {
+  const headers = new Headers(request.headers);
+  headers.delete("If-None-Match");
+  headers.delete("If-Modified-Since");
+  return new Request(request, { headers });
+}
+
+/**
+ * A file of the web inbox, with the headers every page of it gets. Given who is signed in, the
+ * page names them to the inbox (see personTag). The page then differs from person to person,
+ * so the browser fetches it whole each time rather than reusing a copy made for someone else.
+ */
+async function serveAsset(env: HonoEnv["Bindings"], url: URL, request: Request, person?: string): Promise<Response> {
   // A mailbox's pages were once under /mail/, as in /mail/mbx_…/inbox: links to them still work.
   if (url.pathname.startsWith("/mail/mbx_")) return Response.redirect(new URL(url.pathname.slice("/mail".length) + url.search, url).href, 301);
   // Every mailbox page is the inbox app's one page. Ask for the page itself: a folder's name in
   // the path (/label/City+Bank, /label/Projects%2F2026) would otherwise be redirected by the
   // assets handler to an encoding that names a different route.
-  const asset = MAILBOX_PAGE.test(url.pathname) ? new Request(new URL("/", url), request) : request;
+  let asset = MAILBOX_PAGE.test(url.pathname) ? new Request(new URL("/", url), request) : request;
+  // A browser opening the page may still hold a copy without the tag, or with another person's.
+  if (person !== undefined && request.headers.get("Accept")?.includes("text/html")) asset = withoutValidators(asset);
   const res = await env.ASSETS.fetch(asset);
   const headers = new Headers(res.headers);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "no-referrer");
   headers.set("X-Frame-Options", "DENY");
-  if (headers.get("Content-Type")?.startsWith("text/html")) headers.set("Content-Security-Policy", WEB_CSP);
+  const html = headers.get("Content-Type")?.startsWith("text/html");
+  if (html) headers.set("Content-Security-Policy", WEB_CSP);
+  if (html && person !== undefined && res.status === 200 && request.method === "GET") {
+    const meta = `<meta name="flaremail-person" content="${await personTag(person)}" />`;
+    const body = (await res.text()).replace("<head>", `<head>\n    ${meta}`);
+    headers.delete("ETag");
+    headers.delete("Last-Modified");
+    headers.delete("Content-Length");
+    headers.set("Cache-Control", "private, no-cache");
+    return new Response(body, { status: res.status, headers });
+  }
   return new Response(res.body, { status: res.status, headers });
 }
 
@@ -207,7 +241,7 @@ async function webHostRequest(c: Ctx, next: Next, config: Config, url: URL): Pro
   if (url.pathname === MCP_PATH) {
     return errorResponse(new ApiError(404, "not_found", "AI agents connect at /mcp on the API hostname, not on the web inbox's."));
   }
-  if (!isApiPath(url.pathname)) return serveAsset(c.env, url, c.req.raw);
+  if (!isApiPath(url.pathname)) return serveAsset(c.env, url, c.req.raw, identity.email);
   if (url.pathname === "/v1/sessions") throw forbidden("Sessions are for the API hostname.");
   if (url.pathname.startsWith("/v1/onboarding/")) throw forbidden("Setup happens on the Worker's workers.dev address.");
   c.set("auth", await accessAuth(c.env, identity.email));

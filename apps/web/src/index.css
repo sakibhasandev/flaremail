@@ -187,25 +187,13 @@ body {
       box-shadow 120ms var(--ease-smooth);
   }
   /*
-   * Rows fade in as they arrive: a list as it loads, mail that comes in, and the
-   * list again when a message is closed. Only opacity, so nothing shifts under
-   * the pointer.
+   * Rows fade in as they arrive: a list after its spinner, mail that comes in, the
+   * next page. A list opened again shows its rows as they are (useArrival in
+   * lib/motion.ts). Only opacity, so nothing shifts under the pointer.
    */
-  .mail-list .mail-row {
+  .mail-row[data-entering] {
     animation: fade-in 200ms var(--ease-smooth) backwards;
   }
-
-  /*
-   * A page's sections rise into place one after another when it opens, and a
-   * section that appears later (a list once it loads) rises in by itself.
-   */
-  .page-enter > * {
-    animation: rise-in 300ms var(--ease-smooth) backwards;
-  }
-  .page-enter > :nth-child(2) { animation-delay: 40ms; }
-  .page-enter > :nth-child(3) { animation-delay: 80ms; }
-  .page-enter > :nth-child(4) { animation-delay: 120ms; }
-  .page-enter > :nth-child(n + 5) { animation-delay: 160ms; }
 
   /*
    * The setup steps: as one opens (data-entering), the next comes in from the right

@@ -10,6 +10,7 @@ import type { Mailbox } from "@flaremail/api";
 import { ChevronDown, LogOut, Moon, Plus, Settings, X } from "./icons";
 import { foldersQuery, meQuery } from "../lib/queries";
 import { mailboxListPreference } from "../lib/prefs";
+import { signOut } from "../lib/persist";
 import { useCurrentMailbox } from "../lib/currentMailbox";
 import { useTheme } from "../lib/theme";
 import { chooseLook, chooseTextBackground, useLook } from "../lib/display";
@@ -80,7 +81,7 @@ export function AccountPanel() {
                   Add a mailbox
                 </Link>
               )}
-              <a href="/cdn-cgi/access/logout" className={cx(row, "mt-0.5 py-3")}>
+              <a href="/cdn-cgi/access/logout" onClick={signOut} className={cx(row, "mt-0.5 py-3")}>
                 <span className={iconBox}>
                   <LogOut className="size-5" />
                 </span>

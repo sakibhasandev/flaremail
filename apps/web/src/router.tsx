@@ -1,13 +1,18 @@
-import { QueryClient } from "@tanstack/react-query";
+import { QueryCache, QueryClient } from "@tanstack/react-query";
 import { createRouter } from "@tanstack/react-router";
 import { routeTree } from "./routeTree.gen";
 import { ApiError } from "./lib/api";
+import { onQueryError } from "./lib/persist";
 import { Loading } from "./components/ui";
 
 export const queryClient = new QueryClient({
+  queryCache: new QueryCache({ onError: onQueryError }),
   defaultOptions: {
     queries: {
       staleTime: 10_000,
+      // A list opened earlier shows at once when it is opened again, and refreshes behind it.
+      // Kept a day, which also keeps it in this browser's copy (lib/persist.ts).
+      gcTime: 24 * 60 * 60_000,
       // Client errors will not fix themselves on retry.
       retry: (count, err) => !(err instanceof ApiError && err.status >= 400 && err.status < 500) && count < 2,
       refetchOnWindowFocus: true,

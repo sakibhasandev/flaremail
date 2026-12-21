@@ -77,6 +77,7 @@ import { detailOption, useUnsubscribe } from "../../../../components/Unsubscribe
 import { FileIcon } from "../../../../components/FileIcon";
 import { KeyDetailsCard, showsDetails } from "../../../../components/KeyDetails";
 import { HighlightSearch, Marked } from "../../../../lib/highlight";
+import { ArrivalScope, useArrival } from "../../../../lib/motion";
 import { Popover } from "@base-ui/react/popover";
 import { Toggle } from "@base-ui/react/toggle";
 import {
@@ -162,9 +163,12 @@ function Reader() {
         </ReaderFrame>
       )}
     >
-      <Suspense fallback={<ReaderLoading close={close} pager={pager} />}>
-        <OpenMessage mailboxId={mailboxId} id={id} folders={folders} pager={pager} close={close} />
-      </Suspense>
+      {/* A message already loaded, as on hovering its row, shows at once; one that loads rises in. */}
+      <ArrivalScope>
+        <Suspense fallback={<ReaderLoading close={close} pager={pager} />}>
+          <OpenMessage mailboxId={mailboxId} id={id} folders={folders} pager={pager} close={close} />
+        </Suspense>
+      </ArrivalScope>
     </MessageBoundary>
   );
 }
@@ -230,6 +234,7 @@ function OpenMessage({
   const thread = useQuery(threadQuery(mailboxId, m.thread_id));
   const actions = useMessageActions(mailboxId, folders);
   const notJunk = useNotJunk(mailboxId, m);
+  const rise = useArrival();
 
   const folder = folders.find((f) => f.id === m.folder_id);
   // What Archive, Delete and Move act on: the conversation's messages in this message's folder, as in Gmail.
@@ -268,7 +273,7 @@ function OpenMessage({
       </ReaderToolbar>
 
       <div className="reader-paper flex min-h-0 flex-1 flex-col">
-        <div key={m.id} className="reader-content scroll-pane min-h-0 flex-1 animate-rise-in px-3 pb-5 sm:px-5">
+        <div key={m.id} className={cx("reader-content scroll-pane min-h-0 flex-1 px-3 pb-5 sm:px-5", rise && "animate-rise-in")}>
           {/* Opened from search results, the message marks what the search found, as in Gmail. */}
           <HighlightSearch q={search.q}>
             <Conversation
@@ -513,9 +518,10 @@ function wantsReply(m: MessageDetail, folder: Folder | undefined, own: Set<strin
 function SuggestedReplies({ mailboxId, id, onPick }: { mailboxId: string; id: string; onPick: (text: string) => void }) {
   const query = useQuery(suggestedRepliesQuery(mailboxId, id));
   const replies = query.data?.replies ?? [];
+  const fade = useArrival(replies.length > 0);
   if (replies.length === 0) return null;
   return (
-    <div role="group" aria-label="Suggested replies, written by AI" className="flex w-full animate-fade-in flex-wrap items-center gap-2 pb-2">
+    <div role="group" aria-label="Suggested replies, written by AI" className={cx("flex w-full flex-wrap items-center gap-2 pb-2", fade && "animate-fade-in")}>
       {replies.map((text) => (
         <PlainButton
           key={text}
@@ -897,12 +903,13 @@ function ConversationSummary({
     onError: (err) => toast.error(err),
   });
 
+  const fade = useArrival(offered && Boolean(kept.data) && !hidden);
   if (!offered || kept.isPending) return null;
   const summary = kept.data;
   if (summary && !hidden) {
     const n = summary.message_ids.length;
     return (
-      <section aria-label="Summary" className="mb-4 animate-fade-in rounded-xl border border-line bg-subtle px-4 pt-2.5 pb-3 sm:ml-13 print:hidden">
+      <section aria-label="Summary" className={cx("mb-4 rounded-xl border border-line bg-subtle px-4 pt-2.5 pb-3 sm:ml-13 print:hidden", fade && "animate-fade-in")}>
         <div className="flex items-center gap-2">
           <Sparkles className="size-4 text-accent" />
           <h2 className="text-sm font-medium">Summary</h2>
@@ -967,6 +974,7 @@ function ThreadItem({
   onOpenChange: (open: boolean) => void;
 }) {
   const detail = useQuery({ ...messageQuery(mailboxId, summary.id), enabled: open });
+  const fade = useArrival();
   if (open && detail.data) {
     return (
       <div className="animate-fade-in">
@@ -979,7 +987,10 @@ function ThreadItem({
     <PlainButton
       onClick={() => onOpenChange(true)}
       // The fold's own rules stand in for the line above it.
-      className="flex w-full animate-fade-in items-center gap-4 border-b border-line py-4 text-left transition-colors duration-150 ease-smooth hover:bg-subtle [&:has(+[data-fold])]:border-b-transparent"
+      className={cx(
+        "flex w-full items-center gap-4 border-b border-line py-4 text-left transition-colors duration-150 ease-smooth hover:bg-subtle [&:has(+[data-fold])]:border-b-transparent",
+        fade && "animate-fade-in",
+      )}
     >
       <Avatar name={displayName(summary.from)} />
       <span className="min-w-0 flex-1">

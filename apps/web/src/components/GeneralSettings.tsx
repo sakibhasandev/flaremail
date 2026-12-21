@@ -1,6 +1,8 @@
 import { useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { ShieldAlert } from "./icons";
-import { imagePreference, showImagesByDefault, trustedImageSenders } from "../lib/prefs";
+import { imagePreference, keepMailPreference, showImagesByDefault, trustedImageSenders } from "../lib/prefs";
+import { forgetMail, openMailCache } from "../lib/persist";
 import { DensityOptions, ThemeOptions } from "./DisplaySettings";
 import { Button, Card, CheckboxControl, PageHeader, Section } from "./ui";
 
@@ -8,6 +10,8 @@ import { Button, Card, CheckboxControl, PageHeader, Section } from "./ui";
 export function GeneralSettings() {
   const [always, setAlways] = useState(showImagesByDefault);
   const [trusted, setTrusted] = useState(() => trustedImageSenders.list().length);
+  const [keep, setKeep] = useState(keepMailPreference.on);
+  const qc = useQueryClient();
   return (
     <>
       <PageHeader title="General" description="These settings are kept in this browser. Other browsers and mail apps keep their own." />
@@ -60,6 +64,28 @@ export function GeneralSettings() {
             <ShieldAlert className="mt-px size-4 shrink-0" aria-hidden />
             Mail in Junk, and mail that fails sender checks, never shows images until you ask, whichever you choose.
           </p>
+        </Card>
+      </Section>
+      <Section title="Mail on this device">
+        <Card>
+          <label className="flex cursor-pointer items-start gap-3 p-5">
+            <CheckboxControl
+              className="mt-0.5"
+              checked={keep}
+              onCheckedChange={(on) => {
+                keepMailPreference.set(on);
+                setKeep(on);
+                void (on ? openMailCache(qc) : forgetMail());
+              }}
+            />
+            <span>
+              <span className="block text-sm font-medium">Keep a copy of your mail in this browser</span>
+              <span className="mt-0.5 block max-w-xl text-sm text-muted">
+                Your folders and latest mail show at once when you come back, then catch up with the server. Signing out
+                deletes the copy. Turn this off on a computer that other people use.
+              </span>
+            </span>
+          </label>
         </Card>
       </Section>
     </>

@@ -6,6 +6,7 @@ import { ApiError, errorMessage } from "../lib/api";
 import { Button, Loading } from "../components/ui";
 import { NewBuild } from "../components/NewBuild";
 import { isNewBuildError } from "../lib/newBuild";
+import { signOut } from "../lib/persist";
 
 export const Route = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   // Setup runs before there is anyone to be: its page asks for nothing here.
@@ -39,7 +40,7 @@ function RootError({ error, reset }: ErrorComponentProps) {
       <FullPage icon={<Lock className="size-5" />} title="Not a flaremail user">
         <p>{error.message}</p>
         <p>
-          <a className="font-medium text-accent hover:underline" href="/cdn-cgi/access/logout">
+          <a className="font-medium text-accent hover:underline" href="/cdn-cgi/access/logout" onClick={signOut}>
             Sign out
           </a>{" "}
           and sign in with another account.
