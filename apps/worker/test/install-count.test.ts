@@ -2,14 +2,12 @@
 // answered by a stub), and the owner turning it off and on in Admin.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { env } from "cloudflare:workers";
 import type { InstallCountStatus } from "@flaremail/api";
 import { invalidateConfig, SETTING } from "../src/config";
-import { db } from "../src/directory/db";
 import { getSetting, removeSetting, setSetting } from "../src/directory/directory";
 import { COUNTER_URL, sendInstallCount, setInstallCount } from "../src/install-count";
 import { VERSION } from "../src/version";
-import { json, web } from "./helpers";
+import { json, web, platform } from "./helpers";
 
 const status = () => json<InstallCountStatus>(web("/v1/install-count"));
 const turn = (enabled: unknown) => web("/v1/install-count", { method: "PUT", body: { enabled } });
@@ -31,15 +29,15 @@ beforeAll(() => {
 afterAll(() => vi.restoreAllMocks());
 
 async function setupDone(done: boolean): Promise<void> {
-  if (done) await setSetting(db(env), SETTING.setupCompletedAt, String(Date.now()));
-  else await removeSetting(db(env), SETTING.setupCompletedAt);
+  if (done) await setSetting(platform.db, SETTING.setupCompletedAt, String(Date.now()));
+  else await removeSetting(platform.db, SETTING.setupCompletedAt);
   invalidateConfig();
 }
 
 beforeEach(async () => {
   requests.length = 0;
   answer = () => new Response(null, { status: 204 });
-  await removeSetting(db(env), SETTING.installCount);
+  await removeSetting(platform.db, SETTING.installCount);
   await setupDone(true);
 });
 
@@ -48,7 +46,7 @@ const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{1
 describe("the daily send", () => {
   it("is on by default, and sends a random ID and the version, nothing else", async () => {
     expect(await status()).toMatchObject({ enabled: true, install_id: null, sent_at: null, version: VERSION });
-    await sendInstallCount(env);
+    await sendInstallCount(platform);
     expect(requests).toHaveLength(1);
     const req = requests[0]!;
     expect(req.method).toBe("PUT");
@@ -64,54 +62,54 @@ describe("the daily send", () => {
   });
 
   it("keeps the same ID from day to day", async () => {
-    await sendInstallCount(env);
-    await sendInstallCount(env);
+    await sendInstallCount(platform);
+    await sendInstallCount(platform);
     expect(requests).toHaveLength(2);
     expect(requests[1]!.path).toBe(requests[0]!.path);
   });
 
   it("waits until setup is finished", async () => {
     await setupDone(false);
-    await sendInstallCount(env);
+    await sendInstallCount(platform);
     expect(requests).toEqual([]);
     expect((await status()).install_id).toBeNull();
   });
 
   it("stores why a send failed, and tries again with the same ID", async () => {
     answer = () => new Response("down", { status: 503 });
-    await sendInstallCount(env);
+    await sendInstallCount(platform);
     const failed = await status();
     expect(failed.send_error).toBe("The counter answered 503.");
     expect(failed.install_id).toMatch(UUID);
 
     answer = () => new Response(null, { status: 204 });
-    await sendInstallCount(env);
+    await sendInstallCount(platform);
     expect(await status()).toMatchObject({ send_error: null, install_id: failed.install_id });
   });
 });
 
 describe("turning it off and on", () => {
   it("stops sending, and asks the counter to delete this install", async () => {
-    await sendInstallCount(env);
+    await sendInstallCount(platform);
     const id = (await status()).install_id!;
     const off = await json<InstallCountStatus>(turn(false));
     expect(off).toMatchObject({ enabled: false, install_id: null, sent_at: null });
     expect(requests.at(-1)).toMatchObject({ method: "DELETE", path: `/v1/installs/${id}`, body: "" });
 
     requests.length = 0;
-    await sendInstallCount(env);
+    await sendInstallCount(platform);
     expect(requests).toEqual([]);
-    expect(await getSetting(db(env), SETTING.installCount)).toBe(JSON.stringify({ enabled: false, id: null, at: null, error: null }));
+    expect(await getSetting(platform.db, SETTING.installCount)).toBe(JSON.stringify({ enabled: false, id: null, at: null, error: null }));
   });
 
   it("turns off even when the counter cannot be reached", async () => {
-    await sendInstallCount(env);
+    await sendInstallCount(platform);
     answer = () => new Response("down", { status: 503 });
     expect((await json<InstallCountStatus>(turn(false))).enabled).toBe(false);
   });
 
   it("sends at once under a new ID when turned on again", async () => {
-    await sendInstallCount(env);
+    await sendInstallCount(platform);
     const first = (await status()).install_id;
     await turn(false);
     requests.length = 0;
@@ -124,10 +122,10 @@ describe("turning it off and on", () => {
 
   it("sends nothing when turned on before setup is finished", async () => {
     // Called directly: the owner's own request to the web hostname marks setup finished.
-    await setInstallCount(env, false);
+    await setInstallCount(platform, false);
     await setupDone(false);
     requests.length = 0;
-    expect(await setInstallCount(env, true)).toMatchObject({ enabled: true, install_id: null });
+    expect(await setInstallCount(platform, true)).toMatchObject({ enabled: true, install_id: null });
     expect(requests).toEqual([]);
   });
 

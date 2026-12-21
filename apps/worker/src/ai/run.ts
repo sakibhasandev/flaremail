@@ -1,18 +1,10 @@
-// Every call to Workers AI goes through runModel(). A model that fails, is
+// Every call to an AI model goes through runModel(). A model that fails, is
 // slow, has used up the account's allocation, or answers with something that
 // cannot be read never fails what called it: the caller gets null and carries
 // on as if the feature were off (docs/ai-features.md, section 1). Mail text is
 // never written to the logs.
 
-import type { AppEnv } from "../env";
-
-/**
- * The binding as these calls use it. The generated `Ai` type names only the
- * models it knew of, which leaves out Cloudflare's newer ones.
- */
-interface AiBinding {
-  run(model: string, input: unknown): Promise<unknown>;
-}
+import type { Platform } from "../platform";
 
 interface RunOptions {
   /** Stops waiting after this long. */
@@ -24,16 +16,16 @@ interface RunOptions {
 /**
  * Runs a model and reads its answer with `read`, which returns null for an
  * answer it cannot use. Returns null, with a warning in the logs, on any
- * failure; without the binding, as under `wrangler dev --local`, quietly.
+ * failure; when the deployment has no models, quietly.
  */
 export async function runModel<T>(
-  env: Pick<AppEnv, "AI">,
+  env: Pick<Platform, "ai">,
   model: string,
   input: unknown,
   read: (output: unknown) => T | null,
   opts: RunOptions,
 ): Promise<T | null> {
-  const ai = env.AI as unknown as AiBinding | undefined;
+  const { ai } = env;
   if (!ai || opts.signal?.aborted) return null;
   let timer: ReturnType<typeof setTimeout> | undefined;
   let onAbort: (() => void) | undefined;

@@ -10,9 +10,8 @@
 
 import { DEFAULT_DEPLOYMENT_DEFAULTS, type DeploymentDefaults } from "@flaremail/api";
 import { aiSettings } from "./ai/settings";
-import type { AppEnv } from "./env";
+import type { Platform } from "./platform";
 import { normalizeTeamDomain } from "./auth/access";
-import { db } from "./directory/db";
 import { getSettings, putSetting, removeSetting } from "./directory/directory";
 
 export const SETTING = {
@@ -100,26 +99,26 @@ const value = (v: string | undefined | null) => (v && v.trim() ? v.trim() : null
  * Reads the configuration. While setup is unfinished it is read on every request, so the
  * first requests after onboarding see the result; afterwards it is cached for half a minute.
  */
-export async function getConfig(env: AppEnv): Promise<Config> {
+export async function getConfig(env: Platform): Promise<Config> {
   if (cached && cached.config.setupComplete && Date.now() - cached.at < CACHE_MS) return cached.config;
-  const stored = await getSettings(db(env), CONFIG_KEYS);
+  const stored = await getSettings(env.db, CONFIG_KEYS);
   const get = (key: string) => value(stored.get(key));
 
-  const varsWeb = value(env.WEB_HOSTNAME);
-  const varsAccount = value(env.CF_ACCOUNT_ID);
-  const teamDomain = value(env.ACCESS_TEAM_DOMAIN) ?? get(SETTING.accessTeamDomain);
+  const varsWeb = value(env.vars.WEB_HOSTNAME);
+  const varsAccount = value(env.vars.CF_ACCOUNT_ID);
+  const teamDomain = value(env.vars.ACCESS_TEAM_DOMAIN) ?? get(SETTING.accessTeamDomain);
   const config: Config = {
     webHostname: (varsWeb ?? get(SETTING.webHostname))?.toLowerCase() ?? null,
     accessTeamDomain: teamDomain ? normalizeTeamDomain(teamDomain) : null,
-    accessAud: value(env.ACCESS_AUD) ?? get(SETTING.accessAud),
+    accessAud: value(env.vars.ACCESS_AUD) ?? get(SETTING.accessAud),
     accessAppId: get(SETTING.accessAppId),
     accessPolicyId: get(SETTING.accessPolicyId),
     signInFromVars: Boolean(varsWeb),
-    ownerEmail: value(env.OWNER_EMAIL)?.toLowerCase() ?? null,
-    apiToken: value(env.FLAREMAIL_CF_API_TOKEN),
+    ownerEmail: value(env.vars.OWNER_EMAIL)?.toLowerCase() ?? null,
+    apiToken: value(env.vars.FLAREMAIL_CF_API_TOKEN),
     accountId: varsAccount ?? get(SETTING.accountId),
     accountIdUnsaved: varsAccount !== null && varsAccount !== get(SETTING.accountId),
-    workerName: value(env.WORKER_NAME) ?? get(SETTING.workerName) ?? "flaremail",
+    workerName: value(env.vars.WORKER_NAME) ?? get(SETTING.workerName) ?? "flaremail",
     setupComplete: Boolean(get(SETTING.setupCompletedAt)),
     defaults: parseDefaults(get(SETTING.defaults)),
     proxyHostname: get(SETTING.proxyHostname),
@@ -132,8 +131,8 @@ export async function getConfig(env: AppEnv): Promise<Config> {
 }
 
 /** Stores settings, removing those set to null, and forgets the cached configuration. */
-export async function saveSettings(env: AppEnv, values: Record<string, string | null>): Promise<void> {
-  const d = db(env);
+export async function saveSettings(env: Platform, values: Record<string, string | null>): Promise<void> {
+  const d = env.db;
   const [first, ...rest] = Object.entries(values).map(([key, v]) => (v === null ? removeSetting(d, key) : putSetting(d, key, v)));
   if (first) await d.batch([first, ...rest]);
   invalidateConfig();

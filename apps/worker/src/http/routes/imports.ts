@@ -12,9 +12,8 @@ import {
   type ImportProvider,
   type ImportSecurity,
 } from "@flaremail/api";
-import { mailboxStub, type AppEnv } from "../../env";
+import type { Platform } from "../../platform";
 import { requireMailbox } from "../../auth/context";
-import { db } from "../../directory/db";
 import { imports } from "../../directory/schema";
 import { randomId, sha256Hex } from "../../lib/crypto";
 import { ApiError, badRequest, conflict, notFound } from "../../lib/errors";
@@ -45,15 +44,15 @@ async function open(c: Ctx) {
 }
 
 /** Reads jobs, and restarts any whose runs stopped without a trace (a lost alarm). */
-async function toJobs(env: AppEnv, rows: ImportRow[]): Promise<ImportJob[]> {
+async function toJobs(env: Platform, rows: ImportRow[]): Promise<ImportJob[]> {
   const now = Date.now();
   const stale = rows.filter((r) => (r.status === "running" || r.status === "waiting") && now - r.updated_at > STALE_MS);
-  await Promise.all(stale.map((r) => env.IMPORTS.getByName(r.id).ensureScheduled()));
+  await Promise.all(stale.map((r) => env.imports.get(r.id).ensureScheduled()));
   return rows.map((r) => r.job);
 }
 
 async function getRow(c: Ctx, mailboxId: string): Promise<ImportRow> {
-  const row = await db(c.env)
+  const row = await c.env.db
     .select(IMPORT_ROW)
     .from(imports)
     .where(and(eq(imports.id, c.req.param("id")!), eq(imports.mailbox_id, mailboxId)))
@@ -64,7 +63,7 @@ async function getRow(c: Ctx, mailboxId: string): Promise<ImportRow> {
 
 importRoutes.get("/mailboxes/:mailbox/imports", async (c) => {
   const mailbox = await open(c);
-  const rows = await db(c.env)
+  const rows = await c.env.db
     .select(IMPORT_ROW)
     .from(imports)
     .where(eq(imports.mailbox_id, mailbox.id))
@@ -95,8 +94,8 @@ function importLogin(provider: ImportProvider, body: CreateImportRequest): { use
 }
 
 /** Refuses a second import of the same account into a mailbox, and more than MAX_ACTIVE at once. */
-async function requireImportRoom(env: AppEnv, mailboxId: string, username: string, host: string): Promise<void> {
-  const active = await db(env)
+async function requireImportRoom(env: Platform, mailboxId: string, username: string, host: string): Promise<void> {
+  const active = await env.db
     .select({ account: imports.account, host: imports.host })
     .from(imports)
     .where(and(eq(imports.mailbox_id, mailboxId), inArray(imports.status, ["running", "waiting"])));
@@ -119,7 +118,7 @@ importRoutes.post("/mailboxes/:mailbox/imports", async (c) => {
   await requireImportRoom(c.env, mailbox.id, username, host);
 
   const id = randomId("imp");
-  const job = await c.env.IMPORTS.getByName(id).start({
+  const job = await c.env.imports.get(id).start({
     id,
     mailbox_id: mailbox.id,
     provider: provider.id,
@@ -145,13 +144,13 @@ importRoutes.get("/mailboxes/:mailbox/imports/:id", async (c) => {
 importRoutes.delete("/mailboxes/:mailbox/imports/:id", async (c) => {
   const mailbox = await open(c);
   const row = await getRow(c, mailbox.id);
-  await c.env.IMPORTS.getByName(row.id).cancel();
-  await db(c.env).delete(imports).where(eq(imports.id, row.id));
+  await c.env.imports.get(row.id).cancel();
+  await c.env.db.delete(imports).where(eq(imports.id, row.id));
   return c.body(null, 204);
 });
 
 /** Where an uploaded message goes: `folder_name`, `folder`, or else the inbox. */
-async function uploadFolder(env: AppEnv, mailboxId: string, q: Record<string, string>): Promise<ImportFolder> {
+async function uploadFolder(env: Platform, mailboxId: string, q: Record<string, string>): Promise<ImportFolder> {
   if (q.folder_name !== undefined && q.folder_name !== "") {
     const name = cleanFolderName(q.folder_name, "/");
     if (!name) throw badRequest("folder_name is not a usable folder name.");
@@ -161,7 +160,7 @@ async function uploadFolder(env: AppEnv, mailboxId: string, q: Record<string, st
   }
   const ref = q.folder ? folderRef(q.folder) : "inbox";
   if (typeof ref !== "number") return { role: ref };
-  const folder = await mailboxStub(env, mailboxId).getFolder(ref);
+  const folder = await env.mailboxes.get(mailboxId).getFolder(ref);
   return folder.role ? { role: folder.role } : { name: folder.name };
 }
 
@@ -180,7 +179,7 @@ importRoutes.post("/mailboxes/:mailbox/imports/messages", async (c) => {
   const { parsed, index, search } = await indexMessage(raw);
   const { folder, flags } = filePlacement(parsed.fields, chosen);
   const key = `file:${await sha256Hex(raw)}`;
-  const stub = mailboxStub(c.env, mailbox.id);
+  const stub = c.env.mailboxes.get(mailbox.id);
   const duplicate: ImportMessageResult = { status: "duplicate", id: null, folder_id: null };
   if ((await stub.importExisting([{ key, folder, message_id: index.message_id }]))[0]) return c.json(duplicate);
 
@@ -208,7 +207,7 @@ importRoutes.post("/mailboxes/:mailbox/imports/messages", async (c) => {
     throw err;
   }
   if (result?.status !== "stored") {
-    await c.env.MESSAGES.delete(r2Key);
+    await c.env.files.delete(r2Key);
     if (result?.status === "full") throw new ApiError(507, "mailbox_full", "The mailbox is over its quota.");
     return c.json(duplicate);
   }

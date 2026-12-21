@@ -5,8 +5,8 @@ import { createMessageBatch, getQueueResult, createExecutionContext } from "clou
 import { env, exports } from "cloudflare:workers";
 import type { Mailbox, OutboundMessage, Page, MessageSummary, SendResult } from "@flaremail/api";
 import worker from "../src/index";
-import type { AppEnv } from "../src/env";
-import type { SendingEvent } from "../src/queues/sending-events";
+import type { Bindings } from "../src/cloudflare/bindings";
+import type { SendingEvent } from "../src/cloudflare/sending-events";
 import { aliceMailbox, deliver, json, mime, web } from "./helpers";
 
 let mailbox: Mailbox;
@@ -31,7 +31,7 @@ async function consume(events: SendingEvent[]) {
     events.map((body, i) => ({ id: `m${i}`, timestamp: new Date(), attempts: 1, body })),
   );
   const ctx = createExecutionContext();
-  await worker.queue(batch as MessageBatch<unknown>, env as unknown as AppEnv);
+  await worker.queue(batch as MessageBatch<unknown>, env as unknown as Bindings);
   return getQueueResult(batch, ctx);
 }
 

@@ -4,15 +4,11 @@
 // sending from a disabled mailbox. Storage is shared by the tests in this file.
 
 import { beforeAll, describe, expect, it } from "vitest";
-import { env } from "cloudflare:workers";
 import type { CreateAppPasswordResponse, Domain, Mailbox, Me, Permission, ScopeType, User } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
 import { requireMailbox, type AuthContext, type MailboxNeed } from "../src/auth/context";
-import { db } from "../src/directory/db";
 import { getUser, type ApiKeyRow, type UserRow } from "../src/directory/directory";
-import { aliceMailbox, json, web } from "./helpers";
+import { aliceMailbox, json, web, platform } from "./helpers";
 
-const appEnv = env as unknown as AppEnv;
 
 let me: Me;
 let alice: Mailbox;
@@ -40,8 +36,8 @@ beforeAll(async () => {
   alicePassword = await password(alice.id);
   offPassword = await password(off.id);
   await json(web(`/v1/mailboxes/${off.id}`, { method: "PATCH", body: { status: "disabled" } }));
-  owner = (await getUser(db(appEnv), me.user!.id))!;
-  bob = (await getUser(db(appEnv), bobUser.id))!;
+  owner = (await getUser(platform.db, me.user!.id))!;
+  bob = (await getUser(platform.db, bobUser.id))!;
 });
 
 function key(scopeType: ScopeType, scopeId: string | null, permissions: Permission[] = ["read", "send", "manage"]): AuthContext {
@@ -69,9 +65,9 @@ const proxy = (mailboxId: string, appPasswordId = alicePassword, userId = owner.
 });
 
 const opens = async (auth: AuthContext, mailboxId: string, need: MailboxNeed = "read") =>
-  (await requireMailbox(appEnv, auth, mailboxId, need)).id;
+  (await requireMailbox(platform, auth, mailboxId, need)).id;
 const refuses = (auth: AuthContext, mailboxId: string, need: MailboxNeed, status: number, text: string) =>
-  expect(requireMailbox(appEnv, auth, mailboxId, need)).rejects.toMatchObject({ status, text });
+  expect(requireMailbox(platform, auth, mailboxId, need)).rejects.toMatchObject({ status, text });
 
 describe("API keys", () => {
   it("need the permission the operation needs, checked before the mailbox", async () => {

@@ -10,7 +10,7 @@
 // answers to its own questions, and the details it asked for, to apply.
 
 import type { Category, KeyDetails, MailboxAiSettings, SmartTabsResult, SpamFilterResult } from "@flaremail/api";
-import { mailboxStub, type AppEnv } from "../env";
+import type { Platform } from "../platform";
 import type { AuthResults } from "../mail/auth-results";
 import { attachmentPreview, flattenAddresses, getHeader, type ParsedMessage } from "../mail/mime";
 import type { ArrivalCheckInput, ArrivalQuestions, DetailsSearch, IndexFields, SearchFields } from "../mailbox/types";
@@ -66,7 +66,7 @@ interface ArrivalAnswers {
  * it could read; null when it could read none, or gave none in time.
  */
 export async function classifyArrival(
-  env: Pick<AppEnv, "AI">,
+  env: Pick<Platform, "ai">,
   message: ArrivingMessage,
   asking: Pick<ArrivalQuestions, "spam" | "tab">,
 ): Promise<ArrivalAnswers | null> {
@@ -105,7 +105,7 @@ function widestSearch(searches: DetailsSearch[]): DetailsSearch {
  * gets the message as if its features were off.
  */
 export async function arrivalAnswers(
-  env: AppEnv,
+  env: Platform,
   targets: { id: string; ai: MailboxAiSettings }[],
   delivery: ArrivingDelivery,
   message: () => ArrivingMessage,
@@ -118,7 +118,7 @@ export async function arrivalAnswers(
         const features = { spam_filter: ai.spam_filter, smart_tabs: ai.smart_tabs && category === null, key_details: ai.key_details };
         if (!features.spam_filter && !features.smart_tabs && !features.key_details) return null;
         try {
-          return { id, asking: await mailboxStub(env, id).arrivalQuestions({ ...check, ...features }) };
+          return { id, asking: await env.mailboxes.get(id).arrivalQuestions({ ...check, ...features }) };
         } catch (err) {
           // Delivering to it will fail too, and the sender will retry.
           console.warn("Could not ask a mailbox what to ask about a message", err);

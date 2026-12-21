@@ -9,7 +9,7 @@
 // before succeeded, but the new index then answered as deleted, so every index gets a
 // name of its own.
 
-import type { AppEnv } from "../env";
+import type { Platform, VectorStore } from "../platform";
 import { randomId } from "../lib/crypto";
 import { badRequest } from "../lib/errors";
 import { accountId, cf, CloudflareApiError, cfRequest } from "./api";
@@ -34,7 +34,7 @@ const unavailable = () =>
   );
 
 /** The account the indexes are in. */
-async function account(env: AppEnv): Promise<string> {
+async function account(env: Platform): Promise<string> {
   const id = await accountId(env).catch(() => null);
   if (!id) {
     throw badRequest(
@@ -47,7 +47,7 @@ async function account(env: AppEnv): Promise<string> {
 const indexPath = (acct: string, name: string) => `/accounts/${acct}/vectorize/v2/indexes/${encodeURIComponent(name)}`;
 
 /** Whether an error says the index is gone: never made, or deleted. */
-export function isMissingIndex(err: unknown): boolean {
+function isMissingIndex(err: unknown): boolean {
   return err instanceof CloudflareApiError && (err.httpStatus === 404 || err.httpStatus === 410 || err.errors.some((e) => e.code === 3000 || e.code === 3005));
 }
 
@@ -55,7 +55,7 @@ export function isMissingIndex(err: unknown): boolean {
  * Checks that the token may use Vectorize, before a setting turns search by meaning on for
  * mailboxes made later. Throws a 400 that says what to add when it may not.
  */
-export async function checkVectorize(env: AppEnv): Promise<void> {
+async function checkVectorize(env: Platform): Promise<void> {
   const acct = await account(env);
   try {
     await cf(env, "GET", `/accounts/${acct}/vectorize/v2/indexes`);
@@ -66,7 +66,7 @@ export async function checkVectorize(env: AppEnv): Promise<void> {
 }
 
 /** Makes a mailbox's index, named after it with a suffix of its own, and returns the name. */
-export async function createIndex(env: AppEnv, mailboxId: string, dimensions: number): Promise<string> {
+async function createIndex(env: Platform, mailboxId: string, dimensions: number): Promise<string> {
   const acct = await account(env);
   // Index names are lower-case letters, digits, `-` and `_`; mailbox IDs already are.
   const name = `flaremail-${mailboxId.toLowerCase()}-${randomId("x", 6).slice(2)}`;
@@ -84,7 +84,7 @@ export async function createIndex(env: AppEnv, mailboxId: string, dimensions: nu
 }
 
 /** Deletes an index. One already gone counts as deleted. */
-export async function deleteIndex(env: AppEnv, name: string): Promise<void> {
+async function deleteIndex(env: Platform, name: string): Promise<void> {
   const acct = await account(env);
   try {
     await cf(env, "DELETE", indexPath(acct, name));
@@ -94,7 +94,7 @@ export async function deleteIndex(env: AppEnv, name: string): Promise<void> {
 }
 
 /** Adds vectors, or replaces those with the same IDs. They become searchable a few minutes later. */
-export async function upsertVectors(env: AppEnv, name: string, vectors: { id: string; values: Float32Array | number[] }[]): Promise<void> {
+async function upsertVectors(env: Platform, name: string, vectors: { id: string; values: Float32Array | number[] }[]): Promise<void> {
   if (vectors.length === 0) return;
   const acct = await account(env);
   for (let i = 0; i < vectors.length; i += UPSERT_BATCH) {
@@ -107,7 +107,7 @@ export async function upsertVectors(env: AppEnv, name: string, vectors: { id: st
 }
 
 /** Deletes vectors by ID. IDs the index does not have are ignored. */
-export async function deleteVectors(env: AppEnv, name: string, ids: string[]): Promise<void> {
+async function deleteVectors(env: Platform, name: string, ids: string[]): Promise<void> {
   if (ids.length === 0) return;
   const acct = await account(env);
   for (let i = 0; i < ids.length; i += DELETE_BATCH) {
@@ -116,8 +116,8 @@ export async function deleteVectors(env: AppEnv, name: string, ids: string[]): P
 }
 
 /** The `topK` vectors nearest to `vector`, best first, with their cosine similarity. */
-export async function queryVectors(
-  env: AppEnv,
+async function queryVectors(
+  env: Platform,
   name: string,
   vector: Float32Array | number[],
   topK: number,
@@ -135,4 +135,17 @@ export async function queryVectors(
   return (result?.matches ?? []).flatMap((m) =>
     typeof m.id === "string" && typeof m.score === "number" && Number.isFinite(m.score) ? [{ id: m.id, score: m.score }] : [],
   );
+}
+
+/** Vectorize as flaremail's vector store. */
+export function vectorize(env: Platform): VectorStore {
+  return {
+    check: () => checkVectorize(env),
+    createIndex: (mailboxId, dimensions) => createIndex(env, mailboxId, dimensions),
+    deleteIndex: (name) => deleteIndex(env, name),
+    upsert: (name, vectors) => upsertVectors(env, name, vectors),
+    delete: (name, ids) => deleteVectors(env, name, ids),
+    query: (name, vector, topK, signal) => queryVectors(env, name, vector, topK, signal),
+    isMissingIndex,
+  };
 }

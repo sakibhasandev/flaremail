@@ -16,7 +16,7 @@ import type {
   UpdateMailboxRequest,
   UpdateUserRequest,
 } from "@flaremail/api";
-import { mailboxStub, type AppEnv } from "../../env";
+import type { Platform } from "../../platform";
 import {
   adminDomainIds,
   canManageMailbox,
@@ -58,7 +58,6 @@ import {
   type MailboxRow,
   type UserRow,
 } from "../../directory/directory";
-import { db } from "../../directory/db";
 import { imports, mailboxes, users } from "../../directory/schema";
 import { hasApiToken, listZones } from "../../cloudflare/api";
 import { trySyncAccessPolicy } from "../../cloudflare/web";
@@ -81,18 +80,18 @@ export const adminRoutes = new Hono<HonoEnv>();
 
 // ---------------------------------------------------------------- helpers
 
-async function domainOr404(env: AppEnv, idOrName: string): Promise<DomainRow> {
-  const domain = await getDomain(db(env), idOrName);
+async function domainOr404(env: Platform, idOrName: string): Promise<DomainRow> {
+  const domain = await getDomain(env.db, idOrName);
   if (!domain) throw notFound("Domain");
   return domain;
 }
 
-async function addressOr404(env: AppEnv, idOrAddress: string): Promise<AddressRow> {
+async function addressOr404(env: Platform, idOrAddress: string): Promise<AddressRow> {
   let row: AddressRow | null;
   if (idOrAddress.includes("@")) {
     const parts = splitAddress(idOrAddress);
-    row = parts ? await findAddress(db(env), parts.local, parts.domain) : null;
-  } else row = await getAddress(db(env), idOrAddress);
+    row = parts ? await findAddress(env.db, parts.local, parts.domain) : null;
+  } else row = await getAddress(env.db, idOrAddress);
   if (!row) throw notFound("Address");
   return row;
 }
@@ -109,20 +108,20 @@ const PURGE_DELAY_SECONDS = 60;
 
 /** The mailbox in the path, when the signed-in person manages it. Others get a 404. */
 async function managedMailbox(c: Ctx): Promise<MailboxRow> {
-  const mailbox = await getMailbox(db(c.env), c.req.param("mailbox")!);
+  const mailbox = await getMailbox(c.env.db, c.req.param("mailbox")!);
   if (!mailbox || !(await canManageMailbox(c.env, c.get("auth"), mailbox.id))) throw notFound("Mailbox");
   return mailbox;
 }
 
 /** A requested new address, on a domain the signed-in person administers, that no one has yet. */
-async function newAddress(env: AppEnv, auth: AuthContext, value: unknown): Promise<{ local: string; domain: DomainRow }> {
+async function newAddress(env: Platform, auth: AuthContext, value: unknown): Promise<{ local: string; domain: DomainRow }> {
   const parts = splitAddress(requireString(value, "address", 320));
   if (!parts) throw badRequest("Invalid address.");
   validLocalPart(parts.local);
-  const domain = await getDomain(db(env), parts.domain);
+  const domain = await getDomain(env.db, parts.domain);
   if (!domain) throw badRequest(`${parts.domain} is not a flaremail domain. Add it first.`);
   await requireDomainAdmin(env, auth, domain.id);
-  if (await findAddress(db(env), parts.local, parts.domain)) throw conflict(`${parts.local}@${parts.domain} already exists.`);
+  if (await findAddress(env.db, parts.local, parts.domain)) throw conflict(`${parts.local}@${parts.domain} already exists.`);
   return { local: parts.local, domain };
 }
 
@@ -130,15 +129,15 @@ async function newAddress(env: AppEnv, auth: AuthContext, value: unknown): Promi
  * Routes a new address to this Worker, when its domain is below its zone's apex. The zone's
  * catch-all covers the apex domain's addresses, so those need no rule of their own.
  */
-async function addressRule(env: AppEnv, domain: DomainRow, local: string): Promise<string | null> {
+async function addressRule(env: Platform, domain: DomainRow, local: string): Promise<string | null> {
   if (!domain.zone_name || domain.zone_name === domain.name) return null;
   return createAddressRule(env, domain, `${local}@${domain.name}`);
 }
 
 /** Domain admins may point addresses only at mailboxes they already manage, so they cannot take over others. */
-async function checkTargets(env: AppEnv, auth: AuthContext, mailboxIds: string[]): Promise<void> {
+async function checkTargets(env: Platform, auth: AuthContext, mailboxIds: string[]): Promise<void> {
   for (const id of mailboxIds) {
-    if (!(await getMailbox(db(env), id))) throw badRequest(`Mailbox ${id} does not exist.`);
+    if (!(await getMailbox(env.db, id))) throw badRequest(`Mailbox ${id} does not exist.`);
     if (!isOwner(auth) && !(await canManageMailbox(env, auth, id))) {
       throw forbidden(`You do not manage mailbox ${id}.`);
     }
@@ -182,9 +181,9 @@ function validLocalPart(local: string): void {
   if (local.includes("+")) throw badRequest("Addresses cannot contain +: it separates a tag that is ignored on delivery.");
 }
 
-async function applySetup(env: AppEnv, domain: DomainRow, mode: "api" | "manual"): Promise<void> {
+async function applySetup(env: Platform, domain: DomainRow, mode: "api" | "manual"): Promise<void> {
   const outcome = mode === "api" ? await runDomainSetup(env, domain) : manualSetup(domain.name, domain.zone_name);
-  await updateDomain(db(env), domain.id, {
+  await updateDomain(env.db, domain.id, {
     zone_id: outcome.zone_id ?? domain.zone_id,
     zone_name: outcome.zone_name ?? domain.zone_name,
     status: outcome.status,
@@ -194,8 +193,8 @@ async function applySetup(env: AppEnv, domain: DomainRow, mode: "api" | "manual"
   });
 }
 
-async function domainResponse(env: AppEnv, id: string) {
-  return (await listDomains(db(env), [id]))[0]!;
+async function domainResponse(env: Platform, id: string) {
+  return (await listDomains(env.db, [id]))[0]!;
 }
 
 // ---------------------------------------------------------------- domains
@@ -204,7 +203,7 @@ adminRoutes.get("/domains", async (c) => {
   const auth = c.get("auth");
   // The owner's list is every domain, with no list of IDs to send.
   const ids = isOwner(auth) ? undefined : await adminDomainIds(c.env, auth);
-  return c.json({ items: await listDomains(db(c.env), ids), next_cursor: null });
+  return c.json({ items: await listDomains(c.env.db, ids), next_cursor: null });
 });
 
 adminRoutes.post("/domains", async (c) => {
@@ -213,11 +212,11 @@ adminRoutes.post("/domains", async (c) => {
   const body = await readJson<CreateDomainRequest>(c);
   const name = normalizeDomain(requireString(body.name, "name", 253));
   if (!isValidDomain(name)) throw badRequest("Invalid domain name.");
-  if (await getDomain(db(c.env), name)) throw conflict(`${name} is already added.`);
+  if (await getDomain(c.env.db, name)) throw conflict(`${name} is already added.`);
   const tokenSet = await hasApiToken(c.env);
   const mode = body.mode ?? (tokenSet ? "api" : "manual");
   if (mode === "api" && !tokenSet) throw badRequest("No Cloudflare API token is set. Use manual mode.");
-  if (body.catch_all_mailbox_id && !(await getMailbox(db(c.env), body.catch_all_mailbox_id))) {
+  if (body.catch_all_mailbox_id && !(await getMailbox(c.env.db, body.catch_all_mailbox_id))) {
     throw badRequest("The catch-all mailbox does not exist.");
   }
   const row: DomainRow = {
@@ -232,13 +231,13 @@ adminRoutes.post("/domains", async (c) => {
     sending_subdomain_id: null,
     created_at: Date.now(),
   };
-  await insertDomain(db(c.env), row);
+  await insertDomain(c.env.db, row);
   try {
     await applySetup(c.env, row, mode);
   } catch (err) {
     // Setup records what fails as a step. Anything else leaves no half-added domain behind,
     // so that adding it again works.
-    await deleteDomain(db(c.env), row.id);
+    await deleteDomain(c.env.db, row.id);
     throw err;
   }
   return c.json(await domainResponse(c.env, row.id), 201);
@@ -257,7 +256,7 @@ adminRoutes.patch("/domains/:domain", async (c) => {
   const body = await readJson<UpdateDomainRequest>(c);
   if (body.catch_all_mailbox_id !== undefined) {
     if (body.catch_all_mailbox_id !== null) await checkTargets(c.env, auth, [body.catch_all_mailbox_id]);
-    await updateDomain(db(c.env), domain.id, { catch_all_mailbox_id: body.catch_all_mailbox_id });
+    await updateDomain(c.env.db, domain.id, { catch_all_mailbox_id: body.catch_all_mailbox_id });
   }
   return c.json(await domainResponse(c.env, domain.id));
 });
@@ -275,17 +274,17 @@ adminRoutes.delete("/domains/:domain", async (c) => {
   requireOwner(c.get("auth"));
   const domain = await domainOr404(c.env, c.req.param("domain"));
   // Mailboxes stay: they can have addresses on other domains.
-  for (const address of await listAddresses(db(c.env), { domainIds: [domain.id] })) {
+  for (const address of await listAddresses(c.env.db, { domainIds: [domain.id] })) {
     if (address.routing_rule_id) await deleteAddressRule(c.env, domain, address.routing_rule_id);
   }
   await teardownDomain(c.env, domain).catch((err) => console.error("teardown failed", err));
-  await deleteDomain(db(c.env), domain.id);
+  await deleteDomain(c.env.db, domain.id);
   return c.body(null, 204);
 });
 
 adminRoutes.get("/cloudflare/zones", async (c) => {
   requireOwner(c.get("auth"));
-  const added = new Set(await allDomainNames(db(c.env)));
+  const added = new Set(await allDomainNames(c.env.db));
   const zones: CloudflareZone[] = (await listZones(c.env)).map((z) => ({
     id: z.id,
     name: z.name,
@@ -298,14 +297,14 @@ adminRoutes.get("/cloudflare/zones", async (c) => {
 // ---------------------------------------------------------------- mailboxes
 
 /** Deletes the conversations with Ask your inbox of people who can no longer open these mailboxes. */
-async function forgetConversations(env: AppEnv, mailboxIds: string[], userIds: string[]): Promise<void> {
+async function forgetConversations(env: Platform, mailboxIds: string[], userIds: string[]): Promise<void> {
   if (!userIds.length) return;
-  await Promise.all(mailboxIds.map((m) => mailboxStub(env, m).clearAssistant(userIds)));
+  await Promise.all(mailboxIds.map((m) => env.mailboxes.get(m).clearAssistant(userIds)));
 }
 
 /** Refuses a list of user IDs that names someone who does not exist. */
-async function checkUsers(env: AppEnv, userIds: string[]): Promise<void> {
-  for (const u of userIds) if (!(await getUser(db(env), u))) throw badRequest(`User ${u} does not exist.`);
+async function checkUsers(env: Platform, userIds: string[]): Promise<void> {
+  for (const u of userIds) if (!(await getUser(env.db, u))) throw badRequest(`User ${u} does not exist.`);
 }
 
 function statusParam(value: unknown): "active" | "disabled" {
@@ -314,7 +313,7 @@ function statusParam(value: unknown): "active" | "disabled" {
 }
 
 /** The columns a change to a mailbox sets, with each field checked in turn. */
-async function mailboxChanges(env: AppEnv, auth: AuthContext, current: MailboxRow, body: UpdateMailboxRequest) {
+async function mailboxChanges(env: Platform, auth: AuthContext, current: MailboxRow, body: UpdateMailboxRequest) {
   const set: Partial<typeof mailboxes.$inferInsert> = {};
   if (body.display_name !== undefined) set.display_name = requireString(body.display_name, "display_name", 200);
   if (body.status !== undefined) set.status = statusParam(body.status);
@@ -333,8 +332,8 @@ async function mailboxChanges(env: AppEnv, auth: AuthContext, current: MailboxRo
 }
 
 /** Deletes what each AI feature that is off kept while it was on. */
-async function clearAiData(env: AppEnv, mailboxId: string, ai: Partial<MailboxAiSettings>): Promise<void> {
-  const stub = mailboxStub(env, mailboxId);
+async function clearAiData(env: Platform, mailboxId: string, ai: Partial<MailboxAiSettings>): Promise<void> {
+  const stub = env.mailboxes.get(mailboxId);
   // The spam filter's examples, and what the writing model made, are kept only while their feature is on.
   if (!ai.spam_filter) await stub.clearSpamExamples();
   const off = [...(ai.summaries ? [] : (["summary"] as const)), ...(ai.writing_help ? [] : (["replies"] as const))];
@@ -344,11 +343,11 @@ async function clearAiData(env: AppEnv, mailboxId: string, ai: Partial<MailboxAi
 }
 
 /** Sets who can open a mailbox, and forgets the conversations of those who no longer can. */
-async function replaceMailboxUsers(env: AppEnv, mailboxId: string, value: unknown): Promise<void> {
+async function replaceMailboxUsers(env: Platform, mailboxId: string, value: unknown): Promise<void> {
   const userIds = stringArray(value, "user_ids");
   await checkUsers(env, userIds);
-  const before = await mailboxUserIds(db(env), mailboxId);
-  await setMailboxUsers(db(env), mailboxId, userIds);
+  const before = await mailboxUserIds(env.db, mailboxId);
+  await setMailboxUsers(env.db, mailboxId, userIds);
   await forgetConversations(env, [mailboxId], before.filter((u) => !userIds.includes(u)));
 }
 
@@ -356,9 +355,9 @@ adminRoutes.get("/mailboxes", async (c) => {
   const auth = c.get("auth");
   let ids: string[] | undefined;
   if (c.req.query("scope") === "admin") {
-    if (!isOwner(auth)) ids = await mailboxIdsOnDomains(db(c.env), await adminDomainIds(c.env, auth));
+    if (!isOwner(auth)) ids = await mailboxIdsOnDomains(c.env.db, await adminDomainIds(c.env, auth));
   } else ids = await openableMailboxIds(c.env, auth);
-  return c.json({ items: await listMailboxes(db(c.env), ids), next_cursor: null });
+  return c.json({ items: await listMailboxes(c.env.db, ids), next_cursor: null });
 });
 
 adminRoutes.post("/mailboxes", async (c) => {
@@ -380,7 +379,7 @@ adminRoutes.post("/mailboxes", async (c) => {
   // Before anything else is made, so a token that may not use Vectorize leaves nothing behind.
   const searchIndex = ai.semantic_search ? await createSearchIndex(c.env, mailboxId) : null;
   const ruleId = await addressRule(c.env, domain, local);
-  await db(c.env).insert(mailboxes).values({
+  await c.env.db.insert(mailboxes).values({
     id: mailboxId,
     display_name: displayName,
     status: "active",
@@ -392,24 +391,24 @@ adminRoutes.post("/mailboxes", async (c) => {
   });
   await searchIndexChanged(c.env, mailboxId, null, searchIndex);
   await insertAddress(
-    db(c.env),
+    c.env.db,
     { id: randomId("adr"), local_part: local, domain_id: domain.id, routing_rule_id: ruleId, created_at: now },
     [mailboxId],
   );
-  if (userIds.length) await setMailboxUsers(db(c.env), mailboxId, userIds);
-  return c.json((await listMailboxes(db(c.env), [mailboxId]))[0], 201);
+  if (userIds.length) await setMailboxUsers(c.env.db, mailboxId, userIds);
+  return c.json((await listMailboxes(c.env.db, [mailboxId]))[0], 201);
 });
 
 adminRoutes.get("/mailboxes/:mailbox", async (c) => {
   const auth = c.get("auth");
   const id = c.req.param("mailbox");
   const allowed = (await openableMailboxIds(c.env, auth)).includes(id) || (await canManageMailbox(c.env, auth, id));
-  const mailbox = allowed ? (await listMailboxes(db(c.env), [id]))[0] : undefined;
+  const mailbox = allowed ? (await listMailboxes(c.env.db, [id]))[0] : undefined;
   if (!mailbox) throw notFound("Mailbox");
   const detail: MailboxDetail = {
     ...mailbox,
-    usage: await mailboxStub(c.env, id).usage(),
-    user_ids: await mailboxUserIds(db(c.env), id),
+    usage: await c.env.mailboxes.get(id).usage(),
+    user_ids: await mailboxUserIds(c.env.db, id),
   };
   return c.json(detail);
 });
@@ -419,37 +418,37 @@ adminRoutes.patch("/mailboxes/:mailbox", async (c) => {
   const id = current.id;
   const body = await readJson<UpdateMailboxRequest>(c);
   const set = await mailboxChanges(c.env, c.get("auth"), current, body);
-  if (Object.keys(set).length) await db(c.env).update(mailboxes).set(set).where(eq(mailboxes.id, id));
+  if (Object.keys(set).length) await c.env.db.update(mailboxes).set(set).where(eq(mailboxes.id, id));
   if (set.search_index !== undefined) await searchIndexChanged(c.env, id, current.search_index, set.search_index);
   if (set.ai) await clearAiData(c.env, id, set.ai);
   if (body.user_ids !== undefined) await replaceMailboxUsers(c.env, id, body.user_ids);
-  return c.json((await listMailboxes(db(c.env), [id]))[0]);
+  return c.json((await listMailboxes(c.env.db, [id]))[0]);
 });
 
 adminRoutes.delete("/mailboxes/:mailbox", async (c) => {
   const { id, search_index: searchIndex } = await managedMailbox(c);
   // Addresses that pointed only at this mailbox go with it.
-  const addresses = await listAddresses(db(c.env), { mailboxId: id });
+  const addresses = await listAddresses(c.env.db, { mailboxId: id });
   for (const a of addresses) {
     if (a.mailbox_ids.length > 1) continue;
-    const domain = await getDomain(db(c.env), a.domain_id);
+    const domain = await getDomain(c.env.db, a.domain_id);
     if (domain && a.routing_rule_id) await deleteAddressRule(c.env, domain, a.routing_rule_id);
-    await deleteAddress(db(c.env), a.id);
+    await deleteAddress(c.env.db, a.id);
   }
   // Stop its imports now, so their provider passwords are deleted with it.
-  const active = await db(c.env)
+  const active = await c.env.db
     .select({ id: imports.id })
     .from(imports)
     .where(and(eq(imports.mailbox_id, id), inArray(imports.status, ["running", "waiting"])));
-  await Promise.all(active.map((r) => c.env.IMPORTS.getByName(r.id).cancel()));
+  await Promise.all(active.map((r) => c.env.imports.get(r.id).cancel()));
   // The purge is queued first, to run once the mailbox is gone from the directory. It also
   // destroys the mailbox object, so if this request stops after the directory row is
   // deleted, nothing is left that no one can reach.
-  await c.env.EVENTS.send({ kind: "purge_mailbox", mailbox_id: id }, { delaySeconds: PURGE_DELAY_SECONDS });
-  if (searchIndex) await c.env.EVENTS.send({ kind: "drop_search_index", index: searchIndex });
-  await db(c.env).delete(mailboxes).where(eq(mailboxes.id, id));
+  await c.env.jobs.send({ kind: "purge_mailbox", mailbox_id: id }, { delaySeconds: PURGE_DELAY_SECONDS });
+  if (searchIndex) await c.env.jobs.send({ kind: "drop_search_index", index: searchIndex });
+  await c.env.db.delete(mailboxes).where(eq(mailboxes.id, id));
   try {
-    await mailboxStub(c.env, id).destroy();
+    await c.env.mailboxes.get(id).destroy();
   } catch (err) {
     console.warn("Could not destroy a deleted mailbox's object now; its purge will", id, err);
   }
@@ -464,10 +463,10 @@ adminRoutes.get("/addresses", async (c) => {
   let domainIds = isOwner(auth) ? undefined : await adminDomainIds(c.env, auth);
   const domainFilter = c.req.query("domain");
   if (domainFilter) {
-    const d = await getDomain(db(c.env), domainFilter);
+    const d = await getDomain(c.env.db, domainFilter);
     domainIds = d && (!domainIds || domainIds.includes(d.id)) ? [d.id] : [];
   }
-  const items = await listAddresses(db(c.env), { domainIds, mailboxId: c.req.query("mailbox") || undefined });
+  const items = await listAddresses(c.env.db, { domainIds, mailboxId: c.req.query("mailbox") || undefined });
   return c.json({ items, next_cursor: null });
 });
 
@@ -481,11 +480,11 @@ adminRoutes.post("/addresses", async (c) => {
   const ruleId = await addressRule(c.env, domain, local);
   const id = randomId("adr");
   await insertAddress(
-    db(c.env),
+    c.env.db,
     { id, local_part: local, domain_id: domain.id, routing_rule_id: ruleId, created_at: Date.now() },
     mailboxIds,
   );
-  const row = (await getAddress(db(c.env), id))!;
+  const row = (await getAddress(c.env.db, id))!;
   return c.json(toAddress(row, mailboxIds), 201);
 });
 
@@ -496,15 +495,15 @@ adminRoutes.patch("/addresses/:address", async (c) => {
   const mailboxIds = [...new Set(stringArray(body.mailbox_ids, "mailbox_ids"))];
   if (mailboxIds.length === 0) throw badRequest("mailbox_ids must name at least one mailbox.");
   await checkTargets(c.env, auth, mailboxIds);
-  await setAddressTargets(db(c.env), row.id, mailboxIds);
-  return c.json(toAddress(row, (await addressTargets(db(c.env), [row.id])).get(row.id) ?? []));
+  await setAddressTargets(c.env.db, row.id, mailboxIds);
+  return c.json(toAddress(row, (await addressTargets(c.env.db, [row.id])).get(row.id) ?? []));
 });
 
 adminRoutes.delete("/addresses/:address", async (c) => {
   const row = await managedAddress(c);
-  const domain = await getDomain(db(c.env), row.domain_id);
+  const domain = await getDomain(c.env.db, row.domain_id);
   if (domain && row.routing_rule_id) await deleteAddressRule(c.env, domain, row.routing_rule_id);
-  await deleteAddress(db(c.env), row.id);
+  await deleteAddress(c.env.db, row.id);
   return c.body(null, 204);
 });
 
@@ -512,32 +511,32 @@ adminRoutes.delete("/addresses/:address", async (c) => {
 
 const ROLES: Role[] = ["owner", "domain_admin", "member"];
 
-async function userResponse(env: AppEnv, id: string) {
-  const row = await getUser(db(env), id);
+async function userResponse(env: Platform, id: string) {
+  const row = await getUser(env.db, id);
   if (!row) throw notFound("User");
-  return (await toUsers(db(env), [row], await allDomainNames(db(env))))[0]!;
+  return (await toUsers(env.db, [row], await allDomainNames(env.db)))[0]!;
 }
 
 /** Refuses to leave the deployment without an owner. */
-async function keepAnOwner(env: AppEnv): Promise<void> {
-  if ((await ownerCount(db(env))) <= 1) throw conflict("A deployment needs at least one owner.");
+async function keepAnOwner(env: Platform): Promise<void> {
+  if ((await ownerCount(env.db)) <= 1) throw conflict("A deployment needs at least one owner.");
 }
 
 /** Changes a user's role, keeping at least one owner. */
-async function changeRole(env: AppEnv, row: UserRow, role: Role): Promise<void> {
+async function changeRole(env: Platform, row: UserRow, role: Role): Promise<void> {
   if (!ROLES.includes(role)) throw badRequest("role must be owner, domain_admin or member.");
   if (row.role === "owner" && role !== "owner") await keepAnOwner(env);
-  await db(env).update(users).set({ role }).where(eq(users.id, row.id));
+  await env.db.update(users).set({ role }).where(eq(users.id, row.id));
 }
 
-async function checkAccessLists(env: AppEnv, mailboxIds: string[], domainIds: string[]): Promise<void> {
-  for (const m of mailboxIds) if (!(await getMailbox(db(env), m))) throw badRequest(`Mailbox ${m} does not exist.`);
-  for (const d of domainIds) if (!(await getDomain(db(env), d))) throw badRequest(`Domain ${d} does not exist.`);
+async function checkAccessLists(env: Platform, mailboxIds: string[], domainIds: string[]): Promise<void> {
+  for (const m of mailboxIds) if (!(await getMailbox(env.db, m))) throw badRequest(`Mailbox ${m} does not exist.`);
+  for (const d of domainIds) if (!(await getDomain(env.db, d))) throw badRequest(`Domain ${d} does not exist.`);
 }
 
 adminRoutes.get("/users", async (c) => {
   requireOwner(c.get("auth"));
-  const items = await toUsers(db(c.env), await listUserRows(db(c.env)), await allDomainNames(db(c.env)));
+  const items = await toUsers(c.env.db, await listUserRows(c.env.db), await allDomainNames(c.env.db));
   return c.json({ items, next_cursor: null });
 });
 
@@ -547,13 +546,13 @@ adminRoutes.post("/users", async (c) => {
   const email = requireString(body.email, "email", 320).toLowerCase();
   if (!splitAddress(email)) throw badRequest("Invalid email address.");
   if (!ROLES.includes(body.role)) throw badRequest("role must be owner, domain_admin or member.");
-  if (await getUserByEmail(db(c.env), email)) throw conflict(`${email} is already a user.`);
+  if (await getUserByEmail(c.env.db, email)) throw conflict(`${email} is already a user.`);
   const mailboxIds = stringArray(body.mailbox_ids, "mailbox_ids");
   const domainIds = stringArray(body.domain_ids, "domain_ids");
   await checkAccessLists(c.env, mailboxIds, domainIds);
   const id = randomId("usr");
-  await db(c.env).insert(users).values({ id, email, role: body.role, created_at: Date.now() });
-  await setUserAccess(db(c.env), id, mailboxIds, body.role === "domain_admin" ? domainIds : []);
+  await c.env.db.insert(users).values({ id, email, role: body.role, created_at: Date.now() });
+  await setUserAccess(c.env.db, id, mailboxIds, body.role === "domain_admin" ? domainIds : []);
   await trySyncAccessPolicy(c.env);
   return c.json(await userResponse(c.env, id), 201);
 });
@@ -561,15 +560,15 @@ adminRoutes.post("/users", async (c) => {
 adminRoutes.patch("/users/:user", async (c) => {
   requireOwner(c.get("auth"));
   const id = c.req.param("user");
-  const row = await getUser(db(c.env), id);
+  const row = await getUser(c.env.db, id);
   if (!row) throw notFound("User");
   const body = await readJson<UpdateUserRequest>(c);
   if (body.role !== undefined) await changeRole(c.env, row, body.role);
   const mailboxIds = body.mailbox_ids === undefined ? undefined : stringArray(body.mailbox_ids, "mailbox_ids");
   const domainIds = body.domain_ids === undefined ? undefined : stringArray(body.domain_ids, "domain_ids");
   await checkAccessLists(c.env, mailboxIds ?? [], domainIds ?? []);
-  const before = mailboxIds === undefined ? [] : await userMailboxIds(db(c.env), id);
-  await setUserAccess(db(c.env), id, mailboxIds, domainIds);
+  const before = mailboxIds === undefined ? [] : await userMailboxIds(c.env.db, id);
+  await setUserAccess(c.env.db, id, mailboxIds, domainIds);
   if (mailboxIds !== undefined) await forgetConversations(c.env, before.filter((m) => !mailboxIds.includes(m)), [id]);
   return c.json(await userResponse(c.env, id));
 });
@@ -578,12 +577,12 @@ adminRoutes.delete("/users/:user", async (c) => {
   const auth = c.get("auth");
   requireOwner(auth);
   const id = c.req.param("user");
-  const row = await getUser(db(c.env), id);
+  const row = await getUser(c.env.db, id);
   if (!row) throw notFound("User");
   if (auth.kind === "access" && auth.user?.id === id) throw conflict("You cannot remove yourself.");
   if (row.role === "owner") await keepAnOwner(c.env);
-  const opened = await userMailboxIds(db(c.env), id);
-  await db(c.env).delete(users).where(eq(users.id, id));
+  const opened = await userMailboxIds(c.env.db, id);
+  await c.env.db.delete(users).where(eq(users.id, id));
   await forgetConversations(c.env, opened, [id]);
   await trySyncAccessPolicy(c.env);
   return c.body(null, 204);

@@ -3,7 +3,7 @@
 // app, which was told the message was accepted, learns that it was not
 // delivered.
 
-import { mailboxStub, type AppEnv } from "../env";
+import type { Platform } from "../platform";
 import { splitAddress } from "../lib/address";
 import { composeFailureNotice } from "./compose";
 import { deleteUnreferenced, indexMessage, putRaw } from "./ingest";
@@ -18,7 +18,7 @@ export function failureNoticeKey(outboundId: number, recipient: string): string 
 }
 
 export async function storeFailureNotice(
-  env: AppEnv,
+  env: Platform,
   mailboxId: string,
   input: {
     outboundId: number;
@@ -44,7 +44,7 @@ export async function storeFailureNotice(
   const key = await putRaw(env, mailboxId, raw);
   let result;
   try {
-    result = await mailboxStub(env, mailboxId).deliver({
+    result = await env.mailboxes.get(mailboxId).deliver({
       r2_key: key,
       size: raw.length,
       received_at: Date.now(),
@@ -60,5 +60,5 @@ export async function storeFailureNotice(
     await deleteUnreferenced(env, mailboxId, [key]);
     throw err;
   }
-  if (result.status !== "stored") await env.MESSAGES.delete(key);
+  if (result.status !== "stored") await env.files.delete(key);
 }

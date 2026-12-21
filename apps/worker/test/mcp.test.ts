@@ -5,10 +5,10 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { env, exports } from "cloudflare:workers";
 import type { ConnectedAgent, CreateApiKeyResponse, Domain, Mailbox, Page, User } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import { aliceMailbox, API, deliver, fetchApp, json, jsonBody, mime, textMessage, WEB } from "./helpers";
 
-const appEnv = env as unknown as AppEnv;
+const appEnv = env as unknown as Bindings;
 
 /** A request to the web hostname, signed in as `as` (dev bypass), or as the owner. */
 function web(path: string, init: { method?: string; body?: unknown; as?: string } = {}) {
@@ -22,7 +22,7 @@ const LEGACY = { "MCP-Protocol-Version": "2025-11-25" };
 const META = { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} };
 
 /** A POST to /mcp on the API hostname. */
-function mcp(key: string | null, message: unknown, init: { headers?: Record<string, string>; bindings?: Partial<AppEnv> } = {}) {
+function mcp(key: string | null, message: unknown, init: { headers?: Record<string, string>; bindings?: Partial<Bindings> } = {}) {
   const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "application/json, text/event-stream", ...init.headers };
   if (key) headers.Authorization = `Bearer ${key}`;
   const request = new Request(`${API}/mcp`, { method: "POST", headers, body: JSON.stringify(message) });

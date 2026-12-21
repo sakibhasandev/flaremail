@@ -4,7 +4,7 @@
 // the person decides.
 
 import type { AssistAction } from "@flaremail/api";
-import type { AppEnv } from "../env";
+import type { Platform } from "../platform";
 import { askWriter, cleanText, emailBlock, newText, readerLine, shorten, type Reader, type WriterMessage } from "./write";
 
 const REPLIES_TIMEOUT_MS = 20_000;
@@ -45,7 +45,7 @@ export function readReplies(answer: Record<string, unknown>): string[] | null {
 }
 
 /** Up to three replies to the last of `messages` (oldest first; the others are for context), or null on failure. */
-export function suggestReplies(env: Pick<AppEnv, "AI">, messages: WriterMessage[], reader: Reader, signal?: AbortSignal): Promise<string[] | null> {
+export function suggestReplies(env: Pick<Platform, "ai">, messages: WriterMessage[], reader: Reader, signal?: AbortSignal): Promise<string[] | null> {
   const content = [
     readerLine(reader),
     "",
@@ -92,7 +92,7 @@ function readAssist(answer: Record<string, unknown>): string | null {
 
 /** Drafts or rewrites `text` as `action` asks, with the message being answered for context. Null on failure. */
 export function assist(
-  env: Pick<AppEnv, "AI">,
+  env: Pick<Platform, "ai">,
   input: { action: AssistAction; text: string; answering: WriterMessage[] },
   reader: Reader,
   signal?: AbortSignal,

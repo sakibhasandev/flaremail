@@ -8,20 +8,20 @@ import { beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import type { Me, ProxyHostnameCheck, ProxySettings, ProxyUpdateStatus } from "@flaremail/api";
 import { inArray } from "drizzle-orm";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import { SETTING } from "../src/config";
-import { db } from "../src/directory/db";
 import { getSetting } from "../src/directory/directory";
 import { settings } from "../src/directory/schema";
 import type { ServerAddress, Transport } from "../src/import/imap";
 import { testProxy } from "../src/proxy/test";
 import { updaterScript } from "../src/proxy/install";
 import { latestProxyVersion } from "../src/proxy/update";
-import { ACCOUNT, fetchApp, json, jsonBody, ok, stubCloudflare, type CloudflareCall } from "./helpers";
+import { cloudflarePlatform } from "../src/cloudflare/platform";
+import { ACCOUNT, fetchApp, json, jsonBody, ok, stubCloudflare, type CloudflareCall, platform } from "./helpers";
 
 const WEB = "http://localhost";
 const API_HOST = "http://api.test";
-const withToken = { ...(env as unknown as AppEnv), FLAREMAIL_CF_API_TOKEN: "cf-token-for-tests" };
+const withToken = { ...(env as unknown as Bindings), FLAREMAIL_CF_API_TOKEN: "cf-token-for-tests" };
 
 async function call(path: string, init: { method?: string; body?: unknown; host?: string } = {}): Promise<Response> {
   const host = init.host ?? WEB;
@@ -207,16 +207,16 @@ async function checkIn(query = "?request=&result="): Promise<{ hostname: string 
 const status = () => json<ProxyUpdateStatus>(call("/v1/proxy/update"));
 const askForUpdate = () => json<ProxyUpdateStatus>(call("/v1/proxy/update", { method: "POST" }));
 const answersVersion = (version: string) => () => Response.json({ version });
-const checkedAt = async () => (await getSetting(db(env), SETTING.proxyUpdaterCheckedAt)) ?? undefined;
+const checkedAt = async () => (await getSetting(platform.db, SETTING.proxyUpdaterCheckedAt)) ?? undefined;
 
 describe("updating the proxy", () => {
   let latest: string;
   beforeAll(async () => {
     await json(call("/v1/proxy", { method: "PUT", body: { hostname: "mail.example.com", ipv4: "203.0.113.10" } }));
-    latest = (await latestProxyVersion(withToken))!;
+    latest = (await latestProxyVersion(cloudflarePlatform(withToken)))!;
   });
   beforeEach(async () => {
-    await db(env)
+    await platform.db
       .delete(settings)
       .where(inArray(settings.key, [SETTING.proxyUpdateRequest, SETTING.proxyUpdateResult, SETTING.proxyUpdaterCheckedAt]));
     port80 = null;

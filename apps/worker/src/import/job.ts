@@ -13,8 +13,9 @@
 import { DurableObject } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import type { ImportErrorCode, ImportJob, ImportProviderId } from "@flaremail/api";
-import { mailboxStub, type AppEnv } from "../env";
-import { db } from "../directory/db";
+import type { Bindings } from "../cloudflare/bindings";
+import { cloudflarePlatform } from "../cloudflare/platform";
+import type { Platform } from "../platform";
 import { getMailbox } from "../directory/directory";
 import { imports } from "../directory/schema";
 import { ApiError } from "../lib/errors";
@@ -63,16 +64,20 @@ function describeError(err: unknown, host: string): { code: ImportErrorCode; mes
   return { code: "internal", message: err instanceof Error ? err.message : "Something went wrong." };
 }
 
-export class MailImport extends DurableObject<AppEnv> {
+export class MailImport extends DurableObject<Bindings> {
   /** Set by cancel(), so a run in progress stops instead of saving. */
   private stopped = false;
+
+  private get platform(): Platform {
+    return cloudflarePlatform(this.env);
+  }
 
   private async load(): Promise<ImportState | null> {
     return (await this.ctx.storage.get<ImportState>("state")) ?? null;
   }
 
   private async publish(job: ImportJob): Promise<void> {
-    await db(this.env)
+    await this.platform.db
       .update(imports)
       .set({ status: job.status, job, updated_at: job.updated_at })
       .where(eq(imports.id, job.id));
@@ -94,7 +99,7 @@ export class MailImport extends DurableObject<AppEnv> {
   async start(input: StartImportInput): Promise<ImportJob> {
     const { host, port } = input.config;
     try {
-      const client = await connectAndLogin(input.config, input.config.username, input.config.password);
+      const client = await connectAndLogin(this.platform.sockets, input.config, input.config.username, input.config.password);
       await client.logout();
     } catch (err) {
       // Only the message crosses RPC, so turn it into an API error here.
@@ -126,7 +131,7 @@ export class MailImport extends DurableObject<AppEnv> {
     };
     const state: ImportState = { job, config: input.config, folders: null, failures: 0, crashes: 0, running_since: null };
     await this.ctx.storage.put("state", state);
-    await db(this.env)
+    await this.platform.db
       .insert(imports)
       .values({
         id: job.id,
@@ -159,7 +164,7 @@ export class MailImport extends DurableObject<AppEnv> {
   override async alarm(): Promise<void> {
     const state = await this.load();
     if (!state || (state.job.status !== "running" && state.job.status !== "waiting")) return;
-    const mailbox = await getMailbox(db(this.env), state.job.mailbox_id);
+    const mailbox = await getMailbox(this.platform.db, state.job.mailbox_id);
     if (!mailbox) {
       // The mailbox was deleted, and its imports with it.
       await this.cancel();
@@ -172,12 +177,12 @@ export class MailImport extends DurableObject<AppEnv> {
     let client: ImapClient | null = null;
     try {
       await this.save(state);
-      client = await connectAndLogin(state.config, state.config.username, state.config.password);
+      client = await connectAndLogin(this.platform.sockets, state.config, state.config.username, state.config.password);
       const outcome = await runImport(state, {
         client,
-        mailbox: mailboxStub(this.env, mailbox.id),
-        putRaw: (raw) => putRaw(this.env, mailbox.id, raw),
-        deleteRaw: (keys) => deleteUnreferenced(this.env, mailbox.id, keys),
+        mailbox: this.platform.mailboxes.get(mailbox.id),
+        putRaw: (raw) => putRaw(this.platform, mailbox.id, raw),
+        deleteRaw: (keys) => deleteUnreferenced(this.platform, mailbox.id, keys),
         quotaBytes: mailbox.quota_bytes,
         save: (s) => this.save(s),
         now: () => Date.now(),

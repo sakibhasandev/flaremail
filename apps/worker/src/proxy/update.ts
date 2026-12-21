@@ -10,9 +10,8 @@
 // Which version runs, the Worker reads from the proxy itself, on port 80.
 
 import type { ProxyUpdateState, ProxyUpdateStatus } from "@flaremail/api";
-import type { AppEnv } from "../env";
+import type { Platform } from "../platform";
 import { SETTING } from "../config";
-import { db } from "../directory/db";
 import { getSettings, putSetting } from "../directory/directory";
 
 /** Where the proxy says which version it runs (apps/proxy/cmd/flaremail-proxy). */
@@ -27,9 +26,9 @@ const CHECK_IN_WRITE_MS = 20_000;
 let latest: string | null | undefined;
 
 /** This deployment's version of the proxy, which the web build wrote beside its source. */
-export async function latestProxyVersion(env: AppEnv): Promise<string | null> {
+export async function latestProxyVersion(env: Platform): Promise<string | null> {
   if (latest !== undefined) return latest;
-  const res = await env.ASSETS.fetch(new Request("https://assets.invalid/proxy/version.txt"));
+  const res = await env.assets.fetch(new Request("https://assets.invalid/proxy/version.txt"));
   // A build without it would get the inbox's page from the single-page fallback.
   if (!res.ok || res.headers.get("Content-Type")?.startsWith("text/html")) {
     await res.body?.cancel();
@@ -89,8 +88,8 @@ const millis = (v: string | null | undefined) => {
   return v && Number.isSafeInteger(n) && n > 0 ? n : null;
 };
 
-async function readStored(env: AppEnv): Promise<Stored> {
-  const stored = await getSettings(db(env), [SETTING.proxyUpdateRequest, SETTING.proxyUpdateResult, SETTING.proxyUpdaterCheckedAt]);
+async function readStored(env: Platform): Promise<Stored> {
+  const stored = await getSettings(env.db, [SETTING.proxyUpdateRequest, SETTING.proxyUpdateResult, SETTING.proxyUpdaterCheckedAt]);
   const get = (key: string) => stored.get(key);
   const [resultRequest, outcome] = (get(SETTING.proxyUpdateResult) ?? "").split(" ");
   const request = millis(resultRequest);
@@ -102,8 +101,8 @@ async function readStored(env: AppEnv): Promise<Stored> {
 }
 
 /** The owner asks for an update, which the updater picks up within a minute. */
-export async function requestProxyUpdate(env: AppEnv): Promise<void> {
-  await putSetting(db(env), SETTING.proxyUpdateRequest, String(Date.now()));
+export async function requestProxyUpdate(env: Platform): Promise<void> {
+  await putSetting(env.db, SETTING.proxyUpdateRequest, String(Date.now()));
 }
 
 /**
@@ -111,10 +110,10 @@ export async function requestProxyUpdate(env: AppEnv): Promise<void> {
  * it last handled went. Answers with the proxy's name and the last update the owner asked for,
  * as `key=value` lines that a shell script reads.
  */
-export async function updaterCheckIn(env: AppEnv, hostname: string | null, url: URL): Promise<Response> {
+export async function updaterCheckIn(env: Platform, hostname: string | null, url: URL): Promise<Response> {
   const now = Date.now();
   const stored = await readStored(env);
-  const d = db(env);
+  const d = env.db;
   const writes: ReturnType<typeof putSetting>[] = [];
   const firstSinceRequest = stored.request !== null && (stored.checkedAt ?? 0) < stored.request;
   if (firstSinceRequest || stored.checkedAt === null || now - stored.checkedAt >= CHECK_IN_WRITE_MS) {
@@ -136,7 +135,7 @@ export async function updaterCheckIn(env: AppEnv, hostname: string | null, url: 
 }
 
 /** Which version runs at `hostname`, against this deployment's, and where an update stands. */
-export async function proxyUpdateStatus(env: AppEnv, hostname: string): Promise<ProxyUpdateStatus> {
+export async function proxyUpdateStatus(env: Platform, hostname: string): Promise<ProxyUpdateStatus> {
   const [latest, running, stored] = await Promise.all([latestProxyVersion(env), runningProxyVersion(hostname), readStored(env)]);
   const result = stored.result && stored.result.request === stored.request ? stored.result : null;
   let state: ProxyUpdateState;

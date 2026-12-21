@@ -5,15 +5,15 @@
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import type { CreateWebhookResponse, Mailbox, WebhookEvent } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import { invalidateConfig } from "../src/config";
-import { db } from "../src/directory/db";
 import { getSetting, setSetting } from "../src/directory/directory";
 import { handleEventsBatch, retryDelay, signWebhook, type EventsMessage } from "../src/queues/events";
 import { sweep } from "../src/queues/sweep";
-import { aliceMailbox, deliver, json, textMessage, web } from "./helpers";
+import { cloudflarePlatform } from "../src/cloudflare/platform";
+import { aliceMailbox, deliver, json, textMessage, web, platform } from "./helpers";
 
-const appEnv = env as unknown as AppEnv;
+const appEnv = env as unknown as Bindings;
 
 let alice: Mailbox;
 let hook: CreateWebhookResponse;
@@ -38,7 +38,7 @@ function message(body: EventsMessage, attempts = 1) {
 }
 
 /** Runs one batch, with a stand-in for the queue, and returns its messages and what was queued. */
-async function run(bodies: EventsMessage[], bindings: Partial<AppEnv> = {}, attempts = 1) {
+async function run(bodies: EventsMessage[], bindings: Partial<Bindings> = {}, attempts = 1) {
   const queued: EventsMessage[] = [];
   const messages = bodies.map((b) => message(b, attempts));
   const events = {
@@ -46,7 +46,7 @@ async function run(bodies: EventsMessage[], bindings: Partial<AppEnv> = {}, atte
     sendBatch: vi.fn(async (batch: { body: EventsMessage }[]) => void queued.push(...batch.map((m) => m.body))),
   };
   const batch = { queue: "flaremail-events", messages } as unknown as MessageBatch<EventsMessage>;
-  await handleEventsBatch(batch, { ...appEnv, EVENTS: events, ...bindings } as unknown as AppEnv);
+  await handleEventsBatch(batch, cloudflarePlatform({ ...appEnv, EVENTS: events, ...bindings } as unknown as Bindings));
   return { messages, queued, events };
 }
 
@@ -133,7 +133,7 @@ describe("the events queue", () => {
     expect(queued).toEqual([]);
 
     // A page that was not the last queues the next.
-    const list = vi.fn(async () => ({ objects: [{ key: "mailboxes/mbx_big/1" }], truncated: true }));
+    const list = vi.fn(async () => ({ objects: [{ key: "mailboxes/mbx_big/1" }], truncated: true, cursor: "c1" }));
     const remove = vi.fn(async () => {});
     const big = await run([{ kind: "purge_mailbox", mailbox_id: "mbx_big" }], { MESSAGES: { list, delete: remove } as unknown as R2Bucket });
     expect(acked(big.messages[0]!)).toBe(true);
@@ -187,7 +187,7 @@ describe("the events queue", () => {
       message({ kind: "deliver", webhook_id: "whk_gone", event: event() }),
     ];
     const batch = { queue: "flaremail-events", messages } as unknown as MessageBatch<EventsMessage>;
-    await handleEventsBatch(batch, { ...appEnv, EVENTS: failing } as unknown as AppEnv);
+    await handleEventsBatch(batch, cloudflarePlatform({ ...appEnv, EVENTS: failing } as unknown as Bindings));
     expect(retried(messages[0]!)).toEqual({ delaySeconds: retryDelay(2) });
     expect(error).toHaveBeenCalledWith("events queue message failed", expect.any(Error));
     // A kind this version does not know is acknowledged, so it does not come back forever.
@@ -215,10 +215,10 @@ describe("the sweep", () => {
     const keyCount = (await appEnv.MESSAGES.list({ prefix: "mailboxes/" })).objects.filter((o) => o.key.split("/")[1]).length;
 
     // Too new: a delivery may still be writing them.
-    expect(await sweep(appEnv)).toEqual({ checked: 0, deleted: 0 });
+    expect(await sweep(platform)).toEqual({ checked: 0, deleted: 0 });
 
     later(DAY + 60_000);
-    const result = await sweep(appEnv);
+    const result = await sweep(platform);
     expect(result.checked).toBe(keyCount);
     expect(result.deleted).toBe(keyCount - stored.length);
     for (const key of stored) expect(await appEnv.MESSAGES.head(key)).not.toBeNull();
@@ -227,7 +227,7 @@ describe("the sweep", () => {
     }
     // A key that names no mailbox is not the sweep's to judge.
     expect(await appEnv.MESSAGES.head("mailboxes//no-mailbox")).not.toBeNull();
-    expect(await getSetting(db(appEnv), "sweep_cursor")).toBe("");
+    expect(await getSetting(platform.db, "sweep_cursor")).toBe("");
   });
 
   it("goes through at most ten pages a run, and the next run carries on where it stopped", async () => {
@@ -240,15 +240,15 @@ describe("the sweep", () => {
       return page < 12 ? { objects, truncated: true, cursor: `c${page}` } : { objects, truncated: false };
     });
     const remove = vi.fn(async () => {});
-    const bindings = { ...appEnv, MESSAGES: { list, delete: remove } } as unknown as AppEnv;
-    await setSetting(db(appEnv), "sweep_cursor", "");
-    expect(await sweep(bindings)).toEqual({ checked: 10, deleted: 10 });
+    const bindings = { ...appEnv, MESSAGES: { list, delete: remove } } as unknown as Bindings;
+    await setSetting(platform.db, "sweep_cursor", "");
+    expect(await sweep(cloudflarePlatform(bindings))).toEqual({ checked: 10, deleted: 10 });
     expect(cursors).toEqual([undefined, "c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"]);
-    expect(await getSetting(db(appEnv), "sweep_cursor")).toBe("c10");
+    expect(await getSetting(platform.db, "sweep_cursor")).toBe("c10");
     // The next run starts at the stored cursor, and stores none once it reaches the end.
-    expect(await sweep(bindings)).toEqual({ checked: 2, deleted: 2 });
+    expect(await sweep(cloudflarePlatform(bindings))).toEqual({ checked: 2, deleted: 2 });
     expect(cursors.slice(10)).toEqual(["c10", "c11"]);
-    expect(await getSetting(db(appEnv), "sweep_cursor")).toBe("");
+    expect(await getSetting(platform.db, "sweep_cursor")).toBe("");
     expect(remove).toHaveBeenCalledWith(["mailboxes/mbx_gone/1"]);
   });
 });

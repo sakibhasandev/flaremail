@@ -3,7 +3,7 @@
 // base64url. The signing key is generated once and kept in D1.
 
 import { base64UrlDecode, base64UrlEncode, hmacSha256, randomToken, timingSafeEqual } from "../lib/crypto";
-import type { Db } from "../directory/db";
+import type { Db } from "../platform";
 import { getOrInitSetting } from "../directory/directory";
 
 const PROXY_TOKEN_PREFIX = "fmp_";

@@ -2,10 +2,9 @@
 // spam filter's examples, and keeping search by meaning's indexes up to date.
 
 import type { WebhookEvent } from "@flaremail/api";
-import { mailboxStub, type AppEnv } from "../env";
+import type { JobMessage, Platform } from "../platform";
 import { embedSpamExamples } from "../ai/examples";
 import { dropSearchIndex, indexMailbox } from "../ai/meaning";
-import { db } from "../directory/db";
 import { getMailbox, getWebhook, matchingWebhooks, type WebhookRow } from "../directory/directory";
 import { hmacSha256Hex } from "../lib/crypto";
 
@@ -62,37 +61,37 @@ async function deliverWebhook(webhook: WebhookRow, event: WebhookEvent, attempt:
  * there is more. Deleting a mailbox queues this before it starts, so that this finishes the
  * work if that request stops part way, and a mailbox still in the directory is left alone.
  */
-async function purgeMailbox(env: AppEnv, mailboxId: string): Promise<boolean> {
-  if (await getMailbox(db(env), mailboxId)) return false;
-  await mailboxStub(env, mailboxId).destroy();
-  const list = await env.MESSAGES.list({ prefix: `mailboxes/${mailboxId}/`, limit: 1000 });
-  if (list.objects.length) await env.MESSAGES.delete(list.objects.map((o) => o.key));
-  return list.truncated;
+async function purgeMailbox(env: Platform, mailboxId: string): Promise<boolean> {
+  if (await getMailbox(env.db, mailboxId)) return false;
+  await env.mailboxes.get(mailboxId).destroy();
+  const list = await env.files.list({ prefix: `mailboxes/${mailboxId}/`, limit: 1000 });
+  if (list.files.length) await env.files.delete(list.files.map((f) => f.key));
+  return list.cursor !== undefined;
 }
 
 /** Does what a message asks. False when it should be tried again later. */
-async function run(env: AppEnv, body: EventsMessage, attempts: number): Promise<boolean> {
+async function run(env: Platform, body: EventsMessage, attempts: number): Promise<boolean> {
   switch (body.kind) {
     case "event": {
-      const hooks = await matchingWebhooks(db(env), body.event.type, body.event.mailbox_id, body.domain_ids);
+      const hooks = await matchingWebhooks(env.db, body.event.type, body.event.mailbox_id, body.domain_ids);
       if (hooks.length) {
-        await env.EVENTS.sendBatch(hooks.map((h) => ({ body: { kind: "deliver", webhook_id: h.id, event: body.event } as EventsMessage })));
+        await env.jobs.sendBatch(hooks.map((h) => ({ kind: "deliver", webhook_id: h.id, event: body.event })));
       }
       return true;
     }
     case "deliver": {
       // A webhook deleted since is not called.
-      const hook = await getWebhook(db(env), body.webhook_id);
+      const hook = await getWebhook(env.db, body.webhook_id);
       return !hook || (await deliverWebhook(hook, body.event, attempts));
     }
     case "purge_mailbox":
-      if (await purgeMailbox(env, body.mailbox_id)) await env.EVENTS.send({ kind: "purge_mailbox", mailbox_id: body.mailbox_id });
+      if (await purgeMailbox(env, body.mailbox_id)) await env.jobs.send({ kind: "purge_mailbox", mailbox_id: body.mailbox_id });
       return true;
     case "spam_examples":
     case "search_index": {
       // Each job embeds part of the mailbox's mail; one with more to do queues the next part.
       const done = await (body.kind === "spam_examples" ? embedSpamExamples : indexMailbox)(env, body.mailbox_id);
-      if (done === "more") await env.EVENTS.send({ kind: body.kind, mailbox_id: body.mailbox_id });
+      if (done === "more") await env.jobs.send({ kind: body.kind, mailbox_id: body.mailbox_id });
       return done !== "failed";
     }
     case "drop_search_index":
@@ -103,7 +102,7 @@ async function run(env: AppEnv, body: EventsMessage, attempts: number): Promise<
   }
 }
 
-export async function handleEventsBatch(batch: MessageBatch<EventsMessage>, env: AppEnv): Promise<void> {
+export async function handleEventsBatch(batch: { messages: readonly JobMessage<EventsMessage>[] }, env: Platform): Promise<void> {
   for (const msg of batch.messages) {
     try {
       if (await run(env, msg.body, msg.attempts)) msg.ack();

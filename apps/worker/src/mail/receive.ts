@@ -1,15 +1,14 @@
-// The email() handler: Email Routing calls it once for each recipient.
+// Mail arriving: called once for each recipient of a message (engine.ts, receiveEmail).
 
 import type { WebhookEvent } from "@flaremail/api";
-import { mailboxStub, type AppEnv } from "../env";
+import type { IncomingEmail, Platform } from "../platform";
 import { arrivalAnswers } from "../ai/arrival";
 import { resolveRecipient, type MailboxRow, type Recipient } from "../directory/directory";
 import { aiSettings } from "../ai/settings";
-import { db } from "../directory/db";
 import { deliveryAddress } from "../lib/address";
 import { randomId, sha256Hex } from "../lib/crypto";
 import type { EventsMessage } from "../queues/events";
-import { junkFromAuthResults, readCloudflareAuthResults } from "./auth-results";
+import { junkFromAuthResults, readAuthResults } from "./auth-results";
 import { categorize } from "./categories";
 import { indexMessage, putRaw } from "./ingest";
 import { getHeader, type ParsedMessage } from "./mime";
@@ -37,22 +36,22 @@ async function deliveryKey(raw: Uint8Array, parsed: ParsedMessage): Promise<stri
 
 /** The active mailboxes that mail to `to` goes to, or why Email Routing should refuse it. */
 async function findTargets(
-  env: AppEnv,
+  env: Platform,
   to: string,
 ): Promise<{ rcpt: { local: string; domain: string }; recipient: Recipient; targets: MailboxRow[] } | { reject: string }> {
   const rcpt = deliveryAddress(to);
   if (!rcpt) return { reject: "Bad recipient address" };
-  const recipient = await resolveRecipient(db(env), rcpt.local, rcpt.domain);
+  const recipient = await resolveRecipient(env.db, rcpt.local, rcpt.domain);
   if (!recipient || recipient.mailboxes.length === 0) return { reject: "No such user here" };
   const targets = recipient.mailboxes.filter((m) => m.status === "active");
   if (targets.length === 0) return { reject: "Mailbox disabled" };
   return { rcpt, recipient, targets };
 }
 
-export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv): Promise<void> {
+export async function handleEmail(message: IncomingEmail, env: Platform): Promise<void> {
   const found = await findTargets(env, message.to);
   if ("reject" in found) {
-    message.setReject(found.reject);
+    message.reject(found.reject);
     return;
   }
   const { rcpt, recipient, targets } = found;
@@ -61,7 +60,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
   const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
   const ai = targets.map((m) => ({ id: m.id, ai: aiSettings(m.ai) }));
   const { parsed, index, search, links } = await indexMessage(raw, { links: ai.some((t) => t.ai.spam_filter || t.ai.smart_tabs) });
-  const auth = readCloudflareAuthResults(parsed.fields);
+  const auth = readAuthResults(parsed.fields, env.inbound.authServId);
   const junk = junkFromAuthResults(auth);
   const dedupeKey = await deliveryKey(raw, parsed);
   const sender = (index.from?.address ?? message.from).toLowerCase();
@@ -88,7 +87,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
     // object without an index row is removed by the daily sweep.
     const key = await putRaw(env, mailbox.id, raw);
     const answer = answers.get(mailbox.id);
-    const result = await mailboxStub(env, mailbox.id).deliver({
+    const result = await env.mailboxes.get(mailbox.id).deliver({
       r2_key: key,
       size: raw.length,
       received_at: receivedAt,
@@ -102,7 +101,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
       tab: answer?.tab,
       details: answer?.details,
     });
-    if (result.status !== "stored") await env.MESSAGES.delete(key);
+    if (result.status !== "stored") await env.files.delete(key);
     if (result.status === "full") full++;
     if (result.status === "stored") {
       const event: WebhookEvent = {
@@ -124,17 +123,17 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
     }
   }
   if (full === targets.length) {
-    message.setReject("Mailbox full");
+    message.reject("Mailbox full");
     return;
   }
   await queueEvents(env, events);
 }
 
 /** Queues the message.received events for webhooks. */
-async function queueEvents(env: AppEnv, events: EventsMessage[]): Promise<void> {
+async function queueEvents(env: Platform, events: EventsMessage[]): Promise<void> {
   if (!events.length) return;
   try {
-    await env.EVENTS.sendBatch(events.map((body) => ({ body })));
+    await env.jobs.sendBatch(events);
   } catch (err) {
     // The message is stored; a lost webhook must not make the sender retry.
     console.error("Could not queue message.received events", err);

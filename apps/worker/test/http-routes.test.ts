@@ -20,18 +20,17 @@ import type {
   Webhook,
 } from "@flaremail/api";
 import { WEBHOOK_EVENT_TYPES } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import { invalidateConfig } from "../src/config";
-import { db } from "../src/directory/db";
 import { imports } from "../src/directory/schema";
-import { aliceMailbox, api, deliver, fetchApp, json, jsonBody, mime, WEB } from "./helpers";
+import { aliceMailbox, api, deliver, fetchApp, json, jsonBody, mime, WEB, platform } from "./helpers";
 
-const appEnv = env as unknown as AppEnv;
+const appEnv = env as unknown as Bindings;
 const EVENTS_MESSAGE = `events must be a non-empty list of: ${WEBHOOK_EVENT_TYPES.join(", ")}.`;
 const BOB = "bob@outside.test";
 
 /** A request to the web hostname, signed in as `as` (dev bypass), or as the owner. */
-function web(path: string, init: { method?: string; body?: unknown; as?: string; bindings?: Partial<AppEnv> } = {}) {
+function web(path: string, init: { method?: string; body?: unknown; as?: string; bindings?: Partial<Bindings> } = {}) {
   const headers: Record<string, string> = { Origin: WEB };
   const body = jsonBody(headers, init.body);
   const bindings = { ...appEnv, ...(init.as ? { DEV_AUTH_EMAIL: init.as } : {}), ...init.bindings };
@@ -434,17 +433,17 @@ describe("IMAP imports", () => {
       created_at: now,
       updated_at: now,
     });
-    await db(appEnv).insert(imports).values([running(1, "me@x.test", "imap.gmail.com"), running(2, "two@x.test", "imap.x.test")]);
+    await platform.db.insert(imports).values([running(1, "me@x.test", "imap.gmail.com"), running(2, "two@x.test", "imap.x.test")]);
     try {
       // Owner is not a user of team: an owner's deployment-wide key opens it.
       const key = await apiKey({ scope_type: "deployment", permissions: ["read", "manage"] });
       const startAs = (body: Record<string, unknown>) =>
         api(key, `/v1/mailboxes/${team.id}/imports`, { method: "POST", body: { password: "secret", ...body } });
       expect(await refusal(startAs({ provider: "gmail", username: "Me@X.test" }))).toEqual([409, "Me@X.test is already being imported into this mailbox."]);
-      await db(appEnv).insert(imports).values(running(3, "three@x.test", "imap.x.test"));
+      await platform.db.insert(imports).values(running(3, "three@x.test", "imap.x.test"));
       expect(await refusal(startAs({ provider: "gmail", username: "four@x.test" }))).toEqual([409, "At most 3 imports can run at once in one mailbox."]);
     } finally {
-      await db(appEnv).delete(imports);
+      await platform.db.delete(imports);
     }
   });
 });

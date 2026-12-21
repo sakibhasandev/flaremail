@@ -4,16 +4,14 @@
 // deployment does so, and what Admin gets back.
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { env } from "cloudflare:workers";
 import { inArray } from "drizzle-orm";
 import type { UpdateStatus } from "@flaremail/api";
 import { SETTING } from "../src/config";
-import { db } from "../src/directory/db";
 import { getSetting, setSetting } from "../src/directory/directory";
 import { settings } from "../src/directory/schema";
 import { checkForUpdates, compareVersions, latestInFeed, parseCopy, RELEASES_FEED, updateWorkflow, WORKFLOW_PATH } from "../src/updates";
 import { VERSION } from "../src/version";
-import { json, web } from "./helpers";
+import { json, web, platform } from "./helpers";
 
 const status = () => json<UpdateStatus>(web("/v1/updates"));
 const setCopy = (copy: string | null) => web("/v1/updates", { method: "PUT", body: { copy } });
@@ -65,16 +63,16 @@ beforeEach(async () => {
   requests.length = 0;
   answer = () => new Response(feed("v99.0.0"));
   pages = {};
-  await db(env)
+  await platform.db
     .delete(settings)
     .where(inArray(settings.key, [SETTING.updateCheck, SETTING.githubCopy]));
 });
 
 /** Makes the stored check look `ms` old, so the next view reads GitHub again. */
 async function ageCheck(ms: number): Promise<void> {
-  const check = JSON.parse((await getSetting(db(env), SETTING.updateCheck))!) as { at: number };
+  const check = JSON.parse((await getSetting(platform.db, SETTING.updateCheck))!) as { at: number };
   check.at -= ms;
-  await setSetting(db(env), SETTING.updateCheck, JSON.stringify(check));
+  await setSetting(platform.db, SETTING.updateCheck, JSON.stringify(check));
 }
 
 const HOUR = 60 * 60_000;
@@ -151,7 +149,7 @@ describe("checking for updates", () => {
   });
 
   it("checks from the cron, and again at once when the owner asks", async () => {
-    await checkForUpdates(env);
+    await checkForUpdates(platform);
     expect(await status()).toMatchObject({ latest: release("99.0.0") });
     expect(requests).toHaveLength(1);
     answer = () => new Response(feed("v99.1.0"));
@@ -176,7 +174,7 @@ describe("the update workflow", () => {
     expect(link.origin + link.pathname).toBe("https://github.com/you/flaremail/new/main");
     expect(link.searchParams.get("filename")).toBe(".github/workflows/update.yml");
     expect(link.searchParams.get("value")).toBe(updateWorkflow);
-    expect(await getSetting(db(env), SETTING.githubCopy)).toBe(JSON.stringify({ repo: "you/flaremail", branch: null }));
+    expect(await getSetting(platform.db, SETTING.githubCopy)).toBe(JSON.stringify({ repo: "you/flaremail", branch: null }));
   });
 
   it("is found in a public copy that has it", async () => {
@@ -205,7 +203,7 @@ describe("the update workflow", () => {
   it("is looked for again when the copy changes", async () => {
     pages = { "/you/flaremail": 200, "/me/mail": 200, "/me/mail/blob/main/.github/workflows/update.yml": 200 };
     await setCopy("you/flaremail");
-    await setSetting(db(env), SETTING.githubCopy, JSON.stringify({ repo: "me/mail", branch: null }));
+    await setSetting(platform.db, SETTING.githubCopy, JSON.stringify({ repo: "me/mail", branch: null }));
     expect((await status()).workflow).toBe("found");
   });
 

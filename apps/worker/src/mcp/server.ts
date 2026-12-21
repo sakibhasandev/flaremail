@@ -14,9 +14,8 @@
 // - 2025-03-26 to 2025-11-25, in which a client opens with `initialize`, then names the
 //   version it agreed in the `MCP-Protocol-Version` header.
 
-import type { AppEnv } from "../env";
+import type { Platform } from "../platform";
 import { bearerAuth } from "../auth/context";
-import { db } from "../directory/db";
 import { mailboxAddresses, type ApiKeyRow } from "../directory/directory";
 import { forbidden, toApiError, unauthorized } from "../lib/errors";
 import { VERSION } from "../version";
@@ -37,7 +36,7 @@ const INVALID_PARAMS = -32602;
 const HEADER_MISMATCH = -32020;
 const UNSUPPORTED_VERSION = -32022;
 
-/** Tool calls an agent key may make a minute: the `MCP_RATE_LIMIT` binding's limit in wrangler.jsonc. */
+/** Tool calls an agent key may make a minute: the limit of the platform's `toolCallLimit`, which wrangler.jsonc sets on Cloudflare. */
 const TOOL_CALLS_PER_MINUTE = 60;
 /** The largest request body taken: a tool's arguments, which hold at most one message's text. */
 const MAX_BODY = 1024 * 1024;
@@ -67,7 +66,7 @@ interface Agent {
 }
 
 interface Call {
-  env: AppEnv;
+  env: Platform;
   agent: Agent;
   headers: Headers;
   tools: ToolContext;
@@ -98,7 +97,7 @@ function jsonResponse(status: number, body: unknown, headers: Record<string, str
  * Handles a request to /mcp on an API hostname. `call` runs a request through the HTTP app;
  * the tools reach the API with it.
  */
-export async function handleMcp(request: Request, env: AppEnv, call: (request: Request) => Promise<Response>): Promise<Response> {
+export async function handleMcp(request: Request, env: Platform, call: (request: Request) => Promise<Response>): Promise<Response> {
   const url = new URL(request.url);
   // A page on another site must not reach it from a browser, whatever it holds (DNS rebinding).
   const origin = request.headers.get("Origin");
@@ -120,7 +119,7 @@ export async function handleMcp(request: Request, env: AppEnv, call: (request: R
 }
 
 /** The agent behind the request's key, or the answer that refuses it. */
-async function agentOrRefusal(env: AppEnv, authorization: string | null): Promise<Agent | Response> {
+async function agentOrRefusal(env: Platform, authorization: string | null): Promise<Agent | Response> {
   try {
     return await authenticate(env, authorization);
   } catch (err) {
@@ -169,7 +168,7 @@ function bearer(headers: Headers): string | null {
 }
 
 /** The agent behind an agent key. API keys for the HTTP API, and proxy tokens, are refused. */
-async function authenticate(env: AppEnv, authorization: string | null): Promise<Agent> {
+async function authenticate(env: Platform, authorization: string | null): Promise<Agent> {
   if (!authorization) throw unauthorized(NO_KEY);
   // Unknown keys, and keys whose maker no longer administers the mailbox, are refused here.
   const auth = await bearerAuth(env, authorization);
@@ -177,7 +176,7 @@ async function authenticate(env: AppEnv, authorization: string | null): Promise<
     throw forbidden(`This is not an AI agent key. ${NO_KEY}`);
   }
   const mailboxId = auth.key.scope_id;
-  const addresses = (await mailboxAddresses(db(env), [mailboxId])).get(mailboxId) ?? [];
+  const addresses = (await mailboxAddresses(env.db, [mailboxId])).get(mailboxId) ?? [];
   return { key: auth.key, mailboxId, addresses: addresses.map((a) => a.toLowerCase()) };
 }
 
@@ -317,8 +316,7 @@ async function callTool(id: Id, params: Json, c: Call): Promise<{ result: Json }
   }
   const args = params.arguments ?? {};
   if (!isObject(args)) return { error: errorBody(id, INVALID_PARAMS, "params.arguments must be an object.") };
-  const limit = await c.env.MCP_RATE_LIMIT?.limit({ key: c.agent.key.id });
-  if (limit && !limit.success) {
+  if (c.env.toolCallLimit && !(await c.env.toolCallLimit.limit(c.agent.key.id))) {
     return { result: toolFailure(`Too many tool calls: an agent may make ${TOOL_CALLS_PER_MINUTE} a minute. Wait a minute, then try again.`) };
   }
   try {

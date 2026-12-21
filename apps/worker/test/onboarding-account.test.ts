@@ -5,12 +5,13 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import type { OnboardingStatus } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import { getConfig } from "../src/config";
+import { cloudflarePlatform } from "../src/cloudflare/platform";
 import { cfError, fetchApp, json, ok, stubCloudflare, type CloudflareCall } from "./helpers";
 
 const TOKEN = "cf-token-for-tests";
-const withToken = { ...(env as unknown as AppEnv), FLAREMAIL_CF_API_TOKEN: TOKEN, WEB_HOSTNAME: "", DEV_AUTH_EMAIL: undefined };
+const withToken = { ...(env as unknown as Bindings), FLAREMAIL_CF_API_TOKEN: TOKEN, WEB_HOSTNAME: "", DEV_AUTH_EMAIL: undefined };
 
 /** Starts a setup session on `origin`, which answers with where setup stands. */
 function connect(origin: string): Promise<OnboardingStatus> {
@@ -53,7 +54,7 @@ describe("the account behind a token that reaches several", () => {
     expect(status.setup?.account.id).toBe("");
     // Each account is asked, and one that refuses is passed over.
     expect(subdomainReads()).toEqual(["/accounts/acc_a/workers/subdomain", "/accounts/acc_b/workers/subdomain"]);
-    expect((await getConfig(withToken)).accountId).toBeNull();
+    expect((await getConfig(cloudflarePlatform(withToken))).accountId).toBeNull();
   });
 
   it("is the one whose workers.dev subdomain this is, and is remembered", async () => {
@@ -61,7 +62,7 @@ describe("the account behind a token that reaches several", () => {
     const status = await connect("https://flaremail.acme.workers.dev");
     expect(status.setup?.account).toEqual({ id: "acc_b", name: "Acme" });
     expect(subdomainReads()).toEqual(["/accounts/acc_a/workers/subdomain", "/accounts/acc_b/workers/subdomain"]);
-    expect((await getConfig(withToken)).accountId).toBe("acc_b");
+    expect((await getConfig(cloudflarePlatform(withToken))).accountId).toBe("acc_b");
     // Remembered, it is not looked for again.
     calls.length = 0;
     expect((await connect("https://flaremail.acme.workers.dev")).setup?.account.id).toBe("acc_b");

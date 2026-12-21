@@ -10,12 +10,12 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { AssistantConversation, AssistantConversationDetail, Mailbox, Page } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import { ASSISTANT } from "../src/ai/models";
 import { keptAnswer, LOOK_FIRST, MAX_STEPS } from "../src/ai/assistant";
 import { aliceMailbox, deliver, fetchApp, json, jsonBody, mime, web, WEB } from "./helpers";
 
-const appEnv = env as unknown as AppEnv;
+const appEnv = env as unknown as Bindings;
 
 interface Call {
   model: string;
@@ -61,7 +61,7 @@ function standIn(answer: (input: any, n: number) => unknown) {
       return Response.json(answer(input, seen.length - 1));
     },
   };
-  const bindings = { ...appEnv, AI } as unknown as AppEnv;
+  const bindings = { ...appEnv, AI } as unknown as Bindings;
   return {
     calls: seen,
     web: (path: string, init: { method?: string; body?: unknown } = {}) => {

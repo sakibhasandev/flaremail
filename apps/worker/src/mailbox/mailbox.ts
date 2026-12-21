@@ -70,7 +70,9 @@ import type {
   SenderRule,
   FlagChange,
 } from "@flaremail/api";
-import type { AppEnv } from "../env";
+import type { Bindings } from "../cloudflare/bindings";
+import { cloudflarePlatform } from "../cloudflare/platform";
+import type { Platform } from "../platform";
 import { ApiError, badRequest, conflict, notFound } from "../lib/errors";
 import { formatUidSet, parseUidSet, type UidRange } from "../lib/uidset";
 import { applyFlagChange, flagsToColumns, rowFlags, sameFlags } from "./flags";
@@ -692,10 +694,10 @@ export function refuseLegacySchema(storage: SqlStorage): void {
   );
 }
 
-export class Mailbox extends DurableObject<AppEnv> {
+export class Mailbox extends DurableObject<Bindings> {
   private db: DrizzleSqliteDODatabase;
 
-  constructor(ctx: DurableObjectState, env: AppEnv) {
+  constructor(ctx: DurableObjectState, env: Bindings) {
     super(ctx, env);
     this.db = drizzle(ctx.storage);
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
@@ -705,6 +707,10 @@ export class Mailbox extends DurableObject<AppEnv> {
       this.seed();
       if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(Date.now() + DAY);
     });
+  }
+
+  private get platform(): Platform {
+    return cloudflarePlatform(this.env);
   }
 
   // ---------------------------------------------------------------- schema
@@ -1946,7 +1952,7 @@ export class Mailbox extends DurableObject<AppEnv> {
     const orphans = keys.filter((k) => !this.isReferenced(k));
     for (let i = 0; i < orphans.length; i += 1000) {
       try {
-        await this.env.MESSAGES.delete(orphans.slice(i, i + 1000));
+        await this.platform.files.delete(orphans.slice(i, i + 1000));
       } catch (err) {
         // The daily sweep removes objects that were left behind.
         console.error("R2 delete failed", err);
@@ -2298,7 +2304,7 @@ export class Mailbox extends DurableObject<AppEnv> {
   /** Asks the queue to embed new examples. If that fails, the next example's job embeds them too. */
   private async queueSpamExamples(mailboxId: string): Promise<void> {
     try {
-      await this.env.EVENTS.send({ kind: "spam_examples", mailbox_id: mailboxId });
+      await this.platform.jobs.send({ kind: "spam_examples", mailbox_id: mailboxId });
     } catch (err) {
       console.error("Could not queue spam examples to embed", err);
     }
@@ -2420,7 +2426,7 @@ export class Mailbox extends DurableObject<AppEnv> {
     if (queued && Date.now() - queued < SEARCH_INDEX_JOB_STALE) return;
     this.setMeta("search_index_job", Date.now());
     try {
-      await this.env.EVENTS.send({ kind: "search_index", mailbox_id: mailboxId }, { delaySeconds: SEARCH_INDEX_JOB_DELAY });
+      await this.platform.jobs.send({ kind: "search_index", mailbox_id: mailboxId }, { delaySeconds: SEARCH_INDEX_JOB_DELAY });
     } catch (err) {
       this.db.delete(meta).where(eq(meta.key, "search_index_job")).run();
       console.error("Could not queue a search index job", err);

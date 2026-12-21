@@ -1,12 +1,12 @@
 import type { Context } from "hono";
 import type { UpdateMailboxAiRequest } from "@flaremail/api";
-import type { AppEnv } from "../env";
+import type { Platform } from "../platform";
 import { AI_FEATURES } from "../ai/settings";
 import type { AuthContext } from "../auth/context";
 import { badRequest } from "../lib/errors";
 
 export type HonoEnv = {
-  Bindings: AppEnv;
+  Bindings: Platform;
   Variables: {
     auth: AuthContext;
     web: boolean;

@@ -9,15 +9,16 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { BatchResult, CreateApiKeyResponse, Folder, Mailbox, MessageSummary, Page, SenderRule } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
+import type { AiModels } from "../src/platform";
 import { findDetails } from "../src/ai/details";
-import { db } from "../src/directory/db";
 import { getMailbox } from "../src/directory/directory";
 import { byteRange } from "../src/http/routes/mail";
 import { handleEventsBatch, type EventsMessage } from "../src/queues/events";
-import { aliceMailbox, API, deliver, fetchApp, json, textMessage, web, WEB } from "./helpers";
+import { cloudflarePlatform } from "../src/cloudflare/platform";
+import { aliceMailbox, API, deliver, fetchApp, json, textMessage, web, WEB, platform } from "./helpers";
 
-const appEnv = env as unknown as AppEnv;
+const appEnv = env as unknown as Bindings;
 let mailbox: Mailbox;
 
 beforeAll(async () => {
@@ -190,10 +191,10 @@ describe("deleting a mailbox", () => {
           },
         }),
       },
-    } as unknown as AppEnv;
+    } as unknown as Bindings;
     const res = await fetchApp(new Request(`${WEB}/v1/mailboxes/${doomed.id}`, { method: "DELETE", headers: { Origin: WEB } }), bindings);
     expect(res.status).toBe(204);
-    expect(await getMailbox(db(appEnv), doomed.id)).toBeNull();
+    expect(await getMailbox(platform.db, doomed.id)).toBeNull();
     expect(queued).toEqual([{ body: { kind: "purge_mailbox", mailbox_id: doomed.id }, opts: { delaySeconds: 60 } }]);
   });
 
@@ -205,14 +206,14 @@ describe("deleting a mailbox", () => {
       ...appEnv,
       EVENTS: { send: vi.fn() },
       MAILBOX: { getByName: (id: string) => ({ destroy: async () => void destroyed.push(id) }) },
-    } as unknown as AppEnv;
+    } as unknown as Bindings;
     const batch = (id: string) =>
       ({
         queue: "flaremail-events",
         messages: [{ id: "m", timestamp: new Date(), attempts: 1, body: { kind: "purge_mailbox", mailbox_id: id }, ack: vi.fn(), retry: vi.fn() }],
       }) as unknown as MessageBatch<EventsMessage>;
-    await handleEventsBatch(batch(mailbox.id), bindings);
-    await handleEventsBatch(batch("mbx_gone"), bindings);
+    await handleEventsBatch(batch(mailbox.id), cloudflarePlatform(bindings));
+    await handleEventsBatch(batch("mbx_gone"), cloudflarePlatform(bindings));
     expect(destroyed).toEqual(["mbx_gone"]);
     expect(await appEnv.MESSAGES.head(`mailboxes/${mailbox.id}/kept`)).not.toBeNull();
     expect(await appEnv.MESSAGES.head("mailboxes/mbx_gone/a")).toBeNull();
@@ -222,12 +223,12 @@ describe("deleting a mailbox", () => {
 
 describe("key details", () => {
   it("read only the start of a very long subject, so it costs little time", async () => {
-    const ai = { run: vi.fn() } as unknown as AppEnv["AI"];
+    const ai = { run: vi.fn() } as unknown as AiModels;
     const start = Date.now();
-    const found = await findDetails({ AI: ai }, { from: null, subject: "your code ".repeat(12_000), body: "" }, false);
+    const found = await findDetails({ ai }, { from: null, subject: "your code ".repeat(12_000), body: "" }, false);
     expect(Date.now() - start).toBeLessThan(1000);
     expect(found.patterns).toEqual({});
-    const code = await findDetails({ AI: ai }, { from: null, subject: "Your verification code is 482913", body: "" }, false);
+    const code = await findDetails({ ai }, { from: null, subject: "Your verification code is 482913", body: "" }, false);
     expect(code.patterns.code?.value).toBe("482913");
   });
 });

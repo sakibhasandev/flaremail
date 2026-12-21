@@ -11,16 +11,16 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { createExecutionContext, createMessageBatch, getQueueResult, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { Mailbox, MessageSummary, Page, SearchIndexStatus } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import { SEARCH_EMBEDDER } from "../src/ai/models";
 import { closeEnough, documentText, indexMailbox, INDEX_BATCH, MEANING_FLOOR, meaningWords, queryText, readVectors } from "../src/ai/meaning";
 import { getMailbox } from "../src/directory/directory";
-import { db } from "../src/directory/db";
 import { invalidateConfig } from "../src/config";
 import { handleEventsBatch, type EventsMessage } from "../src/queues/events";
-import { aliceMailbox, cfError, deliver, fetchApp, json, jsonBody, ok, stubCloudflare, textMessage, WEB, type CloudflareCall } from "./helpers";
+import { cloudflarePlatform } from "../src/cloudflare/platform";
+import { aliceMailbox, cfError, deliver, fetchApp, json, jsonBody, ok, stubCloudflare, textMessage, WEB, type CloudflareCall, platform } from "./helpers";
 
-const appEnv = env as unknown as AppEnv;
+const appEnv = env as unknown as Bindings;
 const DIMS = SEARCH_EMBEDDER.dimensions;
 
 // ---------------------------------------------------------------- a stand-in embedder
@@ -175,7 +175,7 @@ describe("search by meaning", () => {
       send: async (body: EventsMessage) => void sent.push(body),
       sendBatch: async (b: { body: EventsMessage }[]) => void sent.push(...b.map((x) => x.body)),
     },
-  } as unknown as AppEnv;
+  } as unknown as Bindings;
 
   /** A request to the web hostname, signed in as the owner, with the stand-ins. */
   const web = (path: string, init: { method?: string; body?: unknown } = {}) => {
@@ -185,7 +185,7 @@ describe("search by meaning", () => {
   };
   const mb = () => `/v1/mailboxes/${sid.id}`;
   const stub = () => appEnv.MAILBOX.getByName(sid.id);
-  const row = async () => (await getMailbox(db(appEnv), sid.id))!;
+  const row = async () => (await getMailbox(platform.db, sid.id))!;
   const status = () => json<SearchIndexStatus>(web(`${mb()}/ai/search-index`));
   const setOn = (on: boolean) => web(mb(), { method: "PATCH", body: { ai: { semantic_search: on } } });
   const searchFor = (q: string, sort = "relevance") =>
@@ -196,13 +196,13 @@ describe("search by meaning", () => {
   async function consume(body: EventsMessage) {
     const batch = createMessageBatch("flaremail-events", [{ id: "m1", timestamp: new Date(), attempts: 1, body }]);
     const ctx = createExecutionContext();
-    await handleEventsBatch(batch as MessageBatch<EventsMessage>, bindings);
+    await handleEventsBatch(batch as MessageBatch<EventsMessage>, cloudflarePlatform(bindings));
     return getQueueResult(batch, ctx);
   }
   /** Runs jobs until the index has caught up. */
   async function catchUp() {
     for (let i = 0; i < 20; i++) {
-      const result = await indexMailbox(bindings, sid.id);
+      const result = await indexMailbox(cloudflarePlatform(bindings), sid.id);
       if (result === "done") return;
       if (result === "failed") throw new Error("job failed");
     }
@@ -264,7 +264,7 @@ describe("search by meaning", () => {
     expect((await index()).size).toBe(3);
     expect(await status()).toEqual({ state: "ready", indexed: 3, total: 3 });
     // Nothing left: no call.
-    expect(await indexMailbox(bindings, sid.id)).toBe("done");
+    expect(await indexMailbox(cloudflarePlatform(bindings), sid.id)).toBe("done");
     expect(aiCalls).toHaveLength(1);
   });
 
@@ -351,10 +351,10 @@ describe("search by meaning", () => {
     await catchUp();
     expect((await index()).has(copyId)).toBe(true);
     const queued = await runInDurableObject(stub(), async (instance) => {
-      const objectEnv = (instance as unknown as { env: AppEnv }).env;
+      const objectEnv = (instance as unknown as { env: Bindings }).env;
       const real = objectEnv.EVENTS;
       const out: EventsMessage[] = [];
-      objectEnv.EVENTS = { send: async (body: EventsMessage) => void out.push(body) } as unknown as AppEnv["EVENTS"];
+      objectEnv.EVENTS = { send: async (body: EventsMessage) => void out.push(body) } as unknown as Bindings["EVENTS"];
       try {
         await instance.deleteFolder(folder.id);
       } finally {
@@ -373,7 +373,7 @@ describe("search by meaning", () => {
     expect((await consume({ kind: "search_index", mailbox_id: sid.id })).retryMessages).toEqual([{ msgId: "m1" }]);
     aiDown = false;
     vectorizeDown = true;
-    expect(await indexMailbox(bindings, sid.id)).toBe("failed");
+    expect(await indexMailbox(cloudflarePlatform(bindings), sid.id)).toBe("failed");
     vectorizeDown = false;
     expect(await status()).toMatchObject({ state: "indexing" });
     await catchUp();
@@ -384,7 +384,7 @@ describe("search by meaning", () => {
     const lost = (await row()).search_index!;
     indexes.delete(lost);
     await deliver(textMessage({ to: "sid@example.com", subject: "Lunch again", body: "Lunch next week?" }), "eve@sender.test", "sid@example.com");
-    expect(await indexMailbox(bindings, sid.id)).toBe("done");
+    expect(await indexMailbox(cloudflarePlatform(bindings), sid.id)).toBe("done");
     const replaced = (await row()).search_index!;
     expect(replaced).not.toBe(lost);
     await catchUp();
@@ -405,7 +405,7 @@ describe("search by meaning", () => {
     expect(await searchFor("the plumber's quote")).toEqual([]);
     expect(aiCalls).toHaveLength(asked);
     // A job left on the queue does nothing.
-    expect(await indexMailbox(bindings, sid.id)).toBe("done");
+    expect(await indexMailbox(cloudflarePlatform(bindings), sid.id)).toBe("done");
 
     await json(setOn(true));
     const after = (await row()).search_index!;
@@ -437,7 +437,7 @@ describe("search by meaning", () => {
       web("/v1/mailboxes", { method: "POST", body: { display_name: "Ned", address: "ned@example.com", user_ids: [me.user.id] } }),
     );
     expect(made.ai.semantic_search).toBe(true);
-    expect((await getMailbox(db(appEnv), made.id))?.search_index).toMatch(new RegExp(`^flaremail-${made.id}-`));
+    expect((await getMailbox(platform.db, made.id))?.search_index).toMatch(new RegExp(`^flaremail-${made.id}-`));
     await json(web("/v1/defaults", { method: "PUT", body: { mailbox_ai: { semantic_search: false } } }));
   });
 });
@@ -451,10 +451,10 @@ describe("the mailbox object's search index", () => {
     expect(await stub.searchIndexDone({ upto: 5, embedded: [], deleted: [] })).toBe(false);
     expect(await stub.searchIndexStatus()).toEqual({ state: "off", indexed: 0, total: 0 });
     const queued = await runInDurableObject(stub, async (instance) => {
-      const objectEnv = (instance as unknown as { env: AppEnv }).env;
+      const objectEnv = (instance as unknown as { env: Bindings }).env;
       const real = objectEnv.EVENTS;
       const out: EventsMessage[] = [];
-      objectEnv.EVENTS = { send: async (body: EventsMessage) => void out.push(body) } as unknown as AppEnv["EVENTS"];
+      objectEnv.EVENTS = { send: async (body: EventsMessage) => void out.push(body) } as unknown as Bindings["EVENTS"];
       try {
         await instance.startSearchIndex("mbx_searchindexunit000");
         // Each start queues a job, for a new index.

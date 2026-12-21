@@ -6,12 +6,12 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import type { CreateApiKeyResponse, Mailbox } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import { invalidateConfig } from "../src/config";
 import { aliceMailbox, API, fetchApp, json, WEB, web } from "./helpers";
 import { personTag } from "../src/http/app";
 
-const appEnv = env as unknown as AppEnv;
+const appEnv = env as unknown as Bindings;
 
 let alice: Mailbox;
 let apiKey: string;
@@ -31,7 +31,7 @@ beforeAll(async () => {
 });
 
 /** A request with these headers, to the web hostname (WEB) or an API hostname (API). */
-function request(url: string, init: { method?: string; headers?: Record<string, string>; bindings?: Partial<AppEnv> } = {}) {
+function request(url: string, init: { method?: string; headers?: Record<string, string>; bindings?: Partial<Bindings> } = {}) {
   return fetchApp(new Request(url, { method: init.method ?? "GET", headers: init.headers, redirect: "manual" }), {
     ...appEnv,
     ...init.bindings,

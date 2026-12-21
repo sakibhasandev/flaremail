@@ -9,7 +9,7 @@
 // is shown as plain text, and people decide what to do with it.
 
 import type { EmailAddress } from "@flaremail/api";
-import type { AppEnv } from "../env";
+import type { Platform } from "../platform";
 import { WRITER } from "./models";
 import { isObject, runModel } from "./run";
 
@@ -45,7 +45,7 @@ interface ChatMessage {
  * Null when the model fails, is slow, or answers with something `read` refuses.
  */
 export function askWriter<T>(
-  env: Pick<AppEnv, "AI">,
+  env: Pick<Platform, "ai">,
   opts: {
     name: string;
     schema: object;

@@ -11,14 +11,14 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { AssistResult, Mailbox, MessageSummary, Page, SuggestedReplies, ThreadSummary } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import { WRITER } from "../src/ai/models";
 import { readSummary, SUMMARY_TEXT_BUDGET, summaryInput } from "../src/ai/summary";
 import { emailBlock, newText, writerAnswer, type WriterMessage } from "../src/ai/write";
 import { readReplies } from "../src/ai/writing";
 import { aliceMailbox, deliver, fetchApp, json, jsonBody, mime, web, WEB } from "./helpers";
 
-const appEnv = env as unknown as AppEnv;
+const appEnv = env as unknown as Bindings;
 
 /** The writing model's answer, as the binding returns it: a chat completion whose content is JSON. */
 function completion(answer: unknown, finish = "stop") {
@@ -45,7 +45,7 @@ function standIn(answer: (input: any) => unknown | Promise<unknown>): StandIn {
       return answer(input);
     },
   };
-  const bindings = { ...appEnv, AI } as unknown as AppEnv;
+  const bindings = { ...appEnv, AI } as unknown as Bindings;
   return {
     calls,
     web: (path, init = {}) => {

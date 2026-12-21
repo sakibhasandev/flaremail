@@ -12,9 +12,8 @@
 // it on again counts the deployment as a new install.
 
 import type { InstallCountStatus } from "@flaremail/api";
-import type { AppEnv } from "./env";
+import type { Platform } from "./platform";
 import { getConfig, SETTING } from "./config";
-import { db } from "./directory/db";
 import { getSetting, setSetting } from "./directory/directory";
 import { VERSION } from "./version";
 
@@ -37,8 +36,8 @@ interface State {
 
 const OFF: State = { enabled: false, id: null, at: null, error: null };
 
-async function readState(env: AppEnv): Promise<State> {
-  const raw = await getSetting(db(env), SETTING.installCount);
+async function readState(env: Platform): Promise<State> {
+  const raw = await getSetting(env.db, SETTING.installCount);
   if (raw) {
     try {
       const s = JSON.parse(raw) as Partial<State>;
@@ -55,7 +54,7 @@ async function readState(env: AppEnv): Promise<State> {
   return { enabled: true, id: null, at: null, error: null };
 }
 
-const writeState = (env: AppEnv, s: State) => setSetting(db(env), SETTING.installCount, JSON.stringify(s));
+const writeState = (env: Platform, s: State) => setSetting(env.db, SETTING.installCount, JSON.stringify(s));
 
 const installUrl = (id: string) => `${COUNTER_URL}/v1/installs/${id}`;
 
@@ -75,7 +74,7 @@ async function call(url: string, init: RequestInit, timeoutMs: number): Promise<
  * Tells the counter this deployment exists, once setup is finished and unless the owner turned it
  * off. Never throws: a failed send is stored for Admin, and tomorrow's tries again.
  */
-export async function sendInstallCount(env: AppEnv, timeoutMs = TIMEOUT_MS): Promise<void> {
+export async function sendInstallCount(env: Platform, timeoutMs = TIMEOUT_MS): Promise<void> {
   const [config, state] = await Promise.all([getConfig(env), readState(env)]);
   if (!config.setupComplete || !state.enabled) return;
   const id = state.id ?? crypto.randomUUID();
@@ -95,7 +94,7 @@ export async function sendInstallCount(env: AppEnv, timeoutMs = TIMEOUT_MS): Pro
 }
 
 /** What Admin shows. */
-export async function installCountStatus(env: AppEnv): Promise<InstallCountStatus> {
+export async function installCountStatus(env: Platform): Promise<InstallCountStatus> {
   const s = await readState(env);
   return {
     enabled: s.enabled,
@@ -112,7 +111,7 @@ export async function installCountStatus(env: AppEnv): Promise<InstallCountStatu
  * this install. The deletion is best effort: an install the counter no longer hears from drops out
  * of its count within a week anyway.
  */
-export async function setInstallCount(env: AppEnv, enabled: boolean): Promise<InstallCountStatus> {
+export async function setInstallCount(env: Platform, enabled: boolean): Promise<InstallCountStatus> {
   const s = await readState(env);
   if (enabled && !s.enabled) {
     await writeState(env, { enabled: true, id: null, at: null, error: null });

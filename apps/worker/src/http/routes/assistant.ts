@@ -9,9 +9,8 @@ import { MAX_ASSISTANT_QUESTION } from "@flaremail/api";
 import { answer, ASSISTANT_TEXT_LIMITS, HISTORY_MESSAGES } from "../../ai/assistant";
 import { aiSettings } from "../../ai/settings";
 import { requireMailbox, requireUser } from "../../auth/context";
-import { mailboxStub } from "../../env";
 import { randomId } from "../../lib/crypto";
-import { badRequest, forbidden, notFound } from "../../lib/errors";
+import { badRequest, forbidden, notConfigured, notFound } from "../../lib/errors";
 import { inProcessContext } from "../../mcp/tools";
 import { readJson, type Ctx, type HonoEnv } from "../util";
 import { readerOf } from "./mail";
@@ -28,7 +27,7 @@ async function open(c: Ctx) {
   const mailboxId = c.req.param("mailbox")!;
   const mailbox = await requireMailbox(c.env, auth, mailboxId, "read");
   if (!aiSettings(mailbox.ai).assistant) throw forbidden("Ask your inbox is off for this mailbox. An admin can turn it on in Admin → Mailboxes.");
-  return { user, mailbox, stub: mailboxStub(c.env, mailboxId) };
+  return { user, mailbox, stub: c.env.mailboxes.get(mailboxId) };
 }
 
 function conversationId(value: unknown): string {
@@ -48,6 +47,8 @@ assistantRoutes.post("/mailboxes/:mailbox/assistant", async (c) => {
   if (body.message_id !== undefined && (typeof body.message_id !== "string" || !CONVERSATION_ID.test(body.message_id))) {
     throw badRequest("message_id must be 8 to 64 letters, digits, - or _.");
   }
+  const { ai } = c.env;
+  if (!ai) throw notConfigured("This deployment has no AI models to answer with.");
   const question: AssistantMessage = {
     id: body.message_id ?? randomId("q"),
     role: "user",
@@ -69,7 +70,7 @@ assistantRoutes.post("/mailboxes/:mailbox/assistant", async (c) => {
     limits: ASSISTANT_TEXT_LIMITS,
   });
   const settings = aiSettings(mailbox.ai);
-  return answer(c.env, {
+  return answer(ai, {
     reader,
     tools,
     meaning: settings.semantic_search && Boolean(mailbox.search_index),

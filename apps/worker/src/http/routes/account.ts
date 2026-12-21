@@ -21,7 +21,7 @@ import {
   requireUser,
 } from "../../auth/context";
 import { issueProxyToken } from "../../auth/tokens";
-import type { AppEnv } from "../../env";
+import type { Platform } from "../../platform";
 import { getConfig, saveSettings, SETTING, type Config } from "../../config";
 import {
   allDomainNames,
@@ -33,10 +33,8 @@ import {
   resolveRecipient,
   toUsers,
 } from "../../directory/directory";
-import { db } from "../../directory/db";
 import { appPasswords, domains, mailboxes, users } from "../../directory/schema";
 import { accountId } from "../../cloudflare/api";
-import { checkVectorize } from "../../cloudflare/vectorize";
 import { clientBlock, isProxyServer } from "../../cloudflare/proxy";
 import { apiOrigin } from "../../cloudflare/proxy";
 import { normalizeAddress } from "../../lib/address";
@@ -56,8 +54,8 @@ accountRoutes.get("/me", async (c) => {
   const config = await getConfig(c.env);
   const me: Me = {
     credential: auth.kind,
-    user: auth.kind === "access" ? (await toUsers(db(c.env), [auth.user!], await allDomainNames(db(c.env))))[0]! : null,
-    mailboxes: await listMailboxes(db(c.env), ids),
+    user: auth.kind === "access" ? (await toUsers(c.env.db, [auth.user!], await allDomainNames(c.env.db)))[0]! : null,
+    mailboxes: await listMailboxes(c.env.db, ids),
     can_admin: isOwner(auth) || admin.length > 0,
     is_owner: isOwner(auth),
     admin_domain_ids: admin,
@@ -105,9 +103,9 @@ accountRoutes.post("/sessions", async (c) => {
   const password = normalizeAppPassword(requireString(body.password, "password", 200));
   if (body.client_ip != null && typeof body.client_ip !== "string") throw badRequest("client_ip must be a string.");
   const config = await getConfig(c.env);
-  const connectingIp = c.req.header("CF-Connecting-IP") ?? "unknown";
+  const connectingIp = c.env.clientAddress(c.req.raw) ?? "unknown";
   const keys = loginKeys(config, address ?? body.address.toLowerCase().slice(0, 320), connectingIp, body.client_ip);
-  const d = db(c.env);
+  const d = c.env.db;
   if (await isThrottled(d, keys, LOGIN_WINDOW)) {
     throw new ApiError(429, "rate_limited", "Too many failed logins. Try again later.");
   }
@@ -130,13 +128,13 @@ accountRoutes.post("/sessions", async (c) => {
   if (!mailbox || mailbox.status !== "active") throw await fail();
 
   if (!row.last_used_at || Date.now() - row.last_used_at > 5 * 60 * 1000) {
-    await db(c.env).update(appPasswords).set({ last_used_at: Date.now() }).where(eq(appPasswords.id, row.id));
+    await c.env.db.update(appPasswords).set({ last_used_at: Date.now() }).where(eq(appPasswords.id, row.id));
   }
-  const { token, expires_at } = await issueProxyToken(db(c.env), { m: mailbox.id, p: row.id, u: row.user_id });
+  const { token, expires_at } = await issueProxyToken(c.env.db, { m: mailbox.id, p: row.id, u: row.user_id });
   const res: SessionResponse = {
     token,
     expires_at,
-    mailbox: (await listMailboxes(db(c.env), [mailbox.id]))[0]!,
+    mailbox: (await listMailboxes(c.env.db, [mailbox.id]))[0]!,
     address,
   };
   return c.json(res);
@@ -146,7 +144,7 @@ accountRoutes.get("/setup", async (c) => {
   requireOwner(c.get("auth"));
   const env = c.env;
   const config = await getConfig(env);
-  const d = db(env);
+  const d = env.db;
   let account: string | null = null;
   try {
     account = await accountId(env);
@@ -218,10 +216,10 @@ function sendLimitDefault(value: unknown): number {
 }
 
 /** The AI features new mailboxes start with, after a change. */
-async function aiDefaults(env: AppEnv, current: MailboxAiSettings, value: unknown): Promise<MailboxAiSettings> {
+async function aiDefaults(env: Platform, current: MailboxAiSettings, value: unknown): Promise<MailboxAiSettings> {
   const next = { ...current, ...readAiChange(value, "mailbox_ai") };
   // Each new mailbox would make a Vectorize index: say now if the API token may not.
-  if (next.semantic_search && !current.semantic_search) await checkVectorize(env);
+  if (next.semantic_search && !current.semantic_search) await env.vectors.check();
   return next;
 }
 

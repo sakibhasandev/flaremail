@@ -1,8 +1,9 @@
-// Reads the results of Cloudflare's SPF, DKIM and DMARC checks.
+// Reads the results of the receiving server's SPF, DKIM and DMARC checks.
 //
-// Cloudflare prepends an Authentication-Results field when it receives a
+// The server prepends an Authentication-Results field when it receives a
 // message. A sender can add fake ones below it, so only the first field is
-// read, and only when its authserv-id is mx.cloudflare.net.
+// read, and only when its authserv-id is that server's (InboundMail in
+// platform/index.ts; mx.cloudflare.net for Email Routing).
 
 import type { HeaderField } from "./mime";
 
@@ -28,15 +29,14 @@ function domainOf(value: string | null): string | null {
   return value.slice(value.lastIndexOf("@") + 1).toLowerCase() || null;
 }
 
-const CLOUDFLARE_AUTHSERV_ID = "mx.cloudflare.net";
-
-export function readCloudflareAuthResults(fields: HeaderField[]): AuthResults | null {
+/** The checks' results, from the first field, if `authServId` wrote it. */
+export function readAuthResults(fields: HeaderField[], authServId: string): AuthResults | null {
   const first = fields.find((f) => f.name.toLowerCase() === "authentication-results");
   if (!first) return null;
   const value = first.value.replace(/\([^()]*\)/g, " ");
   const [authserv = "", ...segments] = value.split(";");
   const id = authserv.trim().split(/\s+/)[0]?.toLowerCase();
-  if (id !== CLOUDFLARE_AUTHSERV_ID) return null;
+  if (id !== authServId) return null;
 
   const results: AuthResults = { spf: null, dkim: null, dmarc: null, mailed_by: null, signed_by: null };
   for (const segment of segments) {
@@ -61,7 +61,7 @@ export interface JunkVerdict {
   dmarc_failed: boolean;
 }
 
-/** Decides from Cloudflare's results alone whether a message belongs in Junk. */
+/** Decides from those results alone whether a message belongs in Junk. */
 export function junkFromAuthResults(results: Pick<AuthResults, "spf" | "dkim" | "dmarc"> | null): JunkVerdict {
   if (!results) return { junk: false, reason: null, dmarc_failed: false };
   if (results.dmarc === "fail") return { junk: true, reason: "DMARC failed", dmarc_failed: true };

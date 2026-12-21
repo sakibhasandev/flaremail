@@ -3,31 +3,8 @@
 // that is meant to fail then shows whether the proxy reaches this Worker's API:
 // the proxy only says the password is wrong after the Worker said so.
 
-import { connect } from "cloudflare:sockets";
 import type { ProxyTestCheck, ProxyTestResult } from "@flaremail/api";
-import { socketTransport, type ServerAddress, type Transport } from "../import/imap";
-
-/** How the test reaches the proxy. Tests pass fakes. */
-interface Sockets {
-  dial: (server: ServerAddress) => Transport;
-  /** Whether a plain TCP connection to the port opens, to tell a closed port from a refused certificate. */
-  reachable: (host: string, port: number) => Promise<boolean>;
-}
-
-const realSockets: Sockets = {
-  dial: socketTransport,
-  async reachable(host, port) {
-    const socket = connect({ hostname: host, port }, { secureTransport: "off", allowHalfOpen: false });
-    try {
-      await withTimeout(socket.opened, 5_000);
-      return true;
-    } catch {
-      return false;
-    } finally {
-      socket.close().catch(() => {});
-    }
-  },
-};
+import type { ServerAddress, Sockets, Transport } from "../platform";
 
 /** An address no mailbox has, for the login that is meant to fail. */
 const TEST_LOGIN = "proxy-test@flaremail.invalid";
@@ -35,6 +12,8 @@ const TEST_LOGIN = "proxy-test@flaremail.invalid";
 /** The first TLS connection can wait while the proxy gets its certificate from Let's Encrypt. */
 const FIRST_TIMEOUT_MS = 30_000;
 const TIMEOUT_MS = 10_000;
+/** For telling a closed port from a refused certificate. */
+const REACHABLE_TIMEOUT_MS = 5_000;
 
 const enc = new TextEncoder();
 
@@ -130,7 +109,7 @@ async function explain(err: unknown, server: ServerAddress, sockets: Sockets): P
   if (err instanceof Expected) return err.message;
   // Implicit TLS: the handshake comes first, so a failure may be the port or the certificate.
   if (server.security === "tls") {
-    return (await sockets.reachable(server.host, server.port))
+    return (await sockets.reachable(server.host, server.port, REACHABLE_TIMEOUT_MS))
       ? `Port ${server.port} is open, but the TLS connection failed, most likely on the certificate. ${TLS_HELP}`
       : `Could not connect to port ${server.port}. ${CONNECT_HELP(server.port)}`;
   }
@@ -257,7 +236,7 @@ async function lookup(host: string, ipv4: string | null, ipv6: string | null): P
 export async function testProxy(
   host: string,
   expected: { ipv4: string | null; ipv6: string | null },
-  sockets: Sockets = realSockets,
+  sockets: Sockets,
 ): Promise<ProxyTestResult> {
   const dns = lookup(host, expected.ipv4, expected.ipv6);
   // IMAP first: its connection may wait for the certificate, which the other ports then share.

@@ -8,8 +8,7 @@
 // second half of 4.2, which waits until the thresholds there have been
 // checked against real mail.
 
-import { mailboxStub, type AppEnv } from "../env";
-import { db } from "../directory/db";
+import type { Platform } from "../platform";
 import { getMailbox } from "../directory/directory";
 import type { PendingSpamExample } from "../mailbox/types";
 import { EMBEDDER } from "./models";
@@ -36,11 +35,11 @@ export function readEmbeddings(output: unknown, n: number): Float32Array[] | nul
  * is tried again later. A deleted mailbox is left alone; one whose spam
  * filter is now off loses its examples.
  */
-export async function embedSpamExamples(env: AppEnv, mailboxId: string): Promise<"done" | "more" | "failed"> {
+export async function embedSpamExamples(env: Platform, mailboxId: string): Promise<"done" | "more" | "failed"> {
   // Asking a deleted mailbox's object would make it again, empty.
-  const mailbox = await getMailbox(db(env), mailboxId);
+  const mailbox = await getMailbox(env.db, mailboxId);
   if (!mailbox) return "done";
-  const stub = mailboxStub(env, mailboxId);
+  const stub = env.mailboxes.get(mailboxId);
   if (!aiSettings(mailbox.ai).spam_filter) {
     // Turned off after these were kept: they go, as the others did.
     await stub.clearSpamExamples();

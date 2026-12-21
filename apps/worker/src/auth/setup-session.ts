@@ -7,10 +7,9 @@
 // who opened the address first could take the deployment over. The token is
 // compared and never stored again. One session exists at a time.
 
-import type { AppEnv } from "../env";
+import type { Platform } from "../platform";
 import { getConfig, saveSettings, SETTING } from "../config";
 import { getSetting, isThrottled, recordFailure } from "../directory/directory";
-import { db } from "../directory/db";
 import { randomToken, sha256Hex, timingSafeEqual } from "../lib/crypto";
 import { ApiError, conflict, forbidden, notConfigured } from "../lib/errors";
 
@@ -32,10 +31,10 @@ function readCookie(header: string | null | undefined, name: string): string | n
 }
 
 /** Whether a request carries the live setup session. False once setup is finished. */
-export async function hasSetupSession(env: AppEnv, cookieHeader: string | null | undefined): Promise<boolean> {
+export async function hasSetupSession(env: Platform, cookieHeader: string | null | undefined): Promise<boolean> {
   const token = readCookie(cookieHeader, SETUP_COOKIE);
   if (!token) return false;
-  const raw = await getSetting(db(env), SETTING.setupSession);
+  const raw = await getSetting(env.db, SETTING.setupSession);
   if (!raw) return false;
   let stored: StoredSession;
   try {
@@ -49,7 +48,7 @@ export async function hasSetupSession(env: AppEnv, cookieHeader: string | null |
 }
 
 /** Checks the token given against the secret and starts a session. Returns the Set-Cookie value. */
-export async function startSetupSession(env: AppEnv, givenToken: string, clientIp: string, secure: boolean): Promise<string> {
+export async function startSetupSession(env: Platform, givenToken: string, clientIp: string, secure: boolean): Promise<string> {
   const config = await getConfig(env);
   if (config.setupComplete) throw conflict("This flaremail is already set up. Sign in at its web inbox.");
   if (!config.apiToken) {
@@ -61,13 +60,13 @@ export async function startSetupSession(env: AppEnv, givenToken: string, clientI
     [`setup:ip:${clientIp}`, 10],
     ["setup:all", 100],
   ];
-  if (await isThrottled(db(env), keys, THROTTLE_WINDOW)) {
+  if (await isThrottled(env.db, keys, THROTTLE_WINDOW)) {
     throw new ApiError(429, "rate_limited", "Too many wrong tokens. Try again in 15 minutes.");
   }
   const [given, expected] = await Promise.all([sha256Hex(givenToken.trim()), sha256Hex(config.apiToken)]);
   if (!timingSafeEqual(given, expected)) {
     await recordFailure(
-      db(env),
+      env.db,
       keys.map(([k]) => k),
       THROTTLE_WINDOW,
     );
@@ -80,7 +79,7 @@ export async function startSetupSession(env: AppEnv, givenToken: string, clientI
 }
 
 /** Ends the session, for when setup is finished. Returns the Set-Cookie value that clears it. */
-export async function endSetupSession(env: AppEnv, secure: boolean): Promise<string> {
+export async function endSetupSession(env: Platform, secure: boolean): Promise<string> {
   await saveSettings(env, { [SETTING.setupSession]: null });
   return cookie("", 0, secure);
 }

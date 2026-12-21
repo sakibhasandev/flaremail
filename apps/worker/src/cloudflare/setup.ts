@@ -3,7 +3,7 @@
 // its settings and its delivery events.
 
 import type { DomainCheck, DomainSetupStep } from "@flaremail/api";
-import type { AppEnv } from "../env";
+import type { Platform } from "../platform";
 import type { DomainRow } from "../directory/directory";
 import { ApiError } from "../lib/errors";
 import { accountId, cf, CloudflareApiError, findZone, hasApiToken, withWorkerName, workerName, type Zone } from "./api";
@@ -38,7 +38,7 @@ interface SetupOutcome {
 // A step's detail is shown to the owner: an ApiError's text, without its "[code:status]" prefix.
 const message = (err: unknown) => (err instanceof ApiError ? err.text : err instanceof Error ? err.message : String(err));
 
-async function dnsRecords(env: AppEnv, zoneId: string, type: string, name: string): Promise<DnsRecord[]> {
+async function dnsRecords(env: Platform, zoneId: string, type: string, name: string): Promise<DnsRecord[]> {
   return cf<DnsRecord[]>(
     env,
     "GET",
@@ -70,7 +70,7 @@ interface RoutingRule {
   source?: string;
 }
 
-async function listRoutingRules(env: AppEnv, zoneId: string): Promise<RoutingRule[]> {
+async function listRoutingRules(env: Platform, zoneId: string): Promise<RoutingRule[]> {
   const all: RoutingRule[] = [];
   for (let page = 1; page <= 20; page++) {
     const batch = await cf<RoutingRule[]>(env, "GET", `/zones/${zoneId}/email/routing/rules?page=${page}&per_page=50`);
@@ -86,7 +86,7 @@ async function listRoutingRules(env: AppEnv, zoneId: string): Promise<RoutingRul
  * them ahead of the catch-all, so they would keep that mail from flaremail. Rules for the zone's
  * other domains, and the catch-all itself, are not among them.
  */
-async function earlierRules(env: AppEnv, zoneId: string, domainName: string): Promise<RoutingRule[]> {
+async function earlierRules(env: Platform, zoneId: string, domainName: string): Promise<RoutingRule[]> {
   const worker = await workerName(env);
   const suffix = `@${domainName.toLowerCase()}`;
   return (await listRoutingRules(env, zoneId)).filter(
@@ -114,7 +114,7 @@ function describeRules(rules: RoutingRule[]): string {
   return shown.join("; ");
 }
 
-async function deleteRule(env: AppEnv, zoneId: string, ruleId: string): Promise<void> {
+async function deleteRule(env: Platform, zoneId: string, ruleId: string): Promise<void> {
   try {
     await cf(env, "DELETE", `/zones/${zoneId}/email/routing/rules/${ruleId}`);
   } catch (err) {
@@ -123,7 +123,7 @@ async function deleteRule(env: AppEnv, zoneId: string, ruleId: string): Promise<
 }
 
 /** Deletes routing rules one at a time: the ones removed, and each one that could not be, with why. */
-async function deleteRules(env: AppEnv, zoneId: string, rules: RoutingRule[]): Promise<{ removed: RoutingRule[]; failed: string[] }> {
+async function deleteRules(env: Platform, zoneId: string, rules: RoutingRule[]): Promise<{ removed: RoutingRule[]; failed: string[] }> {
   const removed: RoutingRule[] = [];
   const failed: string[] = [];
   for (const rule of rules) {
@@ -145,7 +145,7 @@ function wranglerWarning(rules: RoutingRule[]): string {
 
 /** Deletes the domain's earlier routing rules, once its mail can reach the Worker without them. */
 async function removeEarlierRules(
-  env: AppEnv,
+  env: Platform,
   zoneId: string,
   domainName: string,
   warnings: string[],
@@ -176,7 +176,7 @@ async function removeEarlierRules(
  * What setting a domain up would run into, without changing anything: the checks of the
  * setup's first step, and the warnings it would give.
  */
-export async function checkDomain(env: AppEnv, name: string): Promise<Omit<DomainCheck, "added">> {
+export async function checkDomain(env: Platform, name: string): Promise<Omit<DomainCheck, "added">> {
   const out = { name, zone_name: null as string | null, problems: [] as string[], warnings: [] as string[] };
   const zone = await findZone(env, name);
   if (!zone) {
@@ -229,7 +229,7 @@ interface CheckedZone {
  * A call that fails fails the step, so the domain is kept and setup can run again. Notes the zone
  * in `out` and the step in its setup; null when the step failed.
  */
-async function checkZone(env: AppEnv, domain: DomainRow, out: SetupOutcome): Promise<CheckedZone | null> {
+async function checkZone(env: Platform, domain: DomainRow, out: SetupOutcome): Promise<CheckedZone | null> {
   const failed = (detail: string) => {
     out.setup.push({ step: "check_zone", status: "failed", detail });
     return null;
@@ -266,7 +266,7 @@ async function checkZone(env: AppEnv, domain: DomainRow, out: SetupOutcome): Pro
  * 2. Email Routing: Cloudflare adds and locks the MX, SPF and DKIM records. `name` is only for
  * a subdomain: Cloudflare refuses the zone's own name there (2007, "must be a subdomain").
  */
-async function enableRouting(env: AppEnv, zoneId: string, domainName: string, isSubdomain: boolean): Promise<DomainSetupStep> {
+async function enableRouting(env: Platform, zoneId: string, domainName: string, isSubdomain: boolean): Promise<DomainSetupStep> {
   try {
     await cf(env, "POST", `/zones/${zoneId}/email/routing/dns`, isSubdomain ? { name: domainName } : {});
     return { step: "enable_routing", status: "done" };
@@ -277,7 +277,7 @@ async function enableRouting(env: AppEnv, zoneId: string, domainName: string, is
 }
 
 /** 3. Routing: a catch-all rule to the Worker on an apex domain; one rule per address on a subdomain. */
-async function routingRule(env: AppEnv, zoneId: string, isSubdomain: boolean): Promise<DomainSetupStep> {
+async function routingRule(env: Platform, zoneId: string, isSubdomain: boolean): Promise<DomainSetupStep> {
   if (isSubdomain) {
     return {
       step: "routing_rule",
@@ -307,7 +307,7 @@ async function routingRule(env: AppEnv, zoneId: string, isSubdomain: boolean): P
  * `known`, the one from an earlier setup.
  */
 async function enableSending(
-  env: AppEnv,
+  env: Platform,
   zoneId: string,
   domainName: string,
   known: string | null,
@@ -331,7 +331,7 @@ async function enableSending(
 }
 
 /** 6. Settings: deliver to the other recipients when one is suppressed, and keep no message previews. */
-async function sendingSettings(env: AppEnv, zoneId: string, subdomainId: string | null): Promise<DomainSetupStep> {
+async function sendingSettings(env: Platform, zoneId: string, subdomainId: string | null): Promise<DomainSetupStep> {
   if (!subdomainId) return { step: "sending_settings", status: "failed", detail: "Email Sending did not return the domain's identifier." };
   try {
     await cf(env, "PATCH", `/zones/${zoneId}/email/sending/subdomains/${subdomainId}`, {
@@ -345,7 +345,7 @@ async function sendingSettings(env: AppEnv, zoneId: string, subdomainId: string 
 }
 
 /** Sets a domain up, in the steps below. A step that later ones need stops setup when it fails, and setup can run again. */
-export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<SetupOutcome> {
+export async function runDomainSetup(env: Platform, domain: DomainRow): Promise<SetupOutcome> {
   const steps: DomainSetupStep[] = [];
   const warnings: string[] = [];
   const out: SetupOutcome = {
@@ -414,7 +414,7 @@ interface EventSubscription {
   events: string[];
 }
 
-async function listEventSubscriptions(env: AppEnv, account: string): Promise<EventSubscription[]> {
+async function listEventSubscriptions(env: Platform, account: string): Promise<EventSubscription[]> {
   const all: EventSubscription[] = [];
   for (let page = 1; page <= 25; page++) {
     const batch = await cf<EventSubscription[]>(
@@ -429,7 +429,7 @@ async function listEventSubscriptions(env: AppEnv, account: string): Promise<Eve
 }
 
 /** Whether the account still has a queue with this ID, or null when the API cannot tell. */
-async function queueExists(env: AppEnv, account: string, queueId: string): Promise<boolean | null> {
+async function queueExists(env: Platform, account: string, queueId: string): Promise<boolean | null> {
   try {
     await cf(env, "GET", `/accounts/${account}/queues/${queueId}`);
     return true;
@@ -439,7 +439,7 @@ async function queueExists(env: AppEnv, account: string, queueId: string): Promi
 }
 
 /** The events queue's ID in the account. Throws when there is no such queue. */
-async function eventsQueueId(env: AppEnv, account: string): Promise<string> {
+async function eventsQueueId(env: Platform, account: string): Promise<string> {
   const queues = await cf<{ queue_id: string; queue_name: string }[]>(
     env,
     "GET",
@@ -451,7 +451,7 @@ async function eventsQueueId(env: AppEnv, account: string): Promise<string> {
 }
 
 /** The account's subscription to the domain's Email Sending events, if it has one. */
-async function domainSubscription(env: AppEnv, account: string, zoneId: string, domainName: string): Promise<EventSubscription | undefined> {
+async function domainSubscription(env: Platform, account: string, zoneId: string, domainName: string): Promise<EventSubscription | undefined> {
   return (await listEventSubscriptions(env, account)).find(
     (s) =>
       s.source?.type === "email.sending" &&
@@ -461,7 +461,7 @@ async function domainSubscription(env: AppEnv, account: string, zoneId: string, 
 }
 
 /** Keeps a subscription that reaches the queue, turned on and with every event. */
-async function keepSubscription(env: AppEnv, base: string, existing: EventSubscription): Promise<DomainSetupStep> {
+async function keepSubscription(env: Platform, base: string, existing: EventSubscription): Promise<DomainSetupStep> {
   const events = [...new Set([...(existing.events ?? []), ...SENDING_EVENTS])];
   if (!existing.enabled || events.length !== (existing.events ?? []).length) {
     await cf(env, "PATCH", `${base}/${existing.id}`, { enabled: true, events });
@@ -474,7 +474,7 @@ async function keepSubscription(env: AppEnv, base: string, existing: EventSubscr
  * Deletes a subscription that sends the domain's events to another queue, when it is flaremail's
  * own or its queue is gone, and says what it replaces. Null when it belongs to something else.
  */
-async function deleteOtherSubscription(env: AppEnv, account: string, base: string, existing: EventSubscription): Promise<string | null> {
+async function deleteOtherSubscription(env: Platform, account: string, base: string, existing: EventSubscription): Promise<string | null> {
   const ours = /^flaremail/i.test(existing.name ?? "");
   const target = existing.destination?.queue_id;
   const gone = target ? (await queueExists(env, account, target)) === false : false;
@@ -489,7 +489,7 @@ async function deleteOtherSubscription(env: AppEnv, account: string, base: strin
  * queue, or replaced if it is flaremail's own and reaches a queue that is gone or renamed.
  * One that belongs to something else is left alone, and the owner is told.
  */
-async function subscribeToEvents(env: AppEnv, zoneId: string, domainName: string): Promise<DomainSetupStep> {
+async function subscribeToEvents(env: Platform, zoneId: string, domainName: string): Promise<DomainSetupStep> {
   const step = "event_subscription";
   const createCommand = `wrangler queues subscription create ${EMAIL_EVENTS_QUEUE} --source email.sending --events ${SENDING_EVENTS.join(",")} --zone-id ${zoneId} --domain ${domainName}`;
   try {
@@ -568,7 +568,7 @@ export function manualSetup(domainName: string, zoneName: string | null): SetupO
 }
 
 /** Turns off the domain's catch-all rule when the domain is removed. */
-export async function teardownDomain(env: AppEnv, domain: DomainRow): Promise<void> {
+export async function teardownDomain(env: Platform, domain: DomainRow): Promise<void> {
   if (!(await hasApiToken(env)) || !domain.zone_id || domain.zone_name !== domain.name) return;
   await cf(env, "PUT", `/zones/${domain.zone_id}/email/routing/rules/catch_all`, {
     name: "flaremail",
@@ -578,7 +578,7 @@ export async function teardownDomain(env: AppEnv, domain: DomainRow): Promise<vo
   });
 }
 
-export async function createAddressRule(env: AppEnv, domain: DomainRow, address: string): Promise<string | null> {
+export async function createAddressRule(env: Platform, domain: DomainRow, address: string): Promise<string | null> {
   if (!(await hasApiToken(env)) || !domain.zone_id) return null;
   const rule = await withWorkerName(env, (worker) =>
     cf<{ id: string }>(env, "POST", `/zones/${domain.zone_id}/email/routing/rules`, {
@@ -591,7 +591,7 @@ export async function createAddressRule(env: AppEnv, domain: DomainRow, address:
   return rule.id;
 }
 
-export async function deleteAddressRule(env: AppEnv, domain: DomainRow, ruleId: string): Promise<void> {
+export async function deleteAddressRule(env: Platform, domain: DomainRow, ruleId: string): Promise<void> {
   if (!(await hasApiToken(env)) || !domain.zone_id) return;
   await deleteRule(env, domain.zone_id, ruleId);
 }

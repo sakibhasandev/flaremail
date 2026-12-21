@@ -9,7 +9,7 @@
 // be written in the message, so a sender cannot make it show anything else.
 
 import { CARRIERS, type AmountDetail, type Carrier, type CodeDetail, type KeyDetails, type TrackingDetail } from "@flaremail/api";
-import type { AppEnv } from "../env";
+import type { Platform } from "../platform";
 import type { DetailsSearch } from "../mailbox/types";
 import { EXTRACTOR } from "./models";
 import { isObject, runModel } from "./run";
@@ -421,7 +421,7 @@ interface FoundDetails {
 }
 
 /** Looks for key details with patterns, and with `useModel`, asks the model for what they missed. */
-export async function findDetails(env: Pick<AppEnv, "AI">, given: DetailsSource, useModel: boolean): Promise<FoundDetails> {
+export async function findDetails(env: Pick<Platform, "ai">, given: DetailsSource, useModel: boolean): Promise<FoundDetails> {
   const source = { ...given, subject: given.subject.slice(0, SUBJECT_TEXT) };
   const patterns: KeyDetails = {};
   const code = findCode(source);

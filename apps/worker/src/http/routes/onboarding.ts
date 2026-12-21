@@ -24,12 +24,11 @@ import type {
   User,
   WebAddressRequest,
 } from "@flaremail/api";
-import type { AppEnv } from "../../env";
+import type { Platform } from "../../platform";
 import { getConfig, saveSettings, SETTING } from "../../config";
 import { endSetupSession, hasSetupSession, startSetupSession } from "../../auth/setup-session";
 import { normalizeTeamDomain } from "../../auth/access";
 import { allDomainNames, firstOwner, getDomain, getUserByEmail, toUsers, type UserRow } from "../../directory/directory";
-import { db } from "../../directory/db";
 import { users } from "../../directory/schema";
 import { accountId, cf, workerExists, type Account } from "../../cloudflare/api";
 import { clientBlock } from "../../cloudflare/proxy";
@@ -58,12 +57,12 @@ function requireSetup(auth: HonoEnv["Variables"]["auth"] | undefined): void {
   if (auth?.kind !== "setup") throw forbidden("Open this page from the start to continue setting up.");
 }
 
-async function userResponse(env: AppEnv, row: UserRow): Promise<User> {
-  return (await toUsers(db(env), [row], await allDomainNames(db(env))))[0]!;
+async function userResponse(env: Platform, row: UserRow): Promise<User> {
+  return (await toUsers(env.db, [row], await allDomainNames(env.db)))[0]!;
 }
 
 /** Each read the setup needs, with the permission that a failure points to. */
-async function tokenChecks(env: AppEnv, account: string | null): Promise<TokenCheck[]> {
+async function tokenChecks(env: Platform, account: string | null): Promise<TokenCheck[]> {
   const check = async (area: TokenCheck["area"], permission: string, run: () => Promise<unknown>): Promise<TokenCheck> => {
     try {
       await run();
@@ -100,7 +99,7 @@ async function tokenChecks(env: AppEnv, account: string | null): Promise<TokenCh
   ]);
 }
 
-async function accountName(env: AppEnv, id: string): Promise<string> {
+async function accountName(env: Platform, id: string): Promise<string> {
   try {
     const accounts = await cf<Account[]>(env, "GET", "/accounts?per_page=50");
     return accounts.find((a) => a.id === id)?.name ?? id;
@@ -110,7 +109,7 @@ async function accountName(env: AppEnv, id: string): Promise<string> {
 }
 
 /** The account that runs this Worker, when the token reaches several: the one whose workers.dev subdomain this is. */
-async function accountFromHostname(env: AppEnv, hostname: string): Promise<string | null> {
+async function accountFromHostname(env: Platform, hostname: string): Promise<string | null> {
   const labels = hostname.split(".");
   if (labels.length < 4 || !hostname.endsWith(".workers.dev")) return null;
   const subdomain = labels[labels.length - 3]!;
@@ -131,15 +130,15 @@ async function accountFromHostname(env: AppEnv, hostname: string): Promise<strin
  * Deploy button lets the owner rename the Worker, and its routing rules and Custom Domain must
  * name it. A version's preview URL looks the same, so the name is kept only if such a Worker exists.
  */
-async function rememberWorkerName(env: AppEnv, account: string, hostname: string): Promise<void> {
+async function rememberWorkerName(env: Platform, account: string, hostname: string): Promise<void> {
   const labels = hostname.split(".");
-  if (env.WORKER_NAME?.trim() || labels.length !== 4 || !hostname.endsWith(".workers.dev")) return;
+  if (env.vars.WORKER_NAME?.trim() || labels.length !== 4 || !hostname.endsWith(".workers.dev")) return;
   const name = labels[0]!;
   if ((await getConfig(env)).workerName === name) return;
   if (await workerExists(env, account, name)) await saveSettings(env, { [SETTING.workerName]: name });
 }
 
-async function setupDetails(env: AppEnv, hostname: string): Promise<OnboardingSetup> {
+async function setupDetails(env: Platform, hostname: string): Promise<OnboardingSetup> {
   let account = await accountId(env).catch(() => null);
   if (!account) {
     account = await accountFromHostname(env, hostname).catch(() => null);
@@ -150,7 +149,7 @@ async function setupDetails(env: AppEnv, hostname: string): Promise<OnboardingSe
   const [checks, org, owner, name] = await Promise.all([
     tokenChecks(env, account),
     account ? zeroTrustOrg(env, account).catch(() => null) : Promise.resolve(null),
-    firstOwner(db(env)),
+    firstOwner(env.db),
     account ? accountName(env, account) : Promise.resolve(""),
   ]);
   return {
@@ -179,7 +178,7 @@ function webUrl(webHostname: string, requestUrl: string): string {
   return `${u.protocol}//${webHostname}${u.port ? `:${u.port}` : ""}/`;
 }
 
-async function status(env: AppEnv, req: Request, connected: boolean): Promise<OnboardingStatus> {
+async function status(env: Platform, req: Request, connected: boolean): Promise<OnboardingStatus> {
   const config = await getConfig(env);
   const hostname = new URL(req.url).hostname;
   return {
@@ -217,7 +216,7 @@ onboardingRoutes.post("/onboarding/session", async (c) => {
     c.env,
     token,
     // An IPv6 client counts by its /64, so that one subscriber cannot try from address after address.
-    clientBlock(c.req.header("CF-Connecting-IP") ?? "unknown"),
+    clientBlock(c.env.clientAddress(c.req.raw) ?? "unknown"),
     url.protocol === "https:",
   );
   c.header("Set-Cookie", setCookie);
@@ -232,9 +231,9 @@ onboardingRoutes.put("/onboarding/owner", async (c) => {
   const body = await readJson<{ email: string }>(c);
   const email = requireString(body.email, "email", 320).toLowerCase();
   if (!splitAddress(email)) throw badRequest("Invalid email address.");
-  const d = db(c.env);
+  const d = c.env.db;
   const owner = await firstOwner(d);
-  const taken = await getUserByEmail(db(c.env), email);
+  const taken = await getUserByEmail(c.env.db, email);
   if (owner && owner.email === email) return c.json(await userResponse(c.env, owner));
   if (taken) {
     // Someone added under People becomes the owner instead.
@@ -245,14 +244,14 @@ onboardingRoutes.put("/onboarding/owner", async (c) => {
   } else {
     await d.insert(users).values({ id: randomId("usr"), email, role: "owner", created_at: Date.now() });
   }
-  return c.json(await userResponse(c.env, (await getUserByEmail(db(c.env), email))!));
+  return c.json(await userResponse(c.env, (await getUserByEmail(c.env.db, email))!));
 });
 
 onboardingRoutes.get("/onboarding/domain-check", async (c) => {
   requireSetup(c.get("auth"));
   const name = normalizeDomain(requireString(c.req.query("name"), "name", 253));
   if (!isValidDomain(name)) throw badRequest("Invalid domain name.");
-  const result: DomainCheck = { ...(await checkDomain(c.env, name)), added: Boolean(await getDomain(db(c.env), name)) };
+  const result: DomainCheck = { ...(await checkDomain(c.env, name)), added: Boolean(await getDomain(c.env.db, name)) };
   return c.json(result);
 });
 
@@ -320,7 +319,7 @@ onboardingRoutes.post("/onboarding/access", async (c) => {
 onboardingRoutes.post("/onboarding/finish", async (c) => {
   requireSetup(c.get("auth"));
   const config = await getConfig(c.env);
-  if (!(await firstOwner(db(c.env)))) throw badRequest("Say who the owner is first.");
+  if (!(await firstOwner(c.env.db))) throw badRequest("Say who the owner is first.");
   if (!config.webHostname) throw badRequest("Choose the web inbox's address first.");
   if (!config.accessTeamDomain || !config.accessAud) throw badRequest("Set up sign-in first.");
   // People added after sign-in was set up.

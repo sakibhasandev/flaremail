@@ -27,7 +27,8 @@ import type {
   WebhookEvent,
 } from "@flaremail/api";
 import { TAB_VERDICTS } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
+import type { Platform } from "../src/platform";
 import { arrivalState, ARRIVAL_TIMEOUT_MS, classifyArrival } from "../src/ai/arrival";
 import { embedSpamExamples, EXAMPLES_PER_JOB, readEmbeddings } from "../src/ai/examples";
 import { CLASSIFIER, EMBEDDER } from "../src/ai/models";
@@ -37,9 +38,10 @@ import { readTabAnswer } from "../src/ai/tabs";
 import { linkHosts } from "../src/mail/content";
 import { indexMessage } from "../src/mail/ingest";
 import { handleEventsBatch, type EventsMessage } from "../src/queues/events";
+import { cloudflarePlatform } from "../src/cloudflare/platform";
 import { aliceMailbox, api, deliver, json, mime, textMessage, web, WEB } from "./helpers";
 
-const appEnv = env as unknown as AppEnv;
+const appEnv = env as unknown as Bindings;
 
 /** The classifier's output when it gives the spam question these probabilities. */
 function classifierOutput(p: Record<SpamVerdict, number>) {
@@ -59,7 +61,7 @@ interface StandIn {
   /** The inputs the model was called with. */
   calls: { model: string; input: any }[];
   /** The bindings for the email handler: the stand-in as `AI`, and the webhook events it queues kept in `events`. */
-  bindings: AppEnv;
+  bindings: Bindings;
   events: WebhookEvent[];
 }
 
@@ -78,7 +80,7 @@ function standIn(answer: (input: any) => unknown | Promise<unknown>): StandIn {
       for (const { body } of batch) if (body.kind === "event") events.push(body.event);
     },
   };
-  return { calls, events, bindings: { ...appEnv, AI, EVENTS } as unknown as AppEnv };
+  return { calls, events, bindings: { ...appEnv, AI, EVENTS } as unknown as Bindings };
 }
 
 // ---------------------------------------------------------------- the wrapper and the question
@@ -87,17 +89,17 @@ describe("calling Workers AI", () => {
   const read = (output: unknown) => (typeof output === "string" ? output : null);
 
   it("gives null instead of failing", async () => {
-    const failing = { AI: { run: async () => Promise.reject(new Error("3036: daily allocation used up")) } } as unknown as AppEnv;
+    const failing = { ai: { run: async () => Promise.reject(new Error("3036: daily allocation used up")) } } as unknown as Pick<Platform, "ai">;
     expect(await runModel(failing, "m", {}, read, { timeoutMs: 1000 })).toBeNull();
-    const unreadable = { AI: { run: async () => ({ nonsense: true }) } } as unknown as AppEnv;
+    const unreadable = { ai: { run: async () => ({ nonsense: true }) } } as unknown as Pick<Platform, "ai">;
     expect(await runModel(unreadable, "m", {}, read, { timeoutMs: 1000 })).toBeNull();
-    expect(await runModel({ AI: undefined } as unknown as AppEnv, "m", {}, read, { timeoutMs: 1000 })).toBeNull();
-    const ok = { AI: { run: async () => "answer" } } as unknown as AppEnv;
+    expect(await runModel({ ai: null }, "m", {}, read, { timeoutMs: 1000 })).toBeNull();
+    const ok = { ai: { run: async () => "answer" } } as unknown as Pick<Platform, "ai">;
     expect(await runModel(ok, "m", {}, read, { timeoutMs: 1000 })).toBe("answer");
   });
 
   it("stops waiting at its time limit, or when aborted", async () => {
-    const slow = { AI: { run: () => new Promise((resolve) => setTimeout(() => resolve("late"), 5000)) } } as unknown as AppEnv;
+    const slow = { ai: { run: () => new Promise((resolve) => setTimeout(() => resolve("late"), 5000)) } } as unknown as Pick<Platform, "ai">;
     const start = Date.now();
     expect(await runModel(slow, "m", {}, read, { timeoutMs: 50 })).toBeNull();
     expect(Date.now() - start).toBeLessThan(1000);
@@ -173,7 +175,7 @@ describe("calling Workers AI", () => {
     expect((await indexMessage(raw)).links).toEqual([]);
 
     const ai = standIn(() => classifierOutput(PHISHING));
-    expect(await classifyArrival(ai.bindings, { parsed, index, search, links, auth: null }, { spam: true, tab: false })).toMatchObject({
+    expect(await classifyArrival(cloudflarePlatform(ai.bindings), { parsed, index, search, links, auth: null }, { spam: true, tab: false })).toMatchObject({
       spam: { verdict: "phishing" },
     });
     const [call] = ai.calls;
@@ -380,7 +382,7 @@ describe("the spam filter", () => {
   it("never checks mail stored any other way", async () => {
     // Without the binding at all, as under `wrangler dev --local`, delivery works as with the filter off.
     const { AI: _ai, ...withoutAi } = appEnv;
-    await deliver(textMessage({ subject: "no binding" }), "eve@sender.test", "alice@example.com", withoutAi as AppEnv);
+    await deliver(textMessage({ subject: "no binding" }), "eve@sender.test", "alice@example.com", withoutAi as Bindings);
     expect((await detail((await find("inbox", "no binding"))!.id)).spam_filter).toBeNull();
     await setFilter(false);
     const ai = standIn(() => classifierOutput(PHISHING));
@@ -606,10 +608,10 @@ describe("the spam filter's examples", () => {
   /** What the mailbox object puts on the queue while `fn` runs. */
   const queuedBy = (fn: (mailbox: import("../src/mailbox/mailbox").Mailbox) => Promise<void>) =>
     runInDurableObject(stub(), async (instance) => {
-      const objectEnv = (instance as unknown as { env: AppEnv }).env;
+      const objectEnv = (instance as unknown as { env: Bindings }).env;
       const real = objectEnv.EVENTS;
       const queued: EventsMessage[] = [];
-      objectEnv.EVENTS = { send: async (body: EventsMessage) => void queued.push(body) } as unknown as AppEnv["EVENTS"];
+      objectEnv.EVENTS = { send: async (body: EventsMessage) => void queued.push(body) } as unknown as Bindings["EVENTS"];
       try {
         await fn(instance);
       } finally {
@@ -632,15 +634,15 @@ describe("the spam filter's examples", () => {
       send: async (body: EventsMessage) => void sent.push(body),
       sendBatch: async (b: { body: EventsMessage }[]) => void sent.push(...b.map((x) => x.body)),
     };
-    return { calls, sent, bindings: { ...appEnv, AI, EVENTS } as unknown as AppEnv };
+    return { calls, sent, bindings: { ...appEnv, AI, EVENTS } as unknown as Bindings };
   }
 
-  async function consume(bindings: AppEnv) {
+  async function consume(bindings: Bindings) {
     const batch = createMessageBatch("flaremail-events", [
       { id: "m1", timestamp: new Date(), attempts: 1, body: { kind: "spam_examples", mailbox_id: sam.id } },
     ]);
     const ctx = createExecutionContext();
-    await handleEventsBatch(batch as MessageBatch<EventsMessage>, bindings);
+    await handleEventsBatch(batch as MessageBatch<EventsMessage>, cloudflarePlatform(bindings));
     return getQueueResult(batch, ctx);
   }
 
@@ -748,7 +750,7 @@ describe("the spam filter's examples", () => {
     await move([ids[6]!], folder.junk);
     await batch({ action: "delete", ids: [ids[6]] });
     const ai = embedder((_m, input) => embeddings(input));
-    expect(await embedSpamExamples(ai.bindings, sam.id)).toBe("done");
+    expect(await embedSpamExamples(cloudflarePlatform(ai.bindings), sam.id)).toBe("done");
     expect(ai.calls).toHaveLength(0);
     expect(await label(ids[6]!)).toBeUndefined();
   });
@@ -817,7 +819,7 @@ describe("the spam filter's examples", () => {
       state.storage.sql.exec("INSERT INTO spam_examples (message_id, label, labeled_at) VALUES (?, 'ham', 1)", ids[3]!);
     });
     const ai = embedder((_m, input) => embeddings(input));
-    expect(await embedSpamExamples(ai.bindings, sam.id)).toBe("done");
+    expect(await embedSpamExamples(cloudflarePlatform(ai.bindings), sam.id)).toBe("done");
     expect(ai.calls).toHaveLength(0);
     expect(await rows()).toEqual([]);
   });

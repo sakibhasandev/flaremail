@@ -12,10 +12,8 @@
 
 import type { MailboxRow } from "../directory/directory";
 import { getMailbox } from "../directory/directory";
-import { db } from "../directory/db";
 import { mailboxes } from "../directory/schema";
-import { createIndex, deleteIndex, deleteVectors, isMissingIndex, queryVectors, upsertVectors } from "../cloudflare/vectorize";
-import { mailboxStub, type AppEnv } from "../env";
+import type { Platform } from "../platform";
 import type { SearchIndexItem, SearchIndexWork } from "../mailbox/types";
 import { parseSearchQuery } from "../mailbox/mailbox";
 import { eq } from "drizzle-orm";
@@ -63,7 +61,7 @@ export function readVectors(output: unknown, n: number): Float32Array[] | null {
   return embeddingVectors(output, n, SEARCH_EMBEDDER.dimensions);
 }
 
-async function embed(env: AppEnv, texts: string[], timeoutMs: number, signal?: AbortSignal): Promise<Float32Array[] | null> {
+async function embed(env: Platform, texts: string[], timeoutMs: number, signal?: AbortSignal): Promise<Float32Array[] | null> {
   const input = { input: texts, dimensions: SEARCH_EMBEDDER.dimensions };
   return runModel(env, SEARCH_EMBEDDER.name, input, (output) => readVectors(output, texts.length), { timeoutMs, signal });
 }
@@ -93,7 +91,7 @@ export function closeEnough(matches: { id: string; score: number }[]): string[] 
  * meaning is off, does not apply to the query, or Workers AI or Vectorize fails, so the search
  * still answers with its full-text matches.
  */
-export async function findByMeaning(env: AppEnv, mailbox: MailboxRow, q: string, signal?: AbortSignal): Promise<string[]> {
+export async function findByMeaning(env: Platform, mailbox: MailboxRow, q: string, signal?: AbortSignal): Promise<string[]> {
   if (!aiSettings(mailbox.ai).semantic_search || !mailbox.search_index) return [];
   const words = meaningWords(q);
   if (!words) return [];
@@ -101,7 +99,7 @@ export async function findByMeaning(env: AppEnv, mailbox: MailboxRow, q: string,
   if (!vector) return [];
   try {
     const timeout = AbortSignal.timeout(QUERY_TIMEOUT_MS);
-    const matches = await queryVectors(env, mailbox.search_index, vector, NEAREST, signal ? AbortSignal.any([signal, timeout]) : timeout);
+    const matches = await env.vectors.query(mailbox.search_index, vector, NEAREST, signal ? AbortSignal.any([signal, timeout]) : timeout);
     return closeEnough(matches);
   } catch (err) {
     console.warn(`Vectorize query failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -115,20 +113,20 @@ export async function findByMeaning(env: AppEnv, mailbox: MailboxRow, q: string,
  * Makes the mailbox's index, before `semantic_search` is saved as on. Throws a 400 that says
  * what to change when the API token may not use Vectorize.
  */
-export async function createSearchIndex(env: AppEnv, mailboxId: string): Promise<string> {
-  return createIndex(env, mailboxId, SEARCH_EMBEDDER.dimensions);
+export async function createSearchIndex(env: Platform, mailboxId: string): Promise<string> {
+  return env.vectors.createIndex(mailboxId, SEARCH_EMBEDDER.dimensions);
 }
 
 /**
  * After `semantic_search` was saved: starts filling a new index, or stops and has the queue
  * delete the old one. `before` and `after` are the mailbox's index names.
  */
-export async function searchIndexChanged(env: AppEnv, mailboxId: string, before: string | null, after: string | null): Promise<void> {
+export async function searchIndexChanged(env: Platform, mailboxId: string, before: string | null, after: string | null): Promise<void> {
   if (before === after) return;
-  const stub = mailboxStub(env, mailboxId);
+  const stub = env.mailboxes.get(mailboxId);
   if (after) await stub.startSearchIndex(mailboxId);
   else await stub.stopSearchIndex();
-  if (before) await env.EVENTS.send({ kind: "drop_search_index", index: before });
+  if (before) await env.jobs.send({ kind: "drop_search_index", index: before });
 }
 
 // ---------------------------------------------------------------- the queue
@@ -138,11 +136,11 @@ export async function searchIndexChanged(env: AppEnv, mailboxId: string, before:
  * and deletes deleted messages' vectors. `more` when work is left, for another job; `failed`
  * when Workers AI or Vectorize failed, so the job is tried again later.
  */
-export async function indexMailbox(env: AppEnv, mailboxId: string): Promise<"done" | "more" | "failed"> {
+export async function indexMailbox(env: Platform, mailboxId: string): Promise<"done" | "more" | "failed"> {
   // Asking a deleted mailbox's object would make it again, empty.
-  const mailbox = await getMailbox(db(env), mailboxId);
+  const mailbox = await getMailbox(env.db, mailboxId);
   if (!mailbox) return "done";
-  const stub = mailboxStub(env, mailboxId);
+  const stub = env.mailboxes.get(mailboxId);
   const index = mailbox.search_index;
   if (!aiSettings(mailbox.ai).semantic_search || !index) {
     await stub.stopSearchIndex();
@@ -157,7 +155,7 @@ export async function indexMailbox(env: AppEnv, mailboxId: string): Promise<"don
   try {
     if (!(await updateIndex(env, index, work))) return "failed";
   } catch (err) {
-    if (isMissingIndex(err)) return replaceLostIndex(env, mailboxId, index);
+    if (env.vectors.isMissingIndex(err)) return replaceLostIndex(env, mailboxId, index);
     console.warn(`Search index job failed: ${err instanceof Error ? err.message : String(err)}`);
     return "failed";
   }
@@ -166,13 +164,12 @@ export async function indexMailbox(env: AppEnv, mailboxId: string): Promise<"don
 }
 
 /** Deletes the vectors of the work's deleted mail and adds its messages'. False when Workers AI failed; throws when Vectorize does. */
-async function updateIndex(env: AppEnv, index: string, work: SearchIndexWork): Promise<boolean> {
-  await deleteVectors(env, index, work.deletes);
+async function updateIndex(env: Platform, index: string, work: SearchIndexWork): Promise<boolean> {
+  await env.vectors.delete(index, work.deletes);
   if (!work.items.length) return true;
   const vectors = await embedDocuments(env, work.items);
   if (!vectors) return false;
-  await upsertVectors(
-    env,
+  await env.vectors.upsert(
     index,
     work.items.map((m, i) => ({ id: m.id, values: vectors[i]! })),
   );
@@ -180,7 +177,7 @@ async function updateIndex(env: AppEnv, index: string, work: SearchIndexWork): P
 }
 
 /** The vectors of messages, `EMBED_BATCH` to a call to the model. Null when a call fails. */
-async function embedDocuments(env: AppEnv, items: SearchIndexItem[]): Promise<Float32Array[] | null> {
+async function embedDocuments(env: Platform, items: SearchIndexItem[]): Promise<Float32Array[] | null> {
   const vectors: Float32Array[] = [];
   for (let i = 0; i < items.length; i += EMBED_BATCH) {
     const made = await embed(env, items.slice(i, i + EMBED_BATCH).map(documentText), EMBED_TIMEOUT_MS);
@@ -195,8 +192,8 @@ async function embedDocuments(env: AppEnv, items: SearchIndexItem[]): Promise<Fl
  * names it, it gets a new one, filled from the start; if it names another or none, the
  * feature was turned off or on again meanwhile, and there is nothing to do.
  */
-async function replaceLostIndex(env: AppEnv, mailboxId: string, lost: string): Promise<"done" | "failed"> {
-  const mailbox = await getMailbox(db(env), mailboxId);
+async function replaceLostIndex(env: Platform, mailboxId: string, lost: string): Promise<"done" | "failed"> {
+  const mailbox = await getMailbox(env.db, mailboxId);
   if (!mailbox || mailbox.search_index !== lost || !aiSettings(mailbox.ai).semantic_search) return "done";
   let name: string;
   try {
@@ -205,12 +202,12 @@ async function replaceLostIndex(env: AppEnv, mailboxId: string, lost: string): P
     console.warn(`Could not replace a lost search index: ${err instanceof Error ? err.message : String(err)}`);
     return "failed";
   }
-  await db(env).update(mailboxes).set({ search_index: name }).where(eq(mailboxes.id, mailboxId));
-  await mailboxStub(env, mailboxId).startSearchIndex(mailboxId);
+  await env.db.update(mailboxes).set({ search_index: name }).where(eq(mailboxes.id, mailboxId));
+  await env.mailboxes.get(mailboxId).startSearchIndex(mailboxId);
   return "done";
 }
 
 /** Deletes an index that a mailbox no longer uses. */
-export async function dropSearchIndex(env: AppEnv, index: string): Promise<void> {
-  await deleteIndex(env, index);
+export async function dropSearchIndex(env: Platform, index: string): Promise<void> {
+  await env.vectors.deleteIndex(index);
 }

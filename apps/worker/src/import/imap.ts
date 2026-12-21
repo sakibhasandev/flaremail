@@ -1,60 +1,12 @@
 // A small IMAP client for imports: sign in, list folders, read messages.
-// It runs in the Worker over Cloudflare's outbound TCP sockets and does only
-// what an import needs (RFC 3501, plus SPECIAL-USE folder attributes and
+// It runs over the platform's outbound TCP connections and does only what an
+// import needs (RFC 3501, plus SPECIAL-USE folder attributes and
 // Gmail's X-GM-EXT-1). Everything it opens is read with EXAMINE and
 // BODY.PEEK, so the import never changes the account it reads from.
 
-import { connect } from "cloudflare:sockets";
+import type { ServerAddress, Sockets, Transport } from "../platform";
 
-/** A byte stream to an IMAP server. Tests pass a fake one. */
-export interface Transport {
-  /** The next bytes from the server, or null when it has closed the connection. */
-  read(): Promise<Uint8Array | null>;
-  write(bytes: Uint8Array): Promise<void>;
-  /** Upgrades the connection to TLS, for STARTTLS. */
-  startTls?(): Transport;
-  close(): Promise<void>;
-}
-
-export interface ServerAddress {
-  host: string;
-  port: number;
-  security: "tls" | "starttls";
-}
-
-/** Opens a TCP connection with Cloudflare's socket API. */
-export function socketTransport(server: ServerAddress): Transport {
-  const wrap = (socket: ReturnType<typeof connect>): Transport => {
-    const reader = socket.readable.getReader();
-    const writer = socket.writable.getWriter();
-    return {
-      async read() {
-        const { value, done } = await reader.read();
-        return done ? null : (value as Uint8Array);
-      },
-      write: (bytes) => writer.write(bytes),
-      startTls() {
-        reader.releaseLock();
-        writer.releaseLock();
-        // The certificate is checked against the hostname given to connect().
-        return wrap(socket.startTls());
-      },
-      async close() {
-        try {
-          await socket.close();
-        } catch {
-          // Already closed.
-        }
-      },
-    };
-  };
-  return wrap(
-    connect(
-      { hostname: server.host, port: server.port },
-      { secureTransport: server.security === "tls" ? "on" : "starttls", allowHalfOpen: false },
-    ),
-  );
-}
+export type { ServerAddress, Transport };
 
 // ---------------------------------------------------------------- errors
 
@@ -689,20 +641,20 @@ function toImapError(err: unknown): ImapError {
   return new ImapError("connection", `the connection failed (${message})`);
 }
 
-let transportFactory: (server: ServerAddress) => Transport = socketTransport;
+let testTransport: ((server: ServerAddress) => Transport) | null = null;
 
 /** Tests replace the network with a fake server; null restores it. */
 export function setTransportFactory(factory: ((server: ServerAddress) => Transport) | null): void {
-  transportFactory = factory ?? socketTransport;
+  testTransport = factory;
 }
 
 const CONNECT_TIMEOUT = 30_000;
 
 /** Connects to the server and signs in. */
-export async function connectAndLogin(server: ServerAddress, username: string, password: string): Promise<ImapClient> {
+export async function connectAndLogin(sockets: Sockets, server: ServerAddress, username: string, password: string): Promise<ImapClient> {
   let client: ImapClient | null = null;
   try {
-    client = await withTimeout(ImapClient.open(server, transportFactory(server)), CONNECT_TIMEOUT);
+    client = await withTimeout(ImapClient.open(server, (testTransport ?? sockets.dial)(server)), CONNECT_TIMEOUT);
     await withTimeout(client.login(username, password), CONNECT_TIMEOUT);
     return client;
   } catch (err) {

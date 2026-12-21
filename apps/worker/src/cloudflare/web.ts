@@ -6,10 +6,9 @@
 // keeps in step with its own list of people (design section 8.2).
 
 import type { HostnameCheck } from "@flaremail/api";
-import type { AppEnv } from "../env";
+import type { Platform } from "../platform";
 import { getConfig, saveSettings, SETTING } from "../config";
 import { listUserRows } from "../directory/directory";
-import { db } from "../directory/db";
 import { ApiError, badRequest, notConfigured } from "../lib/errors";
 import { accountId, cf, CloudflareApiError, findZone, withWorkerName, workerName, type Zone } from "./api";
 
@@ -17,7 +16,7 @@ const ACCESS_APP_NAME = "flaremail";
 const POLICY_NAME = "flaremail people";
 const SESSION = "24h";
 
-export async function requireAccount(env: AppEnv): Promise<string> {
+export async function requireAccount(env: Platform): Promise<string> {
   const id = await accountId(env);
   if (!id) {
     throw notConfigured(
@@ -43,7 +42,7 @@ interface ZeroTrustOrg {
 }
 
 /** The account's Zero Trust organization, or null when it has none yet. */
-export async function zeroTrustOrg(env: AppEnv, account: string): Promise<ZeroTrustOrg | null> {
+export async function zeroTrustOrg(env: Platform, account: string): Promise<ZeroTrustOrg | null> {
   try {
     const org = await cf<{ auth_domain?: string; name?: string } | null>(
       env,
@@ -62,7 +61,7 @@ export async function zeroTrustOrg(env: AppEnv, account: string): Promise<ZeroTr
 const TEAM_NAME = /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
 
 /** Creates the account's Zero Trust organization, `<name>.cloudflareaccess.com`. */
-export async function createZeroTrustOrg(env: AppEnv, account: string, name: string): Promise<ZeroTrustOrg> {
+export async function createZeroTrustOrg(env: Platform, account: string, name: string): Promise<ZeroTrustOrg> {
   const team = name.trim().toLowerCase();
   if (!TEAM_NAME.test(team)) {
     throw badRequest("A team name uses letters, digits and hyphens, and starts and ends with a letter or digit.");
@@ -81,7 +80,7 @@ export async function createZeroTrustOrg(env: AppEnv, account: string, name: str
  * team signs people in only with a Cloudflare account of the owner's account, which the people
  * the owner adds do not have.
  */
-async function ensureOneTimePin(env: AppEnv, account: string): Promise<boolean> {
+async function ensureOneTimePin(env: Platform, account: string): Promise<boolean> {
   const idps = await cf<{ id: string; type: string }[]>(env, "GET", `/accounts/${account}/access/identity_providers`);
   if (idps.some((p) => p.type === "onetimepin")) return false;
   await cf(env, "POST", `/accounts/${account}/access/identity_providers`, {
@@ -119,7 +118,7 @@ interface HostnameFindings {
  * hostname already serves, if any. Null, with the reason in `out.problems`, when there is no such zone.
  */
 export async function hostnameZone(
-  env: AppEnv,
+  env: Platform,
   hostname: string,
   out: HostnameFindings,
 ): Promise<{ zone: Zone; served: WorkerDomain | undefined } | null> {
@@ -144,7 +143,7 @@ export async function hostnameZone(
 }
 
 /** Whether the web inbox can be served at a hostname, before anything changes. */
-export async function checkWebHostname(env: AppEnv, hostname: string): Promise<HostnameCheck> {
+export async function checkWebHostname(env: Platform, hostname: string): Promise<HostnameCheck> {
   const out: HostnameCheck = { hostname, zone_name: null, zone_id: null, problems: [], attached: false };
   if (hostname.endsWith(".workers.dev")) {
     out.problems.push("Cloudflare Access can only protect a hostname on one of your own domains, not workers.dev.");
@@ -171,7 +170,7 @@ export async function checkWebHostname(env: AppEnv, hostname: string): Promise<H
 }
 
 /** Makes the hostname a Custom Domain of this Worker. Cloudflare adds its DNS record and certificate. */
-export async function attachWebHostname(env: AppEnv, hostname: string): Promise<void> {
+export async function attachWebHostname(env: Platform, hostname: string): Promise<void> {
   const check = await checkWebHostname(env, hostname);
   if (check.problems.length) throw badRequest(check.problems.join(" "));
   if (!check.attached) {
@@ -185,8 +184,8 @@ export async function attachWebHostname(env: AppEnv, hostname: string): Promise<
 
 // ---------------------------------------------------------------- Access
 
-async function policyBody(env: AppEnv) {
-  const emails = (await listUserRows(db(env))).map((u) => u.email);
+async function policyBody(env: Platform) {
+  const emails = (await listUserRows(env.db)).map((u) => u.email);
   if (emails.length === 0) throw badRequest("Add the owner before setting up sign-in.");
   return {
     name: POLICY_NAME,
@@ -197,7 +196,7 @@ async function policyBody(env: AppEnv) {
 }
 
 /** Creates the policy, or brings the one onboarding created up to date. Returns its ID. */
-async function upsertPolicy(env: AppEnv, account: string, policyId: string | null): Promise<string> {
+async function upsertPolicy(env: Platform, account: string, policyId: string | null): Promise<string> {
   const body = await policyBody(env);
   if (policyId) {
     try {
@@ -234,7 +233,7 @@ interface AccessOutcome {
 }
 
 /** Puts an Access application in front of the web hostname that lets in flaremail's people. */
-export async function setupAccess(env: AppEnv): Promise<AccessOutcome> {
+export async function setupAccess(env: Platform): Promise<AccessOutcome> {
   const config = await getConfig(env);
   if (!config.webHostname) throw badRequest("Choose the web inbox's address first.");
   const account = await requireAccount(env);
@@ -276,7 +275,7 @@ export async function setupAccess(env: AppEnv): Promise<AccessOutcome> {
  * someone in flaremail also lets them past Access. Does nothing for an Access application
  * set up by hand.
  */
-export async function syncAccessPolicy(env: AppEnv): Promise<void> {
+export async function syncAccessPolicy(env: Platform): Promise<void> {
   const config = await getConfig(env);
   if (!config.accessPolicyId || !config.apiToken) return;
   const account = await requireAccount(env);
@@ -284,7 +283,7 @@ export async function syncAccessPolicy(env: AppEnv): Promise<void> {
 }
 
 /** As syncAccessPolicy, logging a failure instead of failing the change that caused it. */
-export async function trySyncAccessPolicy(env: AppEnv): Promise<string | null> {
+export async function trySyncAccessPolicy(env: Platform): Promise<string | null> {
   try {
     await syncAccessPolicy(env);
     return null;

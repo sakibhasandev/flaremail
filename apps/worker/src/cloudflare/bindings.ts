@@ -1,9 +1,9 @@
-import type { MailImport } from "./import/job";
-import type { Mailbox } from "./mailbox/mailbox";
-import type { EventsMessage } from "./queues/events";
+import type { MailImport } from "../import/job";
+import type { Mailbox } from "../mailbox/mailbox";
+import type { EventsMessage } from "../queues/events";
 
-/** The Worker's bindings, with the types that `wrangler types` cannot know. */
-export interface AppEnv extends Omit<Env, "MAILBOX" | "IMPORTS" | "EVENTS"> {
+/** The Worker's bindings (wrangler.jsonc), with the types that `wrangler types` cannot know. Only cloudflare/ and index.ts see them. */
+export interface Bindings extends Omit<Env, "MAILBOX" | "IMPORTS" | "EVENTS"> {
   MAILBOX: DurableObjectNamespace<Mailbox>;
   IMPORTS: DurableObjectNamespace<MailImport>;
   EVENTS: Queue<EventsMessage>;
@@ -32,8 +32,4 @@ export interface AppEnv extends Omit<Env, "MAILBOX" | "IMPORTS" | "EVENTS"> {
   ACCESS_AUD?: string;
   /** The address that may create the owner account at first sign-in, for a deployment set up by hand. */
   OWNER_EMAIL?: string;
-}
-
-export function mailboxStub(env: AppEnv, mailboxId: string): DurableObjectStub<Mailbox> {
-  return env.MAILBOX.getByName(mailboxId);
 }

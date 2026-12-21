@@ -12,13 +12,13 @@ import type {
   OnboardingStepResult,
   User,
 } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import { ACCOUNT, EXAMPLE_ZONE, fetchApp, json, jsonBody, ok, stubCloudflare, type CloudflareCall } from "./helpers";
 
 // Renamed when deployed, as the Deploy button allows.
 const HOST = "https://flaremail-demo.acme.workers.dev";
 const TOKEN = "cf-token-for-tests";
-const withToken = { ...(env as unknown as AppEnv), FLAREMAIL_CF_API_TOKEN: TOKEN, WEB_HOSTNAME: "", DEV_AUTH_EMAIL: undefined };
+const withToken = { ...(env as unknown as Bindings), FLAREMAIL_CF_API_TOKEN: TOKEN, WEB_HOSTNAME: "", DEV_AUTH_EMAIL: undefined };
 
 let cookie = "";
 

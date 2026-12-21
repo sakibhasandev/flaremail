@@ -2,7 +2,7 @@
 
 import { describe, expect, it } from "vitest";
 import { buildEnvelope, decodeWords, parseAddressList, parseHeaderFields, parseMessage } from "../src/mail/mime";
-import { junkFromAuthResults, readCloudflareAuthResults } from "../src/mail/auth-results";
+import { junkFromAuthResults, readAuthResults } from "../src/mail/auth-results";
 import { categorize } from "../src/mail/categories";
 import { findUnsubscribe, parseMailto } from "../src/mail/unsubscribe";
 import { composeMessage, encodeHeaderText } from "../src/mail/compose";
@@ -171,8 +171,8 @@ describe("Cloudflare authentication results", () => {
   const fields = (...values: string[]) => parseHeaderFields(values.map((v) => `Authentication-Results: ${v}\r\n`).join(""));
 
   it("trusts only the first field, and only Cloudflare's", () => {
-    expect(readCloudflareAuthResults(fields("evil.test; dmarc=pass", "mx.cloudflare.net; dmarc=fail"))).toBeNull();
-    expect(readCloudflareAuthResults(fields("mx.cloudflare.net; spf=pass smtp.mailfrom=x; dkim=fail; dkim=pass; dmarc=pass"))).toEqual({
+    expect(readAuthResults(fields("evil.test; dmarc=pass", "mx.cloudflare.net; dmarc=fail"), "mx.cloudflare.net")).toBeNull();
+    expect(readAuthResults(fields("mx.cloudflare.net; spf=pass smtp.mailfrom=x; dkim=fail; dkim=pass; dmarc=pass"), "mx.cloudflare.net")).toEqual({
       spf: "pass",
       dkim: "pass",
       dmarc: "pass",
@@ -186,8 +186,8 @@ describe("Cloudflare authentication results", () => {
       "mx.cloudflare.net; dkim=fail header.d=evil.test; dkim=pass header.d=LinkedIn.com header.s=s1 header.b=abc;" +
       " spf=pass (mx.cloudflare.net: domain of bounce@bounce.linkedin.com designates 1.2.3.4 as permitted sender) smtp.mailfrom=bounce@bounce.linkedin.com;" +
       " dmarc=pass header.from=linkedin.com";
-    expect(readCloudflareAuthResults(fields(header))).toMatchObject({ mailed_by: "bounce.linkedin.com", signed_by: "linkedin.com" });
-    expect(readCloudflareAuthResults(fields("mx.cloudflare.net; spf=fail smtp.mailfrom=a@b.test; dkim=pass header.i=@c.test"))).toMatchObject({
+    expect(readAuthResults(fields(header), "mx.cloudflare.net")).toMatchObject({ mailed_by: "bounce.linkedin.com", signed_by: "linkedin.com" });
+    expect(readAuthResults(fields("mx.cloudflare.net; spf=fail smtp.mailfrom=a@b.test; dkim=pass header.i=@c.test"), "mx.cloudflare.net")).toMatchObject({
       mailed_by: null,
       signed_by: "c.test",
     });

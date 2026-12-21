@@ -23,9 +23,8 @@ import type {
   SendResult,
 } from "@flaremail/api";
 import worker from "../src/index";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import { invalidateConfig } from "../src/config";
-import { db } from "../src/directory/db";
 import { getDomain, getMailbox } from "../src/directory/directory";
 import { ImapClient } from "../src/import/imap";
 import { runImport, summarize, type ImportState, type RunDeps } from "../src/import/run";
@@ -38,11 +37,12 @@ import { prepareRaw, sendRaw } from "../src/mail/send";
 import { findUnsubscribe } from "../src/mail/unsubscribe";
 import { refuseLegacySchema } from "../src/mailbox/mailbox";
 import type { ImportItem, ImportItemResult } from "../src/mailbox/types";
-import { processSendingEvent, type SendingEvent } from "../src/queues/sending-events";
+import { processSendingEvent, type SendingEvent } from "../src/cloudflare/sending-events";
+import { cloudflarePlatform } from "../src/cloudflare/platform";
 import { fakeImapServer, rawMessage, type FakeAccount } from "./fake-imap";
-import { aliceMailbox, api, deliver, json, mime, ok, stubCloudflare, textMessage, web, type CloudflareCall } from "./helpers";
+import { aliceMailbox, api, deliver, json, mime, ok, stubCloudflare, textMessage, web, type CloudflareCall, platform } from "./helpers";
 
-const appEnv = env as unknown as AppEnv;
+const appEnv = env as unknown as Bindings;
 let mailbox: Mailbox;
 
 beforeAll(async () => {
@@ -374,14 +374,14 @@ describe("delivery events", () => {
     await json(web("/v1/domains", { method: "POST", body: { name: "other.test", mode: "manual" } }));
     await json(web("/v1/addresses", { method: "POST", body: { address: "postmaster@other.test", mailbox_ids: [mailbox.id] } }));
     const queued: { domain_ids?: string[] }[] = [];
-    const capture = { ...appEnv, EVENTS: { send: async (m: { domain_ids?: string[] }) => void queued.push(m) } } as unknown as AppEnv;
-    await processSendingEvent(capture, event("delivered", sent.cloudflare_message_ids[0]!, "dave@sender.test"));
-    const example = await getDomain(db(appEnv), "example.com");
+    const capture = { ...appEnv, EVENTS: { send: async (m: { domain_ids?: string[] }) => void queued.push(m) } } as unknown as Bindings;
+    await processSendingEvent(cloudflarePlatform(capture), event("delivered", sent.cloudflare_message_ids[0]!, "dave@sender.test"));
+    const example = await getDomain(platform.db, "example.com");
     expect(queued.map((m) => m.domain_ids)).toEqual([[example!.id]]);
   });
 
   /** Bindings whose mailbox objects fail each deliver() after storing the message when `stores`, or before. */
-  function losingAnswers(stores: boolean, keys: string[]): AppEnv {
+  function losingAnswers(stores: boolean, keys: string[]): Bindings {
     const MAILBOX = {
       getByName: (name: string) => {
         const real = appEnv.MAILBOX.getByName(name);
@@ -395,7 +395,7 @@ describe("delivery events", () => {
         };
       },
     };
-    return { ...appEnv, MAILBOX } as unknown as AppEnv;
+    return { ...appEnv, MAILBOX } as unknown as Bindings;
   }
 
   it("keeps the body of a notice the mailbox stored when only its answer was lost", async () => {
@@ -409,9 +409,9 @@ describe("delivery events", () => {
       originalMessageId: null,
     };
     const keys: string[] = [];
-    await expect(storeFailureNotice(losingAnswers(true, keys), mailbox.id, input)).rejects.toThrow("Network connection lost.");
+    await expect(storeFailureNotice(cloudflarePlatform(losingAnswers(true, keys)), mailbox.id, input)).rejects.toThrow("Network connection lost.");
     // The queue tries again, and the mailbox, which has the notice, stores no other.
-    await storeFailureNotice(appEnv, mailbox.id, input);
+    await storeFailureNotice(platform, mailbox.id, input);
     const found = (await list("inbox")).filter((m) => m.subject === "Undelivered: answer lost");
     expect(found).toHaveLength(1);
     expect((await stub().getMessage(found[0]!.id))!.r2_key).toBe(keys[0]);
@@ -421,7 +421,7 @@ describe("delivery events", () => {
     // When the call failed before storing anything, the object is deleted.
     const unused: string[] = [];
     await expect(
-      storeFailureNotice(losingAnswers(false, unused), mailbox.id, { ...input, outboundId: 990_002, subject: "never stored" }),
+      storeFailureNotice(cloudflarePlatform(losingAnswers(false, unused)), mailbox.id, { ...input, outboundId: 990_002, subject: "never stored" }),
     ).rejects.toThrow("Network connection lost.");
     expect(await appEnv.MESSAGES.head(unused[0]!)).toBeNull();
   });
@@ -443,7 +443,7 @@ describe("raw sends", () => {
   const recipients = ["a@sender.test", "bad@sender.test", "c@sender.test"];
 
   /** Bindings without an API token, whose Email Sending binding records each call and refuses `refuse`. */
-  function binding(calls: string[], refuse: (to: string) => boolean, extra: Partial<AppEnv> = {}): AppEnv {
+  function binding(calls: string[], refuse: (to: string) => boolean, extra: Partial<Bindings> = {}): Bindings {
     const EMAIL = {
       send: async (m: { to: string }) => {
         calls.push(m.to);
@@ -451,15 +451,15 @@ describe("raw sends", () => {
         return { messageId: `<${m.to}@cf.test>` };
       },
     };
-    return { ...appEnv, FLAREMAIL_CF_API_TOKEN: undefined, ...extra, EMAIL } as unknown as AppEnv;
+    return { ...appEnv, FLAREMAIL_CF_API_TOKEN: undefined, ...extra, EMAIL } as unknown as Bindings;
   }
 
   it("sends to every recipient it can, and reports the ones Email Sending refused", async () => {
     // The configuration may be cached from bindings with a token (a local .dev.vars has one).
     invalidateConfig();
     const calls: string[] = [];
-    const row = (await getMailbox(db(appEnv), mailbox.id))!;
-    const result = await sendRaw(binding(calls, (to) => to === "bad@sender.test"), row, raw("hello", "partial"), {
+    const row = (await getMailbox(platform.db, mailbox.id))!;
+    const result = await sendRaw(cloudflarePlatform(binding(calls, (to) => to === "bad@sender.test")), row, raw("hello", "partial"), {
       recipients,
       idempotencyKey: null,
       saveCopy: false,
@@ -476,7 +476,7 @@ describe("raw sends", () => {
 
     // When no one gets it, the send fails and is not recorded.
     await expect(
-      sendRaw(binding([], () => true), row, raw("hello", "nobody"), { recipients, idempotencyKey: null, saveCopy: false }),
+      sendRaw(cloudflarePlatform(binding([], () => true)), row, raw("hello", "nobody"), { recipients, idempotencyKey: null, saveCopy: false }),
     ).rejects.toThrow(/does not allow this recipient/);
     expect((await json<Page<OutboundMessage>>(web(`${mb()}/outbound`))).items.some((o) => o.subject === "nobody")).toBe(false);
     invalidateConfig();
@@ -491,11 +491,11 @@ describe("raw sends", () => {
     );
 
     it("sends UTF-8 in one REST call, and bytes that are not UTF-8 unchanged through the binding", async () => {
-      const row = (await getMailbox(db(appEnv), mailbox.id))!;
+      const row = (await getMailbox(platform.db, mailbox.id))!;
       const calls: string[] = [];
       const bindings = binding(calls, () => false, { FLAREMAIL_CF_API_TOKEN: "token", CF_ACCOUNT_ID: "acc_1" });
       const utf8 = raw("café", "utf-8 body");
-      await sendRaw(bindings, row, utf8, { recipients, idempotencyKey: null, saveCopy: false });
+      await sendRaw(cloudflarePlatform(bindings), row, utf8, { recipients, idempotencyKey: null, saveCopy: false });
       const rest = cloudflare.filter((c) => c.path.endsWith("/send_raw"));
       expect(rest).toHaveLength(1);
       expect((rest[0]!.body as { mime_message: string }).mime_message).toContain("café");
@@ -503,7 +503,7 @@ describe("raw sends", () => {
 
       // "café" in ISO-8859-1: E9 is not UTF-8, and JSON text would turn it into U+FFFD.
       const latin1 = raw(new Uint8Array([0x63, 0x61, 0x66, 0xe9]), "latin-1 body");
-      const result = await sendRaw(bindings, row, latin1, { recipients, idempotencyKey: null, saveCopy: false });
+      const result = await sendRaw(cloudflarePlatform(bindings), row, latin1, { recipients, idempotencyKey: null, saveCopy: false });
       expect(cloudflare.filter((c) => c.path.endsWith("/send_raw"))).toHaveLength(1);
       expect(calls).toEqual(recipients);
       expect(result.cloudflare_message_ids).toHaveLength(3);
@@ -588,8 +588,8 @@ describe("an import that meets a message the mailbox cannot store", () => {
           return results;
         },
       },
-      putRaw: (raw) => putRaw(appEnv, mailbox.id, raw),
-      deleteRaw: (keys) => deleteUnreferenced(appEnv, mailbox.id, keys),
+      putRaw: (raw) => putRaw(platform, mailbox.id, raw),
+      deleteRaw: (keys) => deleteUnreferenced(platform, mailbox.id, keys),
     });
     await client.logout();
     expect(outcome).toBe("done");

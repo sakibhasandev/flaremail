@@ -6,7 +6,7 @@
 
 import { Hono } from "hono";
 import type { ProxyHostnameCheck, ProxyServerRequest, ProxySettings, ProxyTestResult, ProxyUpdateStatus } from "@flaremail/api";
-import type { AppEnv } from "../../env";
+import type { Platform } from "../../platform";
 import { requireOwner } from "../../auth/context";
 import { getConfig, saveSettings, SETTING } from "../../config";
 import { apiOrigin, checkProxyHostname, setProxyServer } from "../../cloudflare/proxy";
@@ -33,7 +33,7 @@ const optional = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() :
  * Where the proxy reaches the API. Asked on an API hostname (the workers.dev address, during
  * setup), it is that hostname, remembered for when the owner asks from the web inbox.
  */
-async function apiUrl(env: AppEnv, requestUrl: string, web: boolean): Promise<string | null> {
+async function apiUrl(env: Platform, requestUrl: string, web: boolean): Promise<string | null> {
   const config = await getConfig(env);
   if (!web) {
     const origin = new URL(requestUrl).origin;
@@ -43,7 +43,7 @@ async function apiUrl(env: AppEnv, requestUrl: string, web: boolean): Promise<st
   return apiOrigin(env, requestUrl, true);
 }
 
-async function settings(env: AppEnv, requestUrl: string, web: boolean): Promise<ProxySettings> {
+async function settings(env: Platform, requestUrl: string, web: boolean): Promise<ProxySettings> {
   const config = await getConfig(env);
   const api = await apiUrl(env, requestUrl, web);
   return {
@@ -86,11 +86,11 @@ proxyRoutes.post("/proxy/test", async (c) => {
   requireOwner(c.get("auth"));
   const hostname = await proxyHostname(c.env);
   const config = await getConfig(c.env);
-  const result: ProxyTestResult = await testProxy(hostname, { ipv4: config.proxyIpv4, ipv6: config.proxyIpv6 });
+  const result: ProxyTestResult = await testProxy(hostname, { ipv4: config.proxyIpv4, ipv6: config.proxyIpv6 }, c.env.sockets);
   return c.json(result);
 });
 
-async function proxyHostname(env: AppEnv): Promise<string> {
+async function proxyHostname(env: Platform): Promise<string> {
   const config = await getConfig(env);
   if (!config.proxyHostname) throw badRequest("Point a name at the server first.");
   return config.proxyHostname;

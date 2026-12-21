@@ -19,19 +19,19 @@ import type {
   SessionResponse,
   User,
 } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import { verifyAccessToken } from "../src/auth/access";
 import { invalidateConfig, saveSettings, SETTING } from "../src/config";
 import { runDomainSetup } from "../src/cloudflare/setup";
-import { db } from "../src/directory/db";
 import { matchingWebhooks, type DomainRow } from "../src/directory/directory";
 import { domainAdmins, domains, users, webhooks } from "../src/directory/schema";
-import { aliceMailbox, api, cfError, fetchApp, json, jsonBody, ok, stubCloudflare, WEB, type CloudflareCall } from "./helpers";
+import { cloudflarePlatform } from "../src/cloudflare/platform";
+import { aliceMailbox, api, cfError, fetchApp, json, jsonBody, ok, stubCloudflare, WEB, type CloudflareCall, platform } from "./helpers";
 
-const appEnv = env as unknown as AppEnv;
+const appEnv = env as unknown as Bindings;
 
 /** A request to the web hostname, signed in as `email` (dev bypass), or as the owner. */
-function web(path: string, init: { method?: string; body?: unknown; as?: string; bindings?: Partial<AppEnv> } = {}) {
+function web(path: string, init: { method?: string; body?: unknown; as?: string; bindings?: Partial<Bindings> } = {}) {
   const headers: Record<string, string> = { Origin: WEB };
   const body = jsonBody(headers, init.body);
   const bindings = { ...appEnv, ...(init.as ? { DEV_AUTH_EMAIL: init.as } : {}), ...init.bindings };
@@ -187,7 +187,7 @@ describe("revoked access", () => {
         body: { url: "https://hooks.test/carl", scope_type: "mailbox", scope_id: team.id, events: ["message.received"] },
       }),
     );
-    const hookIds = async () => (await matchingWebhooks(db(appEnv), "message.received", team.id, [adm.id])).map((w) => w.id);
+    const hookIds = async () => (await matchingWebhooks(platform.db, "message.received", team.id, [adm.id])).map((w) => w.id);
     expect((await api(key, `/v1/mailboxes/${team.id}/folders`)).status).toBe(200);
     expect(await hookIds()).toContain(hook.webhook.id);
 
@@ -204,12 +204,12 @@ describe("revoked access", () => {
         body: { url: "https://hooks.test/dana", scope_type: "domain", scope_id: adm.id, events: ["message.received"] },
       }),
     );
-    const row = await db(appEnv).query.webhooks.findFirst({ where: (w, { eq }) => eq(w.id, hook.webhook.id) });
+    const row = await platform.db.query.webhooks.findFirst({ where: (w, { eq }) => eq(w.id, hook.webhook.id) });
     expect(row?.created_by).toBe(dana.id);
-    const hookIds = async () => (await matchingWebhooks(db(appEnv), "message.received", team.id, [adm.id])).map((w) => w.id);
+    const hookIds = async () => (await matchingWebhooks(platform.db, "message.received", team.id, [adm.id])).map((w) => w.id);
     expect(await hookIds()).toContain(hook.webhook.id);
     // Another domain's events do not reach it.
-    expect((await matchingWebhooks(db(appEnv), "message.received", alice.id, ["dom_other"])).map((w) => w.id)).not.toContain(
+    expect((await matchingWebhooks(platform.db, "message.received", alice.id, ["dom_other"])).map((w) => w.id)).not.toContain(
       hook.webhook.id,
     );
     await json(web(`/v1/users/${dana.id}`, { method: "PATCH", body: { role: "member" } }));
@@ -226,7 +226,7 @@ describe("login throttling", () => {
   let password: string;
 
   beforeAll(async () => {
-    await saveSettings(appEnv, { [SETTING.proxyIpv4]: PROXY_V4, [SETTING.proxyIpv6]: "2001:db8:aa::10" });
+    await saveSettings(platform, { [SETTING.proxyIpv4]: PROXY_V4, [SETTING.proxyIpv6]: "2001:db8:aa::10" });
     password = await appPassword(BOB, alice.id);
   });
 
@@ -428,7 +428,7 @@ describe("domain setup through the Cloudflare API", () => {
     sending_subdomain_id: null,
     created_at: Date.now(),
   });
-  const run = (name: string) => runDomainSetup({ ...appEnv, ...withToken }, domain(name));
+  const run = (name: string) => runDomainSetup(cloudflarePlatform({ ...appEnv, ...withToken }), domain(name));
   const step = (out: Awaited<ReturnType<typeof run>>, name: string) => out.setup.find((s) => s.step === name);
 
   it("does not take a missing thing for one that is already there", async () => {
@@ -485,7 +485,7 @@ describe("admin lists past D1's 100 bound parameters", () => {
   const COUNT = 120;
 
   beforeAll(async () => {
-    const d = db(appEnv);
+    const d = platform.db;
     const now = Date.now();
     const many = Array.from({ length: COUNT }, (_, i) => String(i).padStart(3, "0"));
     await d.batch([
@@ -519,7 +519,7 @@ describe("admin lists past D1's 100 bound parameters", () => {
 
   it("matches webhooks for a mailbox on many domains", async () => {
     const domainIds = Array.from({ length: COUNT }, (_, i) => `dom_bulk${String(i).padStart(3, "0")}`);
-    await db(appEnv)
+    await platform.db
       .insert(webhooks)
       .values({
         id: "whk_bulk",
@@ -531,7 +531,7 @@ describe("admin lists past D1's 100 bound parameters", () => {
         created_by: me.user!.id,
         created_at: Date.now(),
       });
-    const found = await matchingWebhooks(db(appEnv), "message.received", team.id, domainIds);
+    const found = await matchingWebhooks(platform.db, "message.received", team.id, domainIds);
     expect(found.map((w) => w.id)).toContain("whk_bulk");
   });
 });

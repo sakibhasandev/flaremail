@@ -5,7 +5,12 @@ import type { Mailbox, Me } from "@flaremail/api";
 import { app } from "../src/http/app";
 import { handleEmail } from "../src/mail/receive";
 import { invalidateConfig } from "../src/config";
-import type { AppEnv } from "../src/env";
+import type { IncomingEmail } from "../src/platform";
+import type { Bindings } from "../src/cloudflare/bindings";
+import { cloudflarePlatform } from "../src/cloudflare/platform";
+
+/** The platform over the test's own bindings, for calling flaremail's functions directly. */
+export const platform = cloudflarePlatform(env as unknown as Bindings);
 
 /** A raw message from header and body lines, with CRLF line ends. */
 export function mime(lines: string[]): Uint8Array {
@@ -30,9 +35,9 @@ export async function web(path: string, init: { method?: string; body?: unknown;
 }
 
 /** A request straight to the HTTP app with bindings of the test's own, once what it left running is done. */
-export async function fetchApp(request: Request, bindings: AppEnv): Promise<Response> {
+export async function fetchApp(request: Request, bindings: Bindings): Promise<Response> {
   const ctx = createExecutionContext();
-  const res = await app.fetch(request, bindings, ctx);
+  const res = await app.fetch(request, cloudflarePlatform(bindings), ctx);
   await waitOnExecutionContext(ctx);
   return res;
 }
@@ -71,21 +76,17 @@ export async function aliceMailbox(): Promise<{ me: Me; mailbox: Mailbox }> {
 }
 
 /** Delivers a message as Email Routing would, and returns the rejection reason if any. `bindings` replaces the test's own. */
-export async function deliver(raw: Uint8Array, from: string, to: string, bindings?: AppEnv): Promise<string | null> {
+export async function deliver(raw: Uint8Array, from: string, to: string, bindings?: Bindings): Promise<string | null> {
   let rejected: string | null = null;
-  const message = {
+  const message: IncomingEmail = {
     from,
     to,
     raw: new Response(raw).body!,
-    rawSize: raw.length,
-    headers: new Headers(),
-    setReject: (reason: string) => {
+    reject: (reason) => {
       rejected = reason;
     },
-    forward: async () => ({ messageId: "" }),
-    reply: async () => ({ messageId: "" }),
-  } as unknown as ForwardableEmailMessage;
-  await handleEmail(message, bindings ?? (env as unknown as AppEnv));
+  };
+  await handleEmail(message, bindings ? cloudflarePlatform(bindings) : platform);
   return rejected;
 }
 

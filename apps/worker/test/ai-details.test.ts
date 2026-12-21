@@ -11,7 +11,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import type { KeyDetails, Mailbox, MessageDetail, MessageSummary, Page, SpamVerdict, WebhookEvent } from "@flaremail/api";
 import { trackingUrl } from "@flaremail/api";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import {
   amountValue,
   carrierOf,
@@ -28,7 +28,7 @@ import { CLASSIFIER, EXTRACTOR } from "../src/ai/models";
 import type { EventsMessage } from "../src/queues/events";
 import { aliceMailbox, deliver, fetchApp, json, textMessage, web, WEB } from "./helpers";
 
-const appEnv = env as unknown as AppEnv;
+const appEnv = env as unknown as Bindings;
 
 const source = (subject: string, body = ""): DetailsSource => ({ from: "Acme <no-reply@acme.test>", subject, body });
 
@@ -198,7 +198,7 @@ const FINE = { legitimate: 0.8, spam: 0.1, phishing: 0.05, scam: 0.05 };
 
 interface StandIn {
   calls: { model: string; input: any }[];
-  bindings: AppEnv;
+  bindings: Bindings;
   events: WebhookEvent[];
 }
 
@@ -219,7 +219,7 @@ function standIn(answers: { details?: ReturnType<typeof extracted>; spam?: Recor
       for (const { body } of batch) if (body.kind === "event") events.push(body.event);
     },
   };
-  return { calls, events, bindings: { ...appEnv, AI, EVENTS } as unknown as AppEnv };
+  return { calls, events, bindings: { ...appEnv, AI, EVENTS } as unknown as Bindings };
 }
 
 const RECEIPT = "Thanks for your order!\nWireless mouse $24.99\nShipping $4.99\nOrder total $29.98";

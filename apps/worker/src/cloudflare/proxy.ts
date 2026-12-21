@@ -4,7 +4,7 @@
 // and the proxy needs the name to reach it for its Let's Encrypt certificate.
 
 import type { ProxyHostnameCheck, ProxyServerRequest } from "@flaremail/api";
-import type { AppEnv } from "../env";
+import type { Platform } from "../platform";
 import { getConfig, saveSettings, SETTING } from "../config";
 import { badRequest } from "../lib/errors";
 import { cf, findZone, workerName, type Zone } from "./api";
@@ -119,7 +119,7 @@ function addressProblems(ipv4: string | null, ipv6: string | null): string[] {
  * the name cannot be the mail server's: it is the web inbox's, on workers.dev, in no zone of the
  * account, or serves a Worker.
  */
-async function proxyZone(env: AppEnv, hostname: string, out: ProxyHostnameState): Promise<Zone | null> {
+async function proxyZone(env: Platform, hostname: string, out: ProxyHostnameState): Promise<Zone | null> {
   const config = await getConfig(env);
   if (hostname === config.webHostname) {
     out.problems.push(`${hostname} is the web inbox's address. Pick another name for the mail server.`);
@@ -171,7 +171,7 @@ function recordWarnings(records: DnsRecord[], ipv4: string | null, v6: string | 
 
 /** Whether the proxy's name can point at the server, and what that replaces. */
 export async function checkProxyHostname(
-  env: AppEnv,
+  env: Platform,
   hostname: string,
   ipv4: string | null,
   ipv6: string | null,
@@ -192,7 +192,7 @@ export async function checkProxyHostname(
 }
 
 /** Makes the name's A record, and AAAA record when given, the only ones and DNS only. */
-async function placeRecords(env: AppEnv, zoneId: string, hostname: string, type: "A" | "AAAA", wanted: string | null, existing: DnsRecord[]) {
+async function placeRecords(env: Platform, zoneId: string, hostname: string, type: "A" | "AAAA", wanted: string | null, existing: DnsRecord[]) {
   const ofType = existing.filter((r) => r.type === type);
   let keep = wanted === null ? undefined : ofType.find((r) => r.content === wanted);
   if (wanted !== null) {
@@ -218,7 +218,7 @@ async function placeRecords(env: AppEnv, zoneId: string, hostname: string, type:
 }
 
 /** Removes the records flaremail made for a name the proxy no longer uses. */
-async function removeOldRecords(env: AppEnv, hostname: string): Promise<void> {
+async function removeOldRecords(env: Platform, hostname: string): Promise<void> {
   const zone = await findZone(env, hostname);
   if (!zone) return;
   const records = await cf<DnsRecord[]>(env, "GET", `/zones/${zone.id}/dns_records?name=${encodeURIComponent(hostname)}&per_page=50`);
@@ -230,7 +230,7 @@ async function removeOldRecords(env: AppEnv, hostname: string): Promise<void> {
 }
 
 /** Points the proxy's name at the server and remembers it. */
-export async function setProxyServer(env: AppEnv, req: ProxyServerRequest): Promise<{ hostname: string; ipv4: string; ipv6: string | null }> {
+export async function setProxyServer(env: Platform, req: ProxyServerRequest): Promise<{ hostname: string; ipv4: string; ipv6: string | null }> {
   const hostname = req.hostname;
   const ipv4 = req.ipv4;
   const ipv6 = req.ipv6 ? canonicalIpv6(req.ipv6) ?? req.ipv6 : null;
@@ -261,7 +261,7 @@ export async function setProxyServer(env: AppEnv, req: ProxyServerRequest): Prom
  * is the API hostname the owner last used (saved by GET /v1/proxy), or else the Worker's
  * workers.dev address, remembered once found so the Cloudflare API is asked only once.
  */
-export async function apiOrigin(env: AppEnv, requestUrl: string, web: boolean): Promise<string | null> {
+export async function apiOrigin(env: Platform, requestUrl: string, web: boolean): Promise<string | null> {
   if (!web) return new URL(requestUrl).origin;
   const config = await getConfig(env);
   if (config.apiUrl) return config.apiUrl;
@@ -271,7 +271,7 @@ export async function apiOrigin(env: AppEnv, requestUrl: string, web: boolean): 
   return url;
 }
 
-async function workersDevUrl(env: AppEnv): Promise<string | null> {
+async function workersDevUrl(env: Platform): Promise<string | null> {
   try {
     const account = await requireAccount(env);
     const sub = await cf<{ subdomain: string }>(env, "GET", `/accounts/${account}/workers/subdomain`);

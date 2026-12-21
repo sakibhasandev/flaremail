@@ -27,7 +27,7 @@ import type {
 } from "@flaremail/api";
 import { ASSIST_ACTIONS, MAX_CONTACTS, SEARCH_SORTS } from "@flaremail/api";
 import { CATEGORIES, MAX_MESSAGE_BYTES, UNSUBSCRIBED_KEYWORD, type Category, type UnsubscribeInfo, type UnsubscribeResult } from "@flaremail/api";
-import { mailboxStub, type AppEnv } from "../../env";
+import type { Platform } from "../../platform";
 import { requireMailbox, type MailboxNeed } from "../../auth/context";
 import { connectedAgents, mailboxAddresses, type MailboxRow } from "../../directory/directory";
 import { aiSettings } from "../../ai/settings";
@@ -35,11 +35,10 @@ import { findByMeaning } from "../../ai/meaning";
 import { summarize } from "../../ai/summary";
 import { assist, MAX_ASSIST_TEXT, suggestReplies } from "../../ai/writing";
 import type { Reader } from "../../ai/write";
-import { db } from "../../directory/db";
 import { normalizeAddress, splitAddress } from "../../lib/address";
 import { ApiError, badRequest, forbidden, notFound } from "../../lib/errors";
 import { getConfig } from "../../config";
-import { readCloudflareAuthResults } from "../../mail/auth-results";
+import { readAuthResults } from "../../mail/auth-results";
 import { fetchRemote } from "../../mail/remote";
 import { composeMessage, newMessageId } from "../../mail/compose";
 import { parseContent } from "../../mail/content";
@@ -66,7 +65,7 @@ export function folderRef(value: string | undefined, name = "folder"): FolderRef
 async function open(c: Ctx, need: MailboxNeed) {
   const mailboxId = c.req.param("mailbox")!;
   const mailbox = await requireMailbox(c.env, c.get("auth"), mailboxId, need);
-  return { mailbox, stub: mailboxStub(c.env, mailboxId) };
+  return { mailbox, stub: c.env.mailboxes.get(mailboxId) };
 }
 
 /** While the spam filter is on, mail moved into or out of Junk is kept as examples for it (docs/ai-features.md, 4.2). */
@@ -266,12 +265,12 @@ async function messageOr404(c: Ctx) {
 
 mailRoutes.get("/mailboxes/:mailbox/messages/:id", async (c) => {
   const entry = await messageOr404(c);
-  const obj = await c.env.MESSAGES.get(entry.r2_key);
+  const obj = await c.env.files.get(entry.r2_key);
   if (!obj) throw notFound("Message content");
   const content = await parseContent(await obj.arrayBuffer());
   const { header: _h, structure: _s, envelope: _e, r2_key: _k, references, ai, ...summary } = entry;
   const fields = parseHeaderFields(entry.header ?? "");
-  const auth = readCloudflareAuthResults(fields);
+  const auth = readAuthResults(fields, c.env.inbound.authServId);
   const detail: MessageDetail = {
     ...summary,
     headers: content.headers,
@@ -293,12 +292,12 @@ mailRoutes.get("/mailboxes/:mailbox/messages/:id", async (c) => {
 
 /** Writes to a list to ask it to stop, from the address the list sends to, so the list knows whom to drop. */
 async function emailUnsubscribe(
-  env: AppEnv,
+  env: Platform,
   mailbox: MailboxRow,
   entry: Pick<MessageIndexEntry, "id" | "to" | "cc">,
   mailto: NonNullable<ReturnType<typeof parseMailto>>,
 ): Promise<void> {
-  const own = (await mailboxAddresses(db(env), [mailbox.id])).get(mailbox.id) ?? [];
+  const own = (await mailboxAddresses(env.db, [mailbox.id])).get(mailbox.id) ?? [];
   const received = [...entry.to, ...entry.cc].map((a) => normalizeAddress(a.address)).find((a) => a && own.includes(a));
   const from = received ?? own[0];
   if (!from) throw new ApiError(409, "conflict", "This mailbox has no address to send from.");
@@ -313,7 +312,7 @@ async function emailUnsubscribe(
 
 /** Asks the sender to stop: with a one-click request, or else an email. Null when neither works. */
 async function askToStop(
-  env: AppEnv,
+  env: Platform,
   mailbox: MailboxRow,
   entry: Pick<MessageIndexEntry, "id" | "to" | "cc">,
   info: UnsubscribeInfo,
@@ -337,7 +336,7 @@ mailRoutes.post("/mailboxes/:mailbox/messages/:id/unsubscribe", async (c) => {
   const { mailbox, stub } = await open(c, "send");
   const entry = await stub.getMessage(c.req.param("id")!);
   if (!entry) throw notFound("Message");
-  const obj = await c.env.MESSAGES.get(entry.r2_key);
+  const obj = await c.env.files.get(entry.r2_key);
   if (!obj) throw notFound("Message content");
   const content = await parseContent(await obj.arrayBuffer());
   const info = unsubscribeInfo(parseHeaderFields(entry.header ?? ""), content.html, content.text);
@@ -384,7 +383,7 @@ mailRoutes.get("/mailboxes/:mailbox/messages/:id/raw", async (c) => {
     const body: ApiErrorBody = { error: { code: "bad_request", message: "The range starts past the end of the message." } };
     return Response.json(body, { status: 416, headers: { "Content-Range": `bytes */${entry.size}` } });
   }
-  const obj = await c.env.MESSAGES.get(entry.r2_key, range ? { range } : undefined);
+  const obj = await c.env.files.get(entry.r2_key, range ?? undefined);
   if (!obj) throw notFound("Message content");
   const headers = new Headers({
     "Content-Type": "message/rfc822",
@@ -423,7 +422,7 @@ const INLINE_SAFE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp
 mailRoutes.get("/mailboxes/:mailbox/messages/:id/attachments/:n", async (c) => {
   const entry = await messageOr404(c);
   const n = intParam(c.req.param("n"), "n");
-  const obj = await c.env.MESSAGES.get(entry.r2_key);
+  const obj = await c.env.files.get(entry.r2_key);
   if (!obj) throw notFound("Message content");
   const content = await parseContent(await obj.arrayBuffer());
   const att = content.email.attachments[n];
@@ -465,7 +464,7 @@ mailRoutes.delete("/mailboxes/:mailbox/messages/:id", async (c) => {
 mailRoutes.post("/mailboxes/:mailbox/drafts", async (c) => {
   const body = await readJson<SaveDraftRequest>(c);
   const { mailbox, stub } = await open(c, "write");
-  const addresses = (await mailboxAddresses(db(c.env), [mailbox.id])).get(mailbox.id) ?? [];
+  const addresses = (await mailboxAddresses(c.env.db, [mailbox.id])).get(mailbox.id) ?? [];
   const fromInput = body.from ? readAddress(body.from, "from") : { name: mailbox.display_name, address: addresses[0] ?? "" };
   const fromAddress = normalizeAddress(fromInput.address);
   if (!fromAddress || !addresses.includes(fromAddress)) throw badRequest("from must be an address of this mailbox.");
@@ -539,11 +538,11 @@ mailRoutes.get("/mailboxes/:mailbox/outbound", async (c) => {
 // ---------------------------------------------------------------- live updates
 
 mailRoutes.get("/mailboxes/:mailbox/events", async (c) => {
-  const { stub } = await open(c, "read");
+  const { mailbox } = await open(c, "read");
   if (c.req.header("Upgrade")?.toLowerCase() !== "websocket") {
     throw new ApiError(426, "bad_request", "This endpoint is a WebSocket.");
   }
-  return stub.fetch(c.req.raw);
+  return c.env.mailboxes.live(mailbox.id, c.req.raw);
 });
 
 // ---------------------------------------------------------------- sender lists
@@ -588,7 +587,7 @@ mailRoutes.get("/mailboxes/:mailbox/contacts", async (c) => {
   const { mailbox, stub } = await open(c, "read");
   const q = c.req.query("q")?.slice(0, 320);
   const limit = Math.min(Math.max(optionalInt(c.req.query("limit"), "limit") ?? 20, 1), MAX_CONTACTS);
-  const own = (await mailboxAddresses(db(c.env), [mailbox.id])).get(mailbox.id) ?? [];
+  const own = (await mailboxAddresses(c.env.db, [mailbox.id])).get(mailbox.id) ?? [];
   return c.json({ items: await stub.contacts({ q, limit, exclude: own.map((a) => a.toLowerCase()) }), next_cursor: null } satisfies Page<Contact>);
 });
 
@@ -614,7 +613,7 @@ mailRoutes.get("/mailboxes/:mailbox/ai/search-index", async (c) => {
 // mail goes to them (mcp/server.ts).
 mailRoutes.get("/mailboxes/:mailbox/agents", async (c) => {
   const { mailbox } = await open(c, "read");
-  return c.json({ items: await connectedAgents(db(c.env), mailbox.id), next_cursor: null } satisfies Page<ConnectedAgent>);
+  return c.json({ items: await connectedAgents(c.env.db, mailbox.id), next_cursor: null } satisfies Page<ConnectedAgent>);
 });
 
 // ---------------------------------------------------------------- summaries and writing help
@@ -633,7 +632,7 @@ async function openAi(c: Ctx, feature: keyof typeof AI_OFF) {
 
 /** Who "you" is when the model reads the mailbox's mail, with dates in the `tz` the request names. */
 export async function readerOf(c: Ctx, mailbox: MailboxRow): Promise<Reader> {
-  const addresses = (await mailboxAddresses(db(c.env), [mailbox.id])).get(mailbox.id) ?? [];
+  const addresses = (await mailboxAddresses(c.env.db, [mailbox.id])).get(mailbox.id) ?? [];
   return { name: mailbox.display_name, addresses: addresses.map((a) => a.toLowerCase()), timeZone: timeZoneParam(c.req.query("tz")) };
 }
 

@@ -15,7 +15,7 @@ import type {
   WebhookEventType,
 } from "@flaremail/api";
 import { API_KEY_KINDS, WEBHOOK_EVENT_TYPES } from "@flaremail/api";
-import type { AppEnv } from "../../env";
+import type { Platform } from "../../platform";
 import {
   adminDomainIds,
   canManageMailbox,
@@ -36,7 +36,6 @@ import {
   type AppPasswordRow,
   type WebhookRow,
 } from "../../directory/directory";
-import { db } from "../../directory/db";
 import { apiKeys, appPasswords, webhooks } from "../../directory/schema";
 import { generateAppPassword, normalizeAppPassword, randomId, randomToken, sha256Hex } from "../../lib/crypto";
 import { badRequest, forbidden, notFound } from "../../lib/errors";
@@ -52,7 +51,7 @@ const PERMISSIONS: Permission[] = ["read", "send", "manage"];
  * this scope: the owner anywhere, domain administrators on their domains,
  * and anyone on a mailbox they can open.
  */
-async function checkScope(env: AppEnv, auth: AuthContext, scopeType: ScopeType, scopeId: string | null): Promise<void> {
+async function checkScope(env: Platform, auth: AuthContext, scopeType: ScopeType, scopeId: string | null): Promise<void> {
   if (!SCOPES.includes(scopeType)) throw badRequest("scope_type must be deployment, domain or mailbox.");
   if (scopeType === "deployment") {
     if (scopeId) throw badRequest("A deployment scope has no scope_id.");
@@ -61,12 +60,12 @@ async function checkScope(env: AppEnv, auth: AuthContext, scopeType: ScopeType, 
   }
   if (!scopeId) throw badRequest("scope_id is required.");
   if (scopeType === "domain") {
-    const domain = await getDomain(db(env), scopeId);
+    const domain = await getDomain(env.db, scopeId);
     if (!domain) throw badRequest("The domain does not exist.");
     if (!(await adminDomainIds(env, auth)).includes(domain.id)) throw forbidden("You do not administer this domain.");
     return;
   }
-  if (!(await getMailbox(db(env), scopeId))) throw badRequest("The mailbox does not exist.");
+  if (!(await getMailbox(env.db, scopeId))) throw badRequest("The mailbox does not exist.");
   const can = (await openableMailboxIds(env, auth)).includes(scopeId) || (await canManageMailbox(env, auth, scopeId));
   if (!can) throw forbidden("You cannot open this mailbox.");
 }
@@ -78,9 +77,9 @@ function scopeIdParam(value: unknown): string | null {
 }
 
 /** A request's scope_id. A domain may be named by its name too, and is kept by its ID. */
-async function requestScopeId(env: AppEnv, scopeType: ScopeType, value: unknown): Promise<string | null> {
+async function requestScopeId(env: Platform, scopeType: ScopeType, value: unknown): Promise<string | null> {
   const scopeId = scopeIdParam(value);
-  if (scopeType === "domain" && scopeId) return (await getDomain(db(env), scopeId))?.id ?? scopeId;
+  if (scopeType === "domain" && scopeId) return (await getDomain(env.db, scopeId))?.id ?? scopeId;
   return scopeId;
 }
 
@@ -88,7 +87,7 @@ async function requestScopeId(env: AppEnv, scopeType: ScopeType, value: unknown)
  * An AI agent's key opens one mailbox and can always read it, since every tool reads mail.
  * Only an admin of the mailbox makes one: its mail leaves the account for the agent's service.
  */
-async function checkAgentKey(env: AppEnv, auth: AuthContext, scopeType: ScopeType, mailboxId: string, permissions: Permission[]) {
+async function checkAgentKey(env: Platform, auth: AuthContext, scopeType: ScopeType, mailboxId: string, permissions: Permission[]) {
   if (scopeType !== "mailbox") throw badRequest("An AI agent's key opens one mailbox: scope_type must be mailbox.");
   if (!permissions.includes("read")) throw badRequest("An AI agent's key needs the read permission.");
   if (!(await canManageMailbox(env, auth, mailboxId))) {
@@ -100,7 +99,7 @@ async function checkAgentKey(env: AppEnv, auth: AuthContext, scopeType: ScopeTyp
 
 credentialRoutes.get("/app-passwords", async (c) => {
   const user = requireUser(c.get("auth"));
-  const rows = await db(c.env)
+  const rows = await c.env.db
     .select()
     .from(appPasswords)
     .where(eq(appPasswords.user_id, user.id))
@@ -125,7 +124,7 @@ credentialRoutes.post("/app-passwords", async (c) => {
     created_at: Date.now(),
     last_used_at: null,
   };
-  await db(c.env).insert(appPasswords).values(row);
+  await c.env.db.insert(appPasswords).values(row);
   const res: CreateAppPasswordResponse = { app_password: toAppPassword(row), password };
   return c.json(res, 201);
 });
@@ -134,7 +133,7 @@ credentialRoutes.delete("/app-passwords/:id", async (c) => {
   const auth = c.get("auth");
   const user = requireUser(auth);
   // People delete their own app passwords; owners delete anyone's.
-  const gone = await db(c.env)
+  const gone = await c.env.db
     .delete(appPasswords)
     .where(and(eq(appPasswords.id, c.req.param("id")), isOwner(auth) ? undefined : eq(appPasswords.user_id, user.id)))
     .returning({ id: appPasswords.id });
@@ -147,7 +146,7 @@ credentialRoutes.delete("/app-passwords/:id", async (c) => {
 credentialRoutes.get("/api-keys", async (c) => {
   const auth = c.get("auth");
   const user = requireUser(auth);
-  const rows = await db(c.env)
+  const rows = await c.env.db
     .select()
     .from(apiKeys)
     .where(isOwner(auth) ? undefined : eq(apiKeys.created_by, user.id))
@@ -183,7 +182,7 @@ credentialRoutes.post("/api-keys", async (c) => {
     created_at: Date.now(),
     last_used_at: null,
   };
-  await db(c.env).insert(apiKeys).values(row);
+  await c.env.db.insert(apiKeys).values(row);
   const res: CreateApiKeyResponse = { api_key: toApiKey(row), key };
   return c.json(res, 201);
 });
@@ -192,7 +191,7 @@ credentialRoutes.delete("/api-keys/:id", async (c) => {
   const auth = c.get("auth");
   const user = requireUser(auth);
   // People delete the keys they made; owners delete any.
-  const gone = await db(c.env)
+  const gone = await c.env.db
     .delete(apiKeys)
     .where(and(eq(apiKeys.id, c.req.param("id")), isOwner(auth) ? undefined : eq(apiKeys.created_by, user.id)))
     .returning({ id: apiKeys.id });
@@ -261,7 +260,7 @@ function requireKeyScope(auth: AuthContext, scopeType: ScopeType, scopeId: strin
 credentialRoutes.get("/webhooks", async (c) => {
   const auth = c.get("auth");
   requireWebhookManager(auth);
-  const rows = await db(c.env).select().from(webhooks).orderBy(desc(webhooks.created_at));
+  const rows = await c.env.db.select().from(webhooks).orderBy(desc(webhooks.created_at));
   return c.json({ items: rows.filter((r) => canSeeWebhook(auth, r)).map(toWebhook), next_cursor: null });
 });
 
@@ -290,7 +289,7 @@ credentialRoutes.post("/webhooks", async (c) => {
     created_by: creatorId(auth),
     created_at: Date.now(),
   };
-  await db(c.env).insert(webhooks).values(row);
+  await c.env.db.insert(webhooks).values(row);
   const res: CreateWebhookResponse = { webhook: toWebhook(row), signing_secret: secret };
   return c.json(res, 201);
 });
@@ -298,7 +297,7 @@ credentialRoutes.post("/webhooks", async (c) => {
 credentialRoutes.delete("/webhooks/:id", async (c) => {
   const auth = c.get("auth");
   requireWebhookManager(auth);
-  const d = db(c.env);
+  const d = c.env.db;
   const row = await getWebhook(d, c.req.param("id"));
   if (!row || !canSeeWebhook(auth, row)) throw notFound("Webhook");
   await d.delete(webhooks).where(eq(webhooks.id, row.id));

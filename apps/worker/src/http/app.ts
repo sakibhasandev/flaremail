@@ -121,7 +121,7 @@ async function serveAsset(env: HonoEnv["Bindings"], url: URL, request: Request, 
   let asset = MAILBOX_PAGE.test(url.pathname) ? new Request(new URL("/", url), request) : request;
   // A browser opening the page may still hold a copy without the tag, or with another person's.
   if (person !== undefined && request.headers.get("Accept")?.includes("text/html")) asset = withoutValidators(asset);
-  const res = await env.ASSETS.fetch(asset);
+  const res = await env.assets.fetch(asset);
   const headers = new Headers(res.headers);
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "no-referrer");
@@ -159,7 +159,7 @@ async function proxyFile(env: HonoEnv["Bindings"], config: Config, url: URL, met
     });
   }
   if (url.pathname === "/proxy/source.tar.gz") {
-    const res = await env.ASSETS.fetch(new Request(url, { method }));
+    const res = await env.assets.fetch(new Request(url, { method }));
     // A build without it would get the inbox's page from the single-page fallback.
     if (!isNotModified(res) && (!res.ok || res.headers.get("Content-Type")?.startsWith("text/html"))) {
       return errorResponse(new ApiError(404, "not_found", "This deployment was built without the proxy's source."));
@@ -180,7 +180,7 @@ async function docsFile(env: HonoEnv["Bindings"], url: URL, request: Request): P
   if (path === "/docs") return Response.redirect(new URL("/docs/", url).href, 301);
   const page = path === "/docs/" || path === "/docs/index.html";
   if (!page && path !== "/docs/openapi.json" && !path.startsWith("/docs/assets/")) return null;
-  const res = await env.ASSETS.fetch(request);
+  const res = await env.assets.fetch(request);
   // A missing file gets the inbox's page from the single-page fallback. A browser that already
   // has the file asks with its ETag and gets 304 Not Modified, which is not a missing file.
   if (!isNotModified(res) && (!res.ok || (!page && res.headers.get("Content-Type")?.startsWith("text/html")))) {
@@ -236,7 +236,7 @@ function requireSameOrigin(c: Ctx, url: URL): void {
 /** The web hostname: the web inbox and the API, for the person Cloudflare Access signed in. */
 async function webHostRequest(c: Ctx, next: Next, config: Config, url: URL): Promise<Response | void> {
   // Refuse anything without a valid Access token, including static files.
-  const identity = await accessIdentity(config, c.env.DEV_AUTH_EMAIL, c.req.raw);
+  const identity = await accessIdentity(config, c.env.vars.DEV_AUTH_EMAIL, c.req.raw);
   requireSameOrigin(c, url);
   if (url.pathname === MCP_PATH) {
     return errorResponse(new ApiError(404, "not_found", "AI agents connect at /mcp on the API hostname, not on the web inbox's."));

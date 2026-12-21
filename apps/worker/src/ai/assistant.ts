@@ -11,7 +11,6 @@
 // tool returns is information, the answer is plain text that the web inbox never turns into links
 // or images, and only messages that a tool returned can be cited.
 
-import { createAI } from "agents/models/ai-sdk";
 import {
   createUIMessageStream,
   createUIMessageStreamResponse,
@@ -27,7 +26,7 @@ import {
 } from "ai";
 import type { LanguageModelV4CallOptions } from "@ai-sdk/provider";
 import type { AssistantMessage, AssistantSource, AssistantStep, AssistantTool, Folder, Page } from "@flaremail/api";
-import type { AppEnv } from "../env";
+import type { AiModels } from "../platform";
 import { runTool, ToolError, TOOLS, type ToolContext } from "../mcp/tools";
 import { ASSISTANT } from "./models";
 import { readerLine, type Reader } from "./write";
@@ -72,24 +71,6 @@ function assistantInstructions(meaning: boolean): string {
     "- You can only read mail. You cannot send, reply, move, mark, delete or change anything. If asked to, say you cannot, and offer what you found.",
     '- Write plain text without Markdown: short paragraphs, or lines that start with "- " for a list. Keep names, amounts, dates and times as the mail has them. Be brief. Answer in the language of the question.',
   ].join("\n");
-}
-
-/**
- * The Workers AI binding without AI Gateway. The provider sends every call through a gateway,
- * `default` unless told another, which Cloudflare creates in the account and which logs prompts
- * and answers unless told not to: a second copy of mail in the account (docs/ai-features.md,
- * section 6, question 7). Like every other model call flaremail makes, these go to Workers AI
- * directly.
- */
-function withoutGateway(ai: Ai): Ai {
-  const run = (ai as unknown as { run(m: string, i: unknown, o?: object): Promise<unknown> }).run.bind(ai);
-  const binding = {
-    run(model: string, input: unknown, options?: Record<string, unknown>) {
-      const { gateway: _gateway, ...rest } = options ?? {};
-      return run(model, input, rest);
-    },
-  };
-  return binding as unknown as Ai;
 }
 
 /** Said with the question when the model first answered it without looking at the mail. */
@@ -292,10 +273,10 @@ interface AnswerOptions {
 }
 
 /** Streams the answer to a question, in the AI SDK's UI message stream, and keeps it once complete. */
-export function answer(env: Pick<AppEnv, "AI">, opts: AnswerOptions): Response {
+export function answer(ai: AiModels, opts: AnswerOptions): Response {
   const steps = new Map<string, AssistantStep>();
   const signal = AbortSignal.any([opts.signal, AbortSignal.timeout(ANSWER_TIMEOUT_MS)]);
-  const model = wrapLanguageModel({ model: createAI({ binding: withoutGateway(env.AI) })(ASSISTANT.name), middleware: lookFirst });
+  const model = wrapLanguageModel({ model: ai.languageModel(ASSISTANT.name), middleware: lookFirst });
   let failed = false;
   const onError = (err: unknown) => {
     failed = true;

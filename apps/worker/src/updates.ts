@@ -20,9 +20,8 @@
 // public repository.
 
 import type { GitHubCopy, Release, UpdateStatus } from "@flaremail/api";
-import type { AppEnv } from "./env";
+import type { Platform } from "./platform";
 import { SETTING } from "./config";
-import { db } from "./directory/db";
 import { getSetting, removeSetting, setSetting } from "./directory/directory";
 import { badRequest } from "./lib/errors";
 import { VERSION } from "./version";
@@ -132,8 +131,8 @@ export function parseCopy(input: string): { repo: string; branch: string | null 
 }
 
 /** What the build recorded about the copy it was made from (apps/web/github-copy.ts), if anything. */
-async function builtFrom(env: AppEnv): Promise<{ repo: string; branch: string | null } | null> {
-  const res = await env.ASSETS.fetch(new Request("https://assets.invalid/github-copy.json"));
+async function builtFrom(env: Platform): Promise<{ repo: string; branch: string | null } | null> {
+  const res = await env.assets.fetch(new Request("https://assets.invalid/github-copy.json"));
   // A build without it gets the inbox's page from the single-page fallback.
   if (!res.ok || !res.headers.get("Content-Type")?.includes("json")) {
     await res.body?.cancel();
@@ -150,8 +149,8 @@ async function builtFrom(env: AppEnv): Promise<{ repo: string; branch: string | 
 }
 
 /** The owner's copy: as they entered it, or else as the build found it. The branch defaults to `main`. */
-async function githubCopy(env: AppEnv): Promise<GitHubCopy | null> {
-  const [raw, built] = await Promise.all([getSetting(db(env), SETTING.githubCopy), builtFrom(env)]);
+async function githubCopy(env: Platform): Promise<GitHubCopy | null> {
+  const [raw, built] = await Promise.all([getSetting(env.db, SETTING.githubCopy), builtFrom(env)]);
   let entered: { repo: string; branch: string | null } | null = null;
   try {
     entered = raw ? (JSON.parse(raw) as { repo: string; branch: string | null }) : null;
@@ -195,20 +194,20 @@ async function findWorkflow(copy: GitHubCopy, timeoutMs: number): Promise<Workfl
 }
 
 /** Stores the copy's address as the owner entered it, or forgets it with null. */
-export async function setGithubCopy(env: AppEnv, input: string | null): Promise<void> {
+export async function setGithubCopy(env: Platform, input: string | null): Promise<void> {
   if (input === null || !input.trim()) {
-    await removeSetting(db(env), SETTING.githubCopy);
+    await removeSetting(env.db, SETTING.githubCopy);
     return;
   }
   const copy = parseCopy(input);
   if (!copy) throw badRequest("Enter your copy's address on GitHub, such as https://github.com/you/flaremail.");
-  await setSetting(db(env), SETTING.githubCopy, JSON.stringify(copy));
+  await setSetting(env.db, SETTING.githubCopy, JSON.stringify(copy));
 }
 
 // ---------------------------------------------------------------- checks
 
-async function readCheck(env: AppEnv): Promise<Check | null> {
-  const raw = await getSetting(db(env), SETTING.updateCheck);
+async function readCheck(env: Platform): Promise<Check | null> {
+  const raw = await getSetting(env.db, SETTING.updateCheck);
   if (!raw) return null;
   try {
     const c = JSON.parse(raw) as Partial<Check>;
@@ -223,7 +222,7 @@ async function readCheck(env: AppEnv): Promise<Check | null> {
  * Reads the latest release from GitHub, and looks for the workflow in the copy, and stores both. A
  * failed check keeps the release the last one found.
  */
-export async function checkForUpdates(env: AppEnv, timeoutMs = TIMEOUT_MS): Promise<Check> {
+export async function checkForUpdates(env: Platform, timeoutMs = TIMEOUT_MS): Promise<Check> {
   const [previous, copy] = await Promise.all([readCheck(env), githubCopy(env)]);
   const check: Check = {
     at: Date.now(),
@@ -239,7 +238,7 @@ export async function checkForUpdates(env: AppEnv, timeoutMs = TIMEOUT_MS): Prom
   if (latest.status === "fulfilled") check.latest = latest.value;
   else check.error = latest.reason instanceof Error ? latest.reason.message : String(latest.reason);
   if (workflow.status === "fulfilled") check.workflow = workflow.value;
-  await setSetting(db(env), SETTING.updateCheck, JSON.stringify(check));
+  await setSetting(env.db, SETTING.updateCheck, JSON.stringify(check));
   return check;
 }
 
@@ -247,7 +246,7 @@ export async function checkForUpdates(env: AppEnv, timeoutMs = TIMEOUT_MS): Prom
  * What Admin shows. GitHub is read first when the last check is a day old (an hour, after a
  * failure), when it looked at another copy than the one now set, or when `now` asks for it.
  */
-export async function updateStatus(env: AppEnv, now = false): Promise<UpdateStatus> {
+export async function updateStatus(env: Platform, now = false): Promise<UpdateStatus> {
   const [stored, copy] = await Promise.all([readCheck(env), githubCopy(env)]);
   let check = stored;
   const copyKey = copy ? `${copy.repo}@${copy.branch}` : null;

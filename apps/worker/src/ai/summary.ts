@@ -2,7 +2,7 @@
 // bullets, made when someone asks. The route keeps the result in the mailbox
 // object until the conversation changes.
 
-import type { AppEnv } from "../env";
+import type { Platform } from "../platform";
 import { askWriter, cleanText, emailBlock, newText, readerLine, shorten, type Reader, type WriterMessage } from "./write";
 
 /** The most text of the conversation the model reads, about 8,000 tokens; the newest messages are kept. */
@@ -59,7 +59,7 @@ export function readSummary(answer: Record<string, unknown>): string[] | null {
  * messages they cover, or null when the model gave no usable answer.
  */
 export async function summarize(
-  env: Pick<AppEnv, "AI">,
+  env: Pick<Platform, "ai">,
   messages: WriterMessage[],
   reader: Reader,
   signal?: AbortSignal,

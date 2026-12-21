@@ -2,7 +2,7 @@
 // bytes to R2. Used for incoming mail, imports, drafts and Sent copies.
 
 import type { EmailAddress } from "@flaremail/api";
-import { mailboxStub, type AppEnv } from "../env";
+import type { Platform } from "../platform";
 import { randomId } from "../lib/crypto";
 import type { IndexFields, SearchFields } from "../mailbox/types";
 import { extractText } from "./content";
@@ -65,9 +65,9 @@ function newObjectKey(mailboxId: string): string {
   return `mailboxes/${mailboxId}/${randomId("obj", 24)}`;
 }
 
-export async function putRaw(env: AppEnv, mailboxId: string, raw: Uint8Array): Promise<string> {
+export async function putRaw(env: Platform, mailboxId: string, raw: Uint8Array): Promise<string> {
   const key = newObjectKey(mailboxId);
-  await env.MESSAGES.put(key, raw, { httpMetadata: { contentType: "message/rfc822" } });
+  await env.files.put(key, raw, "message/rfc822");
   return key;
 }
 
@@ -79,15 +79,15 @@ export async function putRaw(env: AppEnv, mailboxId: string, raw: Uint8Array): P
  * stay. When the mailbox cannot be asked, every object stays, and the daily
  * sweep deletes those that no message points at.
  */
-export async function deleteUnreferenced(env: AppEnv, mailboxId: string, keys: string[]): Promise<void> {
+export async function deleteUnreferenced(env: Platform, mailboxId: string, keys: string[]): Promise<void> {
   if (keys.length === 0) return;
   let referenced: Set<string>;
   try {
-    referenced = new Set(await mailboxStub(env, mailboxId).referencedKeys(keys));
+    referenced = new Set(await env.mailboxes.get(mailboxId).referencedKeys(keys));
   } catch (err) {
     console.warn("Could not ask the mailbox which objects it uses; the daily sweep deletes the unused ones", err);
     return;
   }
   const unused = keys.filter((key) => !referenced.has(key));
-  if (unused.length) await env.MESSAGES.delete(unused);
+  if (unused.length) await env.files.delete(unused);
 }

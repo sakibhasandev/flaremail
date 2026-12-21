@@ -3,13 +3,14 @@
 
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
-import type { AppEnv } from "../src/env";
+import type { Bindings } from "../src/cloudflare/bindings";
 import type { DomainRow } from "../src/directory/directory";
 import { invalidateConfig } from "../src/config";
 import { checkDomain, runDomainSetup } from "../src/cloudflare/setup";
+import { cloudflarePlatform } from "../src/cloudflare/platform";
 import { cfError, ok, stubCloudflare, type CloudflareCall } from "./helpers";
 
-const withToken = { ...(env as unknown as AppEnv), FLAREMAIL_CF_API_TOKEN: "cf-token", CF_ACCOUNT_ID: "acc_1" };
+const withToken = { ...(env as unknown as Bindings), FLAREMAIL_CF_API_TOKEN: "cf-token", CF_ACCOUNT_ID: "acc_1" };
 const calls: CloudflareCall[] = [];
 
 interface Subscription {
@@ -165,21 +166,21 @@ const routingCall = () => calls.filter((c) => c.method === "POST" && c.path === 
 
 describe("domain setup", () => {
   it("turns Email Routing on for the zone's own domain without naming it", async () => {
-    const out = await runDomainSetup(withToken, domain("example.com"));
+    const out = await runDomainSetup(cloudflarePlatform(withToken), domain("example.com"));
     expect(out.setup.find((s) => s.step === "enable_routing")).toMatchObject({ status: "done" });
     expect(routingCall()?.body).toEqual({});
     expect(out.status).toBe("active");
   });
 
   it("names a subdomain when turning Email Routing on for it", async () => {
-    const out = await runDomainSetup(withToken, domain("mail.example.com"));
+    const out = await runDomainSetup(cloudflarePlatform(withToken), domain("mail.example.com"));
     expect(out.setup.find((s) => s.step === "enable_routing")).toMatchObject({ status: "done" });
     expect(routingCall()?.body).toEqual({ name: "mail.example.com" });
   });
 
   it("says when no Worker has the name it routes mail to, and how to fix it", async () => {
     invalidateConfig();
-    const out = await runDomainSetup({ ...withToken, WORKER_NAME: "renamed" }, domain("example.com"));
+    const out = await runDomainSetup(cloudflarePlatform({ ...withToken, WORKER_NAME: "renamed" }), domain("example.com"));
     invalidateConfig();
     const rule = out.setup.find((s) => s.step === "routing_rule");
     expect(rule?.status).toBe("failed");
@@ -204,7 +205,7 @@ describe("routing rules from before flaremail", () => {
   it("deletes the domain's rules that send its mail anywhere but this Worker, and says which", async () => {
     rules = zoneRules();
     calls.length = 0;
-    const out = await runDomainSetup(withToken, domain("example.com"));
+    const out = await runDomainSetup(cloudflarePlatform(withToken), domain("example.com"));
     expect(deleted()).toEqual(["rule_fwd", "rule_drop", "rule_other"]);
     expect(out.setup.find((s) => s.step === "remove_old_rules")).toEqual({
       step: "remove_old_rules",
@@ -223,7 +224,7 @@ describe("routing rules from before flaremail", () => {
   it("deletes only a subdomain's own rules when setting the subdomain up", async () => {
     rules = zoneRules();
     calls.length = 0;
-    const out = await runDomainSetup(withToken, domain("mail.example.com"));
+    const out = await runDomainSetup(cloudflarePlatform(withToken), domain("mail.example.com"));
     expect(deleted()).toEqual(["rule_sub"]);
     expect(out.setup.find((s) => s.step === "remove_old_rules")?.status).toBe("done");
   });
@@ -231,7 +232,7 @@ describe("routing rules from before flaremail", () => {
   it("says when there were none", async () => {
     rules = [rule("rule_ours", "team@example.com", { type: "worker", value: ["flaremail"] })];
     calls.length = 0;
-    const out = await runDomainSetup(withToken, domain("example.com"));
+    const out = await runDomainSetup(cloudflarePlatform(withToken), domain("example.com"));
     expect(deleted()).toEqual([]);
     expect(out.setup.find((s) => s.step === "remove_old_rules")).toMatchObject({ status: "done", detail: "There were none." });
   });
@@ -242,7 +243,7 @@ describe("routing rules from before flaremail", () => {
       rule("rule_fwd", "info@example.com", { type: "forward", value: ["me@gmail.test"] }),
     ];
     calls.length = 0;
-    const out = await runDomainSetup(withToken, domain("example.com"));
+    const out = await runDomainSetup(cloudflarePlatform(withToken), domain("example.com"));
     const step = out.setup.find((s) => s.step === "remove_old_rules");
     expect(step?.status).toBe("failed");
     expect(step?.detail).toContain("Removed info@example.com → me@gmail.test.");
@@ -254,7 +255,7 @@ describe("routing rules from before flaremail", () => {
     rules = zoneRules();
     calls.length = 0;
     invalidateConfig();
-    const out = await runDomainSetup({ ...withToken, WORKER_NAME: "renamed" }, domain("example.com"));
+    const out = await runDomainSetup(cloudflarePlatform({ ...withToken, WORKER_NAME: "renamed" }), domain("example.com"));
     invalidateConfig();
     expect(out.setup.find((s) => s.step === "routing_rule")?.status).toBe("failed");
     expect(deleted()).toEqual([]);
@@ -262,7 +263,7 @@ describe("routing rules from before flaremail", () => {
 
   it("lists them in the check before setup", async () => {
     rules = zoneRules();
-    const check = await checkDomain(withToken, "example.com");
+    const check = await checkDomain(cloudflarePlatform(withToken), "example.com");
     const warning = check.warnings.find((w) => w.startsWith("Email Routing sends some of example.com's mail elsewhere"));
     expect(warning).toContain("Info@Example.com → me@gmail.test");
     expect(warning).not.toContain("team@example.com");
@@ -276,7 +277,7 @@ describe("delivery events subscription", () => {
     calls.filter((c) => c.method === method && c.path.startsWith("/accounts/acc_1/event_subscriptions/subscriptions"));
   const run = async () => {
     calls.length = 0;
-    const out = await runDomainSetup(withToken, domain("example.com"));
+    const out = await runDomainSetup(cloudflarePlatform(withToken), domain("example.com"));
     return out.setup.find((s) => s.step === "event_subscription");
   };
 

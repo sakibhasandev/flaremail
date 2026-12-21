@@ -4,7 +4,7 @@ import { and, asc, desc, eq, inArray, lt, notInArray, or, sql, type SQL } from "
 import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import type { Address, ApiKey, AppPassword, ConnectedAgent, Domain, Mailbox, User, Webhook, WebhookEventType } from "@flaremail/api";
 import { aiSettings } from "../ai/settings";
-import type { Db } from "./db";
+import type { Db } from "../platform";
 import {
   addresses,
   addressTargets as addressTargetsTable,
