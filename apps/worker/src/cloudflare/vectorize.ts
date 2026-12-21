@@ -9,9 +9,9 @@
 // before succeeded, but the new index then answered as deleted, so every index gets a
 // name of its own.
 
-import type { VectorStore } from "../platform";
-import { randomId } from "../lib/crypto";
-import { badRequest } from "../lib/errors";
+import type { VectorStore } from "@flaremail/core/platform";
+import { randomId } from "@flaremail/core/lib/crypto";
+import { badRequest } from "@flaremail/core/lib/errors";
 import { accountId, cf, CloudflareApiError, cfRequest } from "./api";
 import type { CloudflarePlatform } from "./platform";
 import { isPermissionError } from "./web";

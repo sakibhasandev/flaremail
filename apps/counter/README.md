@@ -13,7 +13,7 @@ Content-Type: application/json
 {"version": "1.2.0"}
 ```
 
-The ID is a random UUID the deployment made for this ([apps/worker/src/install-count.ts](../worker/src/install-count.ts)). Nothing else is sent: no domains, addresses, names or mail. The request comes from the deployment's Worker, so the address it arrives from is Cloudflare's, not the owner's.
+The ID is a random UUID the deployment made for this ([packages/core/src/install-count.ts](../../packages/core/src/install-count.ts)). Nothing else is sent: no domains, addresses, names or mail. The request comes from the deployment's Worker, so the address it arrives from is Cloudflare's, not the owner's.
 
 When the owner turns counting off in **Admin → Overview → Install count**, the deployment sends `DELETE /v1/installs/<id>`, and the row is deleted.
 

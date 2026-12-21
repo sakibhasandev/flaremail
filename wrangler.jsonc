@@ -6,7 +6,7 @@
   "main": "apps/worker/src/index.ts",
   "compatibility_date": "2026-11-20",
   // Node.js APIs, for the Agents SDK and the AI SDK, which Ask your inbox uses
-  // (apps/worker/src/ai/assistant.ts).
+  // (packages/core/src/ai/assistant.ts).
   "compatibility_flags": ["nodejs_compat"],
   "upload_source_maps": true,
   "observability": { "enabled": true },
@@ -24,7 +24,10 @@
     "not_found_handling": "single-page-application"
   },
 
-  // Directory: domains, addresses, mailboxes, users and credentials.
+  // Directory: domains, addresses, mailboxes, users and credentials. Its schema is now
+  // packages/core/src/directory/schema.ts. Leave the lines of the entry as they are, the
+  // comment with the old path too: a copy the Deploy button made has its database's ID among
+  // them, and an update that changes a line next to it stops on a conflict.
   "d1_databases": [
     {
       "binding": "DB",
@@ -37,7 +40,7 @@
   // Raw messages, under mailboxes/<mailbox_id>/<object_id>.
   "r2_buckets": [{ "binding": "MESSAGES", "bucket_name": "flaremail-messages" }],
 
-  // Each Mailbox object applies its own migrations (apps/worker/migrations/mailbox),
+  // Each Mailbox object applies its own migrations (packages/core/migrations/mailbox),
   // which the Worker bundles as text, as it does the update workflow that Admin
   // adds to a copy (github/workflows/update.yml).
   "rules": [{ "type": "Text", "globs": ["**/*.sql", "**/*.yml"], "fallthrough": true }],
@@ -85,7 +88,7 @@
   // has none on. `pnpm dev` runs with it disabled (`--local`).
   "ai": { "binding": "AI" },
 
-  // AI agents' tool calls at /mcp, counted per agent key (apps/worker/src/mcp/server.ts,
+  // AI agents' tool calls at /mcp, counted per agent key (packages/core/src/mcp/server.ts,
   // TOOL_CALLS_PER_MINUTE). The namespace is any number not used by another rate limiter
   // in the account.
   "ratelimits": [{ "name": "MCP_RATE_LIMIT", "namespace_id": "4718", "simple": { "limit": 60, "period": 60 } }],

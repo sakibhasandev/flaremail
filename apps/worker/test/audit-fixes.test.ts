@@ -10,11 +10,11 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { BatchResult, CreateApiKeyResponse, Folder, Mailbox, MessageSummary, Page, SenderRule } from "@flaremail/api";
 import type { Bindings } from "../src/cloudflare/bindings";
-import type { AiModels } from "../src/platform";
-import { findDetails } from "../src/ai/details";
-import { getMailbox } from "../src/directory/directory";
-import { byteRange } from "../src/http/routes/mail";
-import { handleEventsBatch, type EventsMessage } from "../src/queues/events";
+import type { AiModels } from "@flaremail/core/platform";
+import { findDetails } from "@flaremail/core/ai/details";
+import { getMailbox } from "@flaremail/core/directory/directory";
+import { byteRange } from "@flaremail/core/http/routes/mail";
+import { handleEventsBatch, type EventsMessage } from "@flaremail/core/queues/events";
 import { cloudflarePlatform } from "../src/cloudflare/platform";
 import { aliceMailbox, API, deliver, fetchApp, json, textMessage, web, WEB, platform } from "./helpers";
 

@@ -1,8 +1,8 @@
 // The flaremail-email-events queue: Email Sending reports what happened to each sent message.
 
-import type { DeliveryReport, JobMessage, Platform } from "../platform";
-import { handleDeliveryReport } from "../engine";
-import { retryDelay } from "../queues/events";
+import type { DeliveryReport, JobMessage, Platform } from "@flaremail/core/platform";
+import { handleDeliveryReport } from "@flaremail/core/engine";
+import { retryDelay } from "@flaremail/core/queues/events";
 
 /** The shape Email Sending publishes (event schema version 1). */
 export interface SendingEvent {

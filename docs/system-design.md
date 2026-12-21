@@ -67,7 +67,7 @@ Non-goals:
 | Access         | Cloudflare Zero Trust                         | Signs people in to the web inbox. flaremail keeps no passwords.                                                             |
 | Proxy          | A Docker container on a server the owner runs | Translates IMAP, POP3 and SMTP into HTTP API calls. Stores nothing.                                                         |
 
-Only one part of the Worker's code knows that it runs on Cloudflare. The rest reaches storage, queues, sending, sign-in, AI and the mailbox objects through a set of interfaces, the platform (`apps/worker/src/platform`), and `apps/worker/src/cloudflare` implements them with the services above. Cloudflare is the only platform flaremail ships with, and this document describes flaremail as it runs there. The separation keeps another one possible, such as a server of the owner's own, without a second copy of the mail logic. The tests run flaremail on a small second platform, in Node with SQLite in memory, to keep the separation real.
+Only one part of the Worker's code knows that it runs on Cloudflare. The rest is a package of its own, `packages/core`, and reaches storage, queues, sending, sign-in, AI and the mailbox objects through a set of interfaces, the platform (`packages/core/src/platform`). `apps/worker/src/cloudflare` implements them with the services above. Cloudflare is the only platform flaremail ships with, and this document describes flaremail as it runs there. The separation keeps another one possible, such as a server of the owner's own, without a second copy of the mail logic. The tests run flaremail on a small second platform, in Node with SQLite in memory, to keep the separation real.
 
 The one-click deploy creates the Worker and its storage. The owner then gives the Worker its two hostnames and puts Access in front of the web inbox ([section 10.2](#102-first-run-setup)). A deployment works without the proxy. It is needed only for mail apps.
 
@@ -86,7 +86,7 @@ The one-click deploy creates the Worker and its storage. The owner then gives th
 
 ### 4.2 Directory (D1)
 
-The directory is a single D1 database. It is small, and it is read far more often than it is written. The Worker reads and writes it with [Drizzle ORM](https://orm.drizzle.team), from the schema in `apps/worker/src/directory/schema.ts`; drizzle-kit writes its migrations to `apps/worker/migrations/directory`, and the deploy script applies them with Wrangler.
+The directory is a single D1 database. It is small, and it is read far more often than it is written. The Worker reads and writes it with [Drizzle ORM](https://orm.drizzle.team), from the schema in `packages/core/src/directory/schema.ts`; drizzle-kit writes its migrations to `apps/worker/migrations/directory`, and the deploy script applies them with Wrangler.
 
 | Table             | Main columns                                                          | Notes                                                                              |
 | ----------------- | --------------------------------------------------------------------- | ---------------------------------------------------------------------------------- |
@@ -134,7 +134,7 @@ Cloudflare's [agentic-inbox](https://github.com/cloudflare/agentic-inbox) refere
 
 **Headers and structure in the index.** The header block and the MIME structure of each message are extracted once, when the message is stored, and kept in the index. Listing or syncing a folder therefore never reads R2. R2 is read only when a client asks for a body or an attachment.
 
-**Schema changes.** The object uses Drizzle ORM too, with the schema in `apps/worker/src/mailbox/schema.ts`. drizzle-kit writes its migrations to `apps/worker/migrations/mailbox`, which the Worker bundles. Each object records the migrations it has applied and applies the rest the first time it runs after a new deploy. Drizzle cannot declare the FTS5 `search` table, so a hand-written migration creates it.
+**Schema changes.** The object uses Drizzle ORM too, with the schema in `packages/core/src/mailbox/schema.ts`. drizzle-kit writes its migrations to `packages/core/migrations/mailbox`, which the Worker bundles. Each object records the migrations it has applied and applies the rest the first time it runs after a new deploy. Drizzle cannot declare the FTS5 `search` table, so a hand-written migration creates it.
 
 ### 4.4 Message store (R2)
 
@@ -470,7 +470,7 @@ flaremail needs the Workers Paid plan. On the Free plan, Email Sending delivers 
 - **Getting the commit.** The button's copy is not a fork and carries none of flaremail's history, so GitHub's Sync fork and `git pull` cannot bring changes into it. The repository therefore carries a workflow, `.github/workflows/update.yml`. The button leaves `.github` out of its copy, so the repository carries the same file again at `github/workflows/update.yml`, which the button does copy, and `pnpm release` refuses to release while the two differ. The owner adds the workflow once: **Add the update workflow** in Admin opens GitHub's page for a new file in the copy (`/new/<branch>?filename=.github/workflows/update.yml&value=…`), filled in with the workflow the Worker bundles from `github/workflows/update.yml`, and the owner commits it there. GitHub lets only a person on its website, or a login allowed to change workflows, add a workflow file, and flaremail holds no GitHub credential. Running the update script from a clone also adds it, when the copy is on GitHub and has never had it. The Worker learns the copy's address from its build: the web build reads the checkout's `origin` remote and `WORKERS_CI_BRANCH`, and writes them to `github-copy.json` among the inbox's files. Cloudflare does not document the checkout's remote, so when the build found none, Admin asks the owner for the address. Once a day, or when the owner runs it, it fetches flaremail and runs flaremail's latest `scripts/update-from-upstream.sh`, so fixes to the script reach copies without changing the workflow. The script finds a merge base itself: the flaremail commit the last update took, recorded in that commit's `Flaremail-Upstream` trailer; the merge base, if the histories are shared; or, on a button copy's first update, the flaremail commit whose files differ least from the copy's first commit. A three-way merge from there keeps the owner's own changes, such as anything the button wrote into `wrangler.jsonc`, and the script pushes the result as one commit on top of the copy. When both sides changed the same lines it stops and names the files, and the owner runs the same script from a clone, which leaves the conflicts in the working tree to resolve. A workflow's token cannot change workflow files, so in GitHub Actions the script leaves `.github/workflows` as the copy has it, and warns when flaremail's differs. Copies on GitLab run the script from a clone.
 - **Copies take releases.** The update script takes the highest release tag, such as `v1.2.0`, and skips pre-releases, so a change on flaremail's `main` reaches copies within a day of being released, not of being merged. A copy can skip releases, so a migration must work on the data any earlier release left. `main` should still always deploy: a deployment from a clone, or an update with `UPSTREAM_REF=main`, takes it as it is.
 - **Proxy.** After a deploy that changed the proxy's source, **Update proxy** under Admin → Mail apps has the updater on the proxy's server rebuild it ([section 7.2](#72-setting-it-up)).
-- **Releases.** A release is a tag such as `v1.2.0`, made with `pnpm release 1.2.0` (`scripts/release.mjs`), which also sets `version` in the root `package.json` in the same commit. The Worker builds that version in (`apps/worker/src/version.ts`), so a deployment knows which release it runs even though a button copy has none of flaremail's tags.
+- **Releases.** A release is a tag such as `v1.2.0`, made with `pnpm release 1.2.0` (`scripts/release.mjs`), which also sets `version` in the root `package.json` in the same commit. The Worker builds that version in (`packages/core/src/version.ts`), so a deployment knows which release it runs even though a button copy has none of flaremail's tags.
 - **Telling the owner.** Once a day, from the cron, and when the owner opens Admin after a day without a check, the Worker reads the releases feed of flaremail's GitHub repository (`releases.atom`) and keeps the latest release in the directory's settings. The latest release is the highest tag such as `v1.2.0`, the one copies update to. The feed is a web page rather than GitHub's API, whose limit on unauthenticated calls is per IP address and so shared by every Worker behind the same Cloudflare addresses. Admin shows a notice while a newer release is out. The same check looks for the workflow in the copy: a request for the file's page on github.com, and, when that is not found, for the copy's own page, which tells a copy without the workflow from one GitHub does not show, such as a private one. A copy takes a release within a day, so when one is two days old and the deployment still runs an older version, the notice says that the copy has stopped updating itself: with **Add the update workflow** when the workflow is missing or cannot be seen, and otherwise that it was turned off or stopped on a conflict.
 
 ### 10.5 Backup and export
@@ -546,14 +546,16 @@ The repository is a pnpm and Turborepo workspace.
 
 ```text
 apps/
-  worker/   the Worker: email handler, HTTP API, mailbox object, import object,
-            queue consumers. src/platform says what flaremail needs from what runs it,
-            and src/cloudflare provides it
+  worker/   flaremail on Cloudflare: the Worker's entry, and in src/cloudflare what
+            packages/core needs from what runs it, the Durable Objects and setup
   web/      web inbox: React with TanStack Router and TanStack Query, built by Vite
             into apps/web/dist, which the Worker serves as static assets
   proxy/    IMAP, POP3 and SMTP proxy in Go, shipped as a Docker image
   counter/  the install counter that flaremail's maintainer runs; not part of a deployment
 packages/
+  core/     flaremail itself, whatever runs it: receiving, sending, the mailbox and
+            import objects, queue jobs, AI features and the HTTP API. src/platform says
+            what it needs from what runs it
   api/      API request and response types shared by the Worker and its clients
 docs/
   system-design.md
@@ -566,7 +568,7 @@ github/workflows/update.yml    the same file, which the Deploy button copies and
 wrangler.jsonc   the Worker's configuration
 ```
 
-The Deploy to Cloudflare button needs the directory it points at to be self-contained. The Worker's `wrangler.jsonc` therefore sits at the repository root, and the button points at the root: the whole workspace is the self-contained directory. Its `deploy` script builds the web inbox, applies D1 migrations and deploys, and Wrangler bundles `packages/api` into the Worker. Whether Workers Builds installs a pnpm workspace this way is still part of open question 6.
+The Deploy to Cloudflare button needs the directory it points at to be self-contained. The Worker's `wrangler.jsonc` therefore sits at the repository root, and the button points at the root: the whole workspace is the self-contained directory. Its `deploy` script builds the web inbox, applies D1 migrations and deploys, and Wrangler bundles `packages/core` and `packages/api` into the Worker. Whether Workers Builds installs a pnpm workspace this way is still part of open question 6.
 
 ## References
 

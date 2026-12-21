@@ -2,7 +2,7 @@
 // how the text, the HTML and attachments nest.
 
 import { describe, expect, it } from "vitest";
-import { composeMessage, type ComposeAttachment, type ComposeInput } from "../src/mail/compose";
+import { composeMessage, type ComposeAttachment, type ComposeInput } from "@flaremail/core/mail/compose";
 
 const HEAD = [
   "From: Alice <alice@example.com>",

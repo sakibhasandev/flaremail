@@ -5,9 +5,9 @@
 import { describe, expect, it } from "vitest";
 import type { OnboardingStatus } from "@flaremail/api";
 import { api, json, web, platform } from "./helpers";
-import { invalidateConfig, SETTING } from "../src/config";
-import { removeSetting } from "../src/directory/directory";
-import { users } from "../src/directory/schema";
+import { invalidateConfig, SETTING } from "@flaremail/core/config";
+import { removeSetting } from "@flaremail/core/directory/directory";
+import { users } from "@flaremail/core/directory/schema";
 
 describe("setup state", () => {
   it("never asks for the token on the web hostname, and the owner's sign-in closes setup", async () => {

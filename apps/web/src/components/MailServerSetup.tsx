@@ -1,7 +1,7 @@
 // Setting up the proxy for mail apps, in three steps: point a name at the
 // owner's server (flaremail adds the DNS record), run the install command
 // there, and test it the way a mail app reaches it. Used by setup's Mail apps
-// page and by Admin → Mail apps. See apps/worker/src/http/routes/proxy.ts.
+// page and by Admin → Mail apps. See packages/core/src/http/routes/proxy.ts.
 
 import type { ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient, type UseMutationResult } from "@tanstack/react-query";

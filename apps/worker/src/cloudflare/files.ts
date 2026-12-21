@@ -1,6 +1,6 @@
 // Raw messages in R2.
 
-import type { FileStore } from "../platform";
+import type { FileStore } from "@flaremail/core/platform";
 import type { Bindings } from "./bindings";
 
 /** The most keys R2 deletes in one call. */

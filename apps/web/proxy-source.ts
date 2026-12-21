@@ -1,13 +1,13 @@
 // Packs the proxy's source (apps/proxy) into the web build as
 // proxy/source.tar.gz. The Worker serves it beside the proxy's install script,
 // which builds the proxy's Docker image from it on the owner's server
-// (apps/worker/src/proxy/install.ts). So installing the proxy needs neither a
+// (packages/core/src/proxy/install.ts). So installing the proxy needs neither a
 // copy of the repository nor a published image, and the proxy always matches
 // the Worker it was deployed with.
 //
 // It also writes proxy/version.txt: the version of that source, which the
 // Worker compares with the version the running proxy reports, to offer an
-// update (apps/worker/src/proxy/update.ts).
+// update (packages/core/src/proxy/update.ts).
 
 import { createHash } from "node:crypto";
 import { readdirSync, readFileSync, statSync } from "node:fs";

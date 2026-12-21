@@ -1,7 +1,7 @@
 // The tables in each Mailbox object's own SQLite database. The full-text
 // index, `search`, is an FTS5 virtual table, which Drizzle cannot declare: a
 // hand-written migration creates it, and `search.ts` describes it for queries.
-// `pnpm --filter @flaremail/worker db:generate` writes a migration to
+// `pnpm --filter @flaremail/core db:generate` writes a migration to
 // migrations/mailbox after a change here; each mailbox applies it when it
 // next runs.
 

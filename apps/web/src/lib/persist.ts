@@ -5,7 +5,7 @@
 // page of each list, and the messages opened last. Never credentials, admin lists or searches.
 //
 // Each person's copy is kept under the tag the Worker names them by in the page it serves
-// (personTag in apps/worker/src/http/app.ts). Opening the inbox as someone else deletes the other
+// (personTag in packages/core/src/http/app.ts). Opening the inbox as someone else deletes the other
 // copies without showing them. Signing out deletes it, and so does turning it off in Settings.
 
 import type { DehydratedState, QueryClient, QueryKey } from "@tanstack/react-query";

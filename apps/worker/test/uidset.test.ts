@@ -1,7 +1,7 @@
 // UID sets: ranges written either way round, `*`, white space and malformed sets.
 
 import { describe, expect, it } from "vitest";
-import { parseUidSet } from "../src/lib/uidset";
+import { parseUidSet } from "@flaremail/core/lib/uidset";
 
 describe("UID set parsing", () => {
   it("orders each range and stands `*` for the largest UID", () => {

@@ -1,12 +1,12 @@
 // What flaremail needs from whatever runs it: storage, a job queue, sending mail, AI, the web
-// inbox's files and outbound sockets. Everything outside platform/ and cloudflare/ reaches the
+// inbox's files and outbound sockets. Everything else in this package reaches the
 // world through a Platform, passed around as `env` (and as `c.env` in the HTTP app), never
 // through a Cloudflare binding or a server's own API.
 //
-// cloudflare/platform.ts builds one from a Worker's bindings. A platform for a server of one's
-// own would build the same services from, say, SQLite files, a directory on disk and an SMTP
-// relay, and call the entry points in engine.ts from its HTTP server, its mail server, its job
-// runner and a daily timer.
+// apps/worker/src/cloudflare/platform.ts builds one from a Worker's bindings. A platform for a
+// server of one's own would build the same services from, say, SQLite files, a directory on disk
+// and an SMTP relay, and call the entry points in engine.ts from its HTTP server, its mail
+// server, its job runner and a daily timer.
 //
 // This file names no Cloudflare type, so it says what a service must do without saying how.
 

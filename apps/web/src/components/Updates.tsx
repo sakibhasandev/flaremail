@@ -1,7 +1,7 @@
 // New flaremail releases and the workflow that keeps the owner's copy up to
 // date, for the owner: the notice at the top of every Admin page when a
 // release is out, and the Updates section of Admin → Overview. The Worker
-// reads the latest release from GitHub once a day (apps/worker/src/updates.ts).
+// reads the latest release from GitHub once a day (packages/core/src/updates.ts).
 //
 // The Deploy to Cloudflare button leaves the Update flaremail workflow out of
 // the copy it makes, so a copy cannot update itself until the owner adds it.

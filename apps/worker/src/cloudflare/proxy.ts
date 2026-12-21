@@ -4,10 +4,10 @@
 // and the proxy needs the name to reach it for its Let's Encrypt certificate.
 
 import type { ProxyHostnameCheck } from "@flaremail/api";
-import { getConfig } from "../config";
-import { badRequest } from "../lib/errors";
-import { canonicalIpv6, isIpv4, privateIpv4, privateIpv6 } from "../lib/ip";
-import type { ProxyDns, ProxyServer } from "../platform";
+import { getConfig } from "@flaremail/core/config";
+import { badRequest } from "@flaremail/core/lib/errors";
+import { canonicalIpv6, isIpv4, privateIpv4, privateIpv6 } from "@flaremail/core/lib/ip";
+import type { ProxyDns, ProxyServer } from "@flaremail/core/platform";
 import { cf, findZone, hasApiToken, workerName, type Zone } from "./api";
 import type { CloudflarePlatform } from "./platform";
 import { hostnameZone, requireAccount } from "./web";

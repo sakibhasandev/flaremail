@@ -6,11 +6,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { inArray } from "drizzle-orm";
 import type { UpdateStatus } from "@flaremail/api";
-import { SETTING } from "../src/config";
-import { getSetting, setSetting } from "../src/directory/directory";
-import { settings } from "../src/directory/schema";
-import { checkForUpdates, compareVersions, latestInFeed, parseCopy, RELEASES_FEED, updateWorkflow, WORKFLOW_PATH } from "../src/updates";
-import { VERSION } from "../src/version";
+import { SETTING } from "@flaremail/core/config";
+import { getSetting, setSetting } from "@flaremail/core/directory/directory";
+import { settings } from "@flaremail/core/directory/schema";
+import { checkForUpdates, compareVersions, latestInFeed, parseCopy, RELEASES_FEED, updateWorkflow, WORKFLOW_PATH } from "@flaremail/core/updates";
+import { VERSION } from "@flaremail/core/version";
 import { json, web, platform } from "./helpers";
 
 const status = () => json<UpdateStatus>(web("/v1/updates"));

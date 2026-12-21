@@ -6,7 +6,7 @@ import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import type { Bindings } from "../src/cloudflare/bindings";
 import { accountId } from "../src/cloudflare/api";
-import { invalidateConfig } from "../src/config";
+import { invalidateConfig } from "@flaremail/core/config";
 import { cloudflarePlatform } from "../src/cloudflare/platform";
 
 const deployedWith = (id: string): Bindings => {

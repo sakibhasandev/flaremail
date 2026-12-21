@@ -20,26 +20,23 @@
   },
   "overrides": [
     {
-      // flaremail's own code reaches the host through a Platform (apps/worker/src/platform/index.ts),
-      // so that it can run on another one. Only the Worker's entry and cloudflare/ know Cloudflare.
-      "files": ["apps/worker/src/**/*.ts", "apps/worker/test/node/**/*.ts"],
+      // flaremail's own code reaches the host through a Platform (packages/core/src/platform/index.ts),
+      // so that it can run on another one. The package has none of Cloudflare's types, but Drizzle's
+      // drivers for D1 and Durable Objects come with Drizzle, so type checking alone lets them in.
+      "files": ["packages/core/**/*.ts"],
       "rules": {
         "no-restricted-imports": [
           "error",
           {
             "patterns": [
               {
-                "group": ["cloudflare:*", "**/cloudflare/**", "drizzle-orm/d1", "drizzle-orm/durable-sqlite", "drizzle-orm/durable-sqlite/**"],
-                "message": "Only src/cloudflare/ and src/index.ts may use Cloudflare. Add what you need to the Platform (src/platform/index.ts) instead."
+                "group": ["cloudflare:*", "**/apps/worker/**", "drizzle-orm/d1", "drizzle-orm/durable-sqlite", "drizzle-orm/durable-sqlite/**"],
+                "message": "Only apps/worker may use Cloudflare. Add what you need to the Platform (packages/core/src/platform/index.ts) instead."
               }
             ]
           }
         ]
       }
-    },
-    {
-      "files": ["apps/worker/src/cloudflare/**/*.ts", "apps/worker/src/index.ts"],
-      "rules": { "no-restricted-imports": "off" }
     }
   ],
   "ignorePatterns": ["**/dist/**", "**/routeTree.gen.ts", "**/worker-configuration.d.ts", "apps/proxy/**"]

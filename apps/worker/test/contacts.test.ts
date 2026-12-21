@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import { contactMatches, type AppendResult, type Contact, type Mailbox, type Page } from "@flaremail/api";
-import { addSighting, contactSightings } from "../src/mailbox/contacts";
+import { addSighting, contactSightings } from "@flaremail/core/mailbox/contacts";
 import { aliceMailbox, deliver, json, mime, textMessage, web, WEB } from "./helpers";
 
 describe("matching what was typed", () => {

@@ -2,7 +2,7 @@
 // results, and in a message opened from them.
 //
 // The words match as the server's search matches them (buildFtsQuery in
-// apps/worker/src/mailbox/mailbox.ts): each word matches the start of a word,
+// packages/core/src/mailbox/mailbox.ts): each word matches the start of a word,
 // ignoring case and accents, and a quoted phrase matches its words in order.
 // `from:`, `to:`, `cc:`, `subject:` and `body:` mark only their part of a
 // message; `in:`, `label:`, `is:` and `category:` narrow a search and mark

@@ -1,8 +1,8 @@
 // A small client for the Cloudflare REST API, used for domain setup and for
 // sending raw MIME to several recipients in one call.
 
-import { saveSettings } from "../config";
-import { ApiError, notConfigured } from "../lib/errors";
+import { saveSettings } from "@flaremail/core/config";
+import { ApiError, notConfigured } from "@flaremail/core/lib/errors";
 import { CF_SETTING, cloudflareConfig } from "./config";
 import type { CloudflarePlatform } from "./platform";
 

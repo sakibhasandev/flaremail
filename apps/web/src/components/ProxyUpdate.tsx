@@ -1,7 +1,7 @@
 // Which version of the proxy for mail apps runs, with a button that updates it,
 // on Admin → Mail apps. Pressing Update asks the updater that the install
 // command left on the server to rebuild the proxy from this deployment's
-// source; it asks flaremail once a minute. See apps/worker/src/proxy/update.ts.
+// source; it asks flaremail once a minute. See packages/core/src/proxy/update.ts.
 
 import { useEffect, useState, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

@@ -1,13 +1,13 @@
 // flaremail on a platform that is not Cloudflare (platform.ts), in plain Node: setup, receiving,
 // reading, search, sending, delivery reports, live updates, imports and deleting a mailbox. The
-// behaviour itself is tested in the Workers runtime (test/*.test.ts); this is about it needing
+// behaviour itself is tested in the Workers runtime (apps/worker/test); this is about it needing
 // nothing that a Platform does not give.
 
 import { Hono } from "hono";
 import { beforeAll, describe, expect, it, vi } from "vitest";
 import type { Contact, Folder, ImportJob, LiveEvent, Mailbox, Me, MessageSummary, OutboundMessage, Page, SendResult } from "@flaremail/api";
-import { createApp, dailyTasks, handleDeliveryReport, receiveEmail } from "../../src/engine";
-import { fakeImapServer, rawMessage } from "../fake-imap";
+import { createApp, dailyTasks, handleDeliveryReport, receiveEmail } from "../src/engine";
+import { fakeImapServer, rawMessage } from "./fake-imap";
 import { localPlatform, SIGNED_IN } from "./platform";
 
 const DAY = 24 * 60 * 60 * 1000;

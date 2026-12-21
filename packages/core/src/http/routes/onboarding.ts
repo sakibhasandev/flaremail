@@ -1,7 +1,7 @@
 // Onboarding's part that is the same on every host. Setting up what the host provides, such as
-// the web inbox's address and signing in, is the platform's own (cloudflare/routes.ts): where
-// setup stands (GET /onboarding), proving that the browser belongs to the person who deployed
-// (POST /onboarding/session), and finishing.
+// the web inbox's address and signing in, is the platform's own
+// (apps/worker/src/cloudflare/routes.ts): where setup stands (GET /onboarding), proving that the
+// browser belongs to the person who deployed (POST /onboarding/session), and finishing.
 
 import { Hono } from "hono";
 import { eq } from "drizzle-orm";

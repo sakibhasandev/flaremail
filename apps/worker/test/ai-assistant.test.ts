@@ -11,8 +11,8 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { AssistantConversation, AssistantConversationDetail, Mailbox, Page } from "@flaremail/api";
 import type { Bindings } from "../src/cloudflare/bindings";
-import { ASSISTANT } from "../src/ai/models";
-import { keptAnswer, LOOK_FIRST, MAX_STEPS } from "../src/ai/assistant";
+import { ASSISTANT } from "@flaremail/core/ai/models";
+import { keptAnswer, LOOK_FIRST, MAX_STEPS } from "@flaremail/core/ai/assistant";
 import { aliceMailbox, deliver, fetchApp, json, jsonBody, mime, web, WEB } from "./helpers";
 
 const appEnv = env as unknown as Bindings;

@@ -1,4 +1,4 @@
-import type { EventsMessage } from "../queues/events";
+import type { EventsMessage } from "@flaremail/core/queues/events";
 import type { MailboxObject, MailImportObject } from "./objects";
 
 /** The Worker's bindings (wrangler.jsonc), with the types that `wrangler types` cannot know. Only cloudflare/ and index.ts see them. */

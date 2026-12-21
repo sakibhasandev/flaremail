@@ -33,6 +33,13 @@
       ],
       "outputs": ["dist/**"]
     },
+    // Its tests make the directory's database from the migrations that apps/worker holds
+    // (packages/core/drizzle.directory.config.ts).
+    "@flaremail/core#test": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", "$TURBO_ROOT$/apps/worker/migrations/directory/**"],
+      "outputs": []
+    },
     "@flaremail/worker#test": {
       "dependsOn": ["^build", "@flaremail/web#build"],
       "outputs": []

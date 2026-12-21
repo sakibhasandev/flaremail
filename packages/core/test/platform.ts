@@ -10,11 +10,11 @@ import { BetterSQLiteSession } from "drizzle-orm/better-sqlite3/session";
 import { readMigrationFiles } from "drizzle-orm/migrator";
 import { BaseSQLiteDatabase, SQLiteSyncDialect } from "drizzle-orm/sqlite-core";
 import { drizzle } from "drizzle-orm/sqlite-proxy";
-import * as directorySchema from "../../src/directory/schema";
-import { handleJobs } from "../../src/engine";
-import { MailImport } from "../../src/import/job";
-import { ApiError } from "../../src/lib/errors";
-import { Mailbox } from "../../src/mailbox/mailbox";
+import * as directorySchema from "../src/directory/schema";
+import { handleJobs } from "../src/engine";
+import { MailImport } from "../src/import/job";
+import { ApiError } from "../src/lib/errors";
+import { Mailbox } from "../src/mailbox/mailbox";
 import type {
   Db,
   FileStore,
@@ -29,14 +29,16 @@ import type {
   ServerAddress,
   Timer,
   Transport,
-} from "../../src/platform";
-import type { EventsMessage } from "../../src/queues/events";
+} from "../src/platform";
+import type { EventsMessage } from "../src/queues/events";
 
 // ---------------------------------------------------------------- SQLite
 
-const migrations = (folder: string) => readMigrationFiles({ migrationsFolder: new URL(`../../migrations/${folder}`, import.meta.url).pathname });
+// The directory's are in apps/worker (drizzle.directory.config.ts says why).
+const MIGRATIONS = { directory: "../../../apps/worker/migrations/directory", mailbox: "../migrations/mailbox" };
+const migrations = (folder: keyof typeof MIGRATIONS) => readMigrationFiles({ migrationsFolder: new URL(MIGRATIONS[folder], import.meta.url).pathname });
 
-function openDatabase(folder: "directory" | "mailbox"): DatabaseSync {
+function openDatabase(folder: keyof typeof MIGRATIONS): DatabaseSync {
   const sqlite = new DatabaseSync(":memory:");
   for (const m of migrations(folder)) for (const statement of m.sql) sqlite.exec(statement);
   return sqlite;

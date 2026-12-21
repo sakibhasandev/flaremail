@@ -22,15 +22,15 @@ import type {
   TokenCheck,
   WebAddressRequest,
 } from "@flaremail/api";
-import { requireOwner } from "../auth/context";
-import { endSetupSession, hasSetupSession, startSetupSession } from "../auth/setup-session";
-import { getConfig, saveSettings, SETTING } from "../config";
-import { allDomainNames, firstOwner, getDomain } from "../directory/directory";
-import { requireSetup, userResponse } from "../http/routes/onboarding";
-import { readJson, requireString, type HonoEnv } from "../http/util";
-import { isValidDomain, normalizeDomain } from "../lib/address";
-import { badRequest, conflict } from "../lib/errors";
-import { clientBlock } from "../lib/ip";
+import { requireOwner } from "@flaremail/core/auth/context";
+import { endSetupSession, hasSetupSession, startSetupSession } from "@flaremail/core/auth/setup-session";
+import { getConfig, saveSettings, SETTING } from "@flaremail/core/config";
+import { allDomainNames, firstOwner, getDomain } from "@flaremail/core/directory/directory";
+import { requireSetup, userResponse } from "@flaremail/core/http/routes/onboarding";
+import { readJson, requireString, type HonoEnv } from "@flaremail/core/http/util";
+import { isValidDomain, normalizeDomain } from "@flaremail/core/lib/address";
+import { badRequest, conflict } from "@flaremail/core/lib/errors";
+import { clientBlock } from "@flaremail/core/lib/ip";
 import { accountId, cf, listZones, workerExists, type Account } from "./api";
 import { CF_SETTING, cloudflareConfig, normalizeTeamDomain } from "./config";
 import type { CloudflarePlatform } from "./platform";

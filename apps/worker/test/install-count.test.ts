@@ -3,10 +3,10 @@
 
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import type { InstallCountStatus } from "@flaremail/api";
-import { invalidateConfig, SETTING } from "../src/config";
-import { getSetting, removeSetting, setSetting } from "../src/directory/directory";
-import { COUNTER_URL, sendInstallCount, setInstallCount } from "../src/install-count";
-import { VERSION } from "../src/version";
+import { invalidateConfig, SETTING } from "@flaremail/core/config";
+import { getSetting, removeSetting, setSetting } from "@flaremail/core/directory/directory";
+import { COUNTER_URL, sendInstallCount, setInstallCount } from "@flaremail/core/install-count";
+import { VERSION } from "@flaremail/core/version";
 import { json, web, platform } from "./helpers";
 
 const status = () => json<InstallCountStatus>(web("/v1/install-count"));

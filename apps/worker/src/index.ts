@@ -1,12 +1,12 @@
 // The flaremail Worker: hands what Cloudflare calls it with to flaremail's entry points
-// (engine.ts), with Cloudflare's services as the platform (cloudflare/platform.ts).
+// (@flaremail/core/engine), with Cloudflare's services as the platform (cloudflare/platform.ts).
 
+import { dailyTasks, handleJobs, receiveEmail } from "@flaremail/core/engine";
+import type { EventsMessage } from "@flaremail/core/queues/events";
 import { app } from "./cloudflare/app";
 import type { Bindings } from "./cloudflare/bindings";
 import { cloudflarePlatform } from "./cloudflare/platform";
 import { handleSendingEventsBatch } from "./cloudflare/sending-events";
-import { dailyTasks, handleJobs, receiveEmail } from "./engine";
-import type { EventsMessage } from "./queues/events";
 
 export { MailboxObject as Mailbox, MailImportObject as MailImport } from "./cloudflare/objects";
 

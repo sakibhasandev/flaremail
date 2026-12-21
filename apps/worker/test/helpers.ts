@@ -3,9 +3,9 @@ import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test"
 import { env, exports } from "cloudflare:workers";
 import type { Mailbox, Me } from "@flaremail/api";
 import { app } from "../src/cloudflare/app";
-import { handleEmail } from "../src/mail/receive";
-import { invalidateConfig } from "../src/config";
-import type { IncomingEmail } from "../src/platform";
+import { handleEmail } from "@flaremail/core/mail/receive";
+import { invalidateConfig } from "@flaremail/core/config";
+import type { IncomingEmail } from "@flaremail/core/platform";
 import type { Bindings } from "../src/cloudflare/bindings";
 import { cloudflarePlatform } from "../src/cloudflare/platform";
 

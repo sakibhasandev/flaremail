@@ -2,7 +2,7 @@
 // campaign headers and odd From addresses.
 
 import { describe, expect, it } from "vitest";
-import { categorize } from "../src/mail/categories";
+import { categorize } from "@flaremail/core/mail/categories";
 
 const category = (headers: string[], from: string | null, subject = "Hi") =>
   categorize({ header: `${headers.join("\r\n")}\r\n\r\n`, from, subject });

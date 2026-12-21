@@ -1,6 +1,6 @@
 // Counting installs, so flaremail's maintainer knows how many people use it.
 //
-// Once a day (the cron in index.ts), a deployment that has finished setup
+// Once a day (engine.ts, dailyTasks), a deployment that has finished setup
 // tells flaremail's install counter (apps/counter) that it exists: a PUT to
 // COUNTER_URL/v1/installs/<id> with {"version": "1.2.0"}. The ID is a random
 // UUID made at the first send, and has nothing to do with the deployment's

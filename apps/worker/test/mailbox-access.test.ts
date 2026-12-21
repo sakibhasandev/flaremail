@@ -5,8 +5,8 @@
 
 import { beforeAll, describe, expect, it } from "vitest";
 import type { CreateAppPasswordResponse, Domain, Mailbox, Me, Permission, ScopeType, User } from "@flaremail/api";
-import { requireMailbox, type AuthContext, type MailboxNeed } from "../src/auth/context";
-import { getUser, type ApiKeyRow, type UserRow } from "../src/directory/directory";
+import { requireMailbox, type AuthContext, type MailboxNeed } from "@flaremail/core/auth/context";
+import { getUser, type ApiKeyRow, type UserRow } from "@flaremail/core/directory/directory";
 import { aliceMailbox, json, web, platform } from "./helpers";
 
 

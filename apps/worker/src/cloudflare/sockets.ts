@@ -1,7 +1,7 @@
 // Outbound TCP connections with Cloudflare's socket API.
 
 import { connect } from "cloudflare:sockets";
-import type { ServerAddress, Sockets, Transport } from "../platform";
+import type { ServerAddress, Sockets, Transport } from "@flaremail/core/platform";
 
 function transport(socket: Socket): Transport {
   const reader = socket.readable.getReader();

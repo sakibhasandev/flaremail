@@ -4,10 +4,10 @@
 // saved, so that order is what these tests pin.
 
 import { describe, expect, it } from "vitest";
-import { ImapClient, type FetchedMessage, type Transport } from "../src/import/imap";
-import { MailboxFull, runImport, summarize, windowAnswers, type ImportState, type RunDeps } from "../src/import/run";
-import type { ImportFolder } from "../src/mailbox/types";
-import { fakeImapServer, rawMessage, type FakeAccount, type FakeMessage } from "./fake-imap";
+import { ImapClient, type FetchedMessage, type Transport } from "@flaremail/core/import/imap";
+import { MailboxFull, runImport, summarize, windowAnswers, type ImportState, type RunDeps } from "@flaremail/core/import/run";
+import type { ImportFolder } from "@flaremail/core/mailbox/types";
+import { fakeImapServer, rawMessage, type FakeAccount, type FakeMessage } from "@flaremail/core/test/fake-imap";
 
 const dec = new TextDecoder();
 

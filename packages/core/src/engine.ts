@@ -1,7 +1,7 @@
 // flaremail's entry points, whatever runs it. A platform (platform/index.ts) calls them when
 // something happens: the Cloudflare Worker from its fetch, email, queue and scheduled handlers
-// (index.ts); a server of one's own would from its HTTP server, its mail server, its job runner
-// and a daily timer.
+// (apps/worker/src/index.ts); a server of one's own would from its HTTP server, its mail server,
+// its job runner and a daily timer.
 
 import { createApp } from "./http/app";
 import { sendInstallCount } from "./install-count";

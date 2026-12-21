@@ -4,7 +4,8 @@
 // Setup stores it in the directory's settings table. A variable that the host
 // sets (HostVars) takes precedence, so an owner can always override what setup
 // stored. The platform's own settings, such as Cloudflare's account and Access
-// application (cloudflare/config.ts), are in the same table and read with it.
+// application (apps/worker/src/cloudflare/config.ts), are in the same table and
+// read with it.
 
 import { DEFAULT_DEPLOYMENT_DEFAULTS, type DeploymentDefaults } from "@flaremail/api";
 import { aiSettings } from "./ai/settings";

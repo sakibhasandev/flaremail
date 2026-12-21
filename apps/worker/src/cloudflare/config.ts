@@ -7,7 +7,7 @@
 // there. A Worker variable that is set takes precedence, so an owner can recover sign-in from
 // the dashboard.
 
-import { getConfig, value } from "../config";
+import { getConfig, value } from "@flaremail/core/config";
 import type { CloudflarePlatform } from "./platform";
 
 /** What Cloudflare's part keeps in the directory's settings table (Platform.hostSettings). */

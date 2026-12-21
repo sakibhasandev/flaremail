@@ -3,9 +3,9 @@
 
 import { EmailMessage } from "cloudflare:email";
 import type { EmailAddress } from "@flaremail/api";
-import { ApiError, badRequest } from "../lib/errors";
-import { parseMessageIds } from "../mail/mime";
-import type { MailSender, OutgoingAttachment, OutgoingMessage, SentMime } from "../platform";
+import { ApiError, badRequest } from "@flaremail/core/lib/errors";
+import { parseMessageIds } from "@flaremail/core/mail/mime";
+import type { MailSender, OutgoingAttachment, OutgoingMessage, SentMime } from "@flaremail/core/platform";
 import { accountId, CloudflareApiError, hasApiToken, sendRawRest } from "./api";
 import type { CloudflarePlatform } from "./platform";
 

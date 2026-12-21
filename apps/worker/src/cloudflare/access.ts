@@ -3,10 +3,10 @@
 // Verifies the token that Access adds to requests for the web hostname. The Worker does not assume that Access is in front of it: a
 // request without a valid token is refused.
 
-import { base64UrlDecode } from "../lib/crypto";
-import { notConfigured, unauthorized } from "../lib/errors";
-import { getConfig } from "../config";
-import type { SignIn } from "../platform";
+import { base64UrlDecode } from "@flaremail/core/lib/crypto";
+import { notConfigured, unauthorized } from "@flaremail/core/lib/errors";
+import { getConfig } from "@flaremail/core/config";
+import type { SignIn } from "@flaremail/core/platform";
 import { cloudflareConfig, normalizeTeamDomain } from "./config";
 import type { CloudflarePlatform } from "./platform";
 import { syncAccessPolicy } from "./web";

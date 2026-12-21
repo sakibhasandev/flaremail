@@ -7,9 +7,9 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import type { CreateApiKeyResponse, Mailbox } from "@flaremail/api";
 import type { Bindings } from "../src/cloudflare/bindings";
-import { invalidateConfig } from "../src/config";
+import { invalidateConfig } from "@flaremail/core/config";
 import { aliceMailbox, API, fetchApp, json, WEB, web } from "./helpers";
-import { personTag } from "../src/http/app";
+import { personTag } from "@flaremail/core/http/app";
 
 const appEnv = env as unknown as Bindings;
 

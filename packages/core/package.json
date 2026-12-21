@@ -1,0 +1,34 @@
+{
+  "name": "@flaremail/core",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "flaremail itself, whatever runs it: receiving, sending, mailboxes, imports, AI features and the HTTP API, on the services a Platform gives it",
+  "exports": {
+    "./platform": "./src/platform/index.ts",
+    "./migrations/*": "./migrations/*",
+    "./test/fake-imap": "./test/fake-imap.ts",
+    "./*": "./src/*.ts"
+  },
+  "scripts": {
+    "check-types": "tsc --noEmit && tsc -p test/tsconfig.json",
+    "test": "vitest run",
+    "db:generate": "drizzle-kit generate --config drizzle.directory.config.ts && drizzle-kit generate --config drizzle.mailbox.config.ts",
+    "lint": "oxlint src test"
+  },
+  "dependencies": {
+    "@ai-sdk/provider": "^4.0.40",
+    "@flaremail/api": "workspace:*",
+    "ai": "^7.1.5",
+    "drizzle-orm": "^0.45.4",
+    "hono": "^4.13.23",
+    "postal-mime": "^4.2.1"
+  },
+  "devDependencies": {
+    "@types/node": "24.19.4",
+    "@vitest/coverage-istanbul": "5.1.2",
+    "drizzle-kit": "^0.31.11",
+    "typescript": "7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

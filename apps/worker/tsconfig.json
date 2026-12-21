@@ -10,12 +10,12 @@
     "noImplicitOverride": true,
     "isolatedModules": true,
     "verbatimModuleSyntax": true,
-    // src/version.ts reads the release from the root package.json.
+    // @flaremail/core reads the release from the root package.json (version.ts).
     "resolveJsonModule": true,
     "skipLibCheck": true,
     // drizzle-kit writes the Mailbox object's migration index as JavaScript.
     "allowJs": true,
     "noEmit": true
   },
-  "include": ["src", "worker-configuration.d.ts"]
+  "include": ["src", "worker-configuration.d.ts", "../../packages/core/src/text-modules.d.ts"]
 }

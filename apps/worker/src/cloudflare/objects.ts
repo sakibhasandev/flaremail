@@ -1,6 +1,6 @@
 // The Durable Objects: one per mailbox and one per import. Each only holds the object that does
-// the work (mailbox/mailbox.ts, import/job.ts) and gives it Cloudflare's storage, alarm and
-// WebSockets to run on.
+// the work (mailbox/mailbox.ts and import/job.ts in @flaremail/core) and gives it Cloudflare's
+// storage, alarm and WebSockets to run on.
 //
 // index.ts exports them under the names wrangler.jsonc gives them, `Mailbox` and `MailImport`.
 // A deployment's mailboxes are stored under those names, so they must not change.
@@ -8,10 +8,10 @@
 import { DurableObject } from "cloudflare:workers";
 import { drizzle, type DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
 import { migrate } from "drizzle-orm/durable-sqlite/migrator";
-import migrations from "../../migrations/mailbox/migrations.js";
-import { IMPORT_HOST_CALLS, MailImport } from "../import/job";
-import { Mailbox, MAILBOX_HOST_CALLS } from "../mailbox/mailbox";
-import type { LiveSockets, Timer } from "../platform";
+import migrations from "@flaremail/core/migrations/mailbox/migrations.js";
+import { IMPORT_HOST_CALLS, MailImport } from "@flaremail/core/import/job";
+import { Mailbox, MAILBOX_HOST_CALLS } from "@flaremail/core/mailbox/mailbox";
+import type { LiveSockets, Timer } from "@flaremail/core/platform";
 import type { Bindings } from "./bindings";
 import { cloudflarePlatform } from "./platform";
 

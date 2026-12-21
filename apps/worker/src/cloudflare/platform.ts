@@ -1,8 +1,8 @@
-// flaremail's services (platform/index.ts) from a Worker's bindings.
+// flaremail's services (@flaremail/core/platform) from a Worker's bindings.
 
 import { drizzle } from "drizzle-orm/d1";
-import * as directorySchema from "../directory/schema";
-import type { Db, HostStatus, Platform } from "../platform";
+import * as directorySchema from "@flaremail/core/directory/schema";
+import type { Db, HostStatus, Platform } from "@flaremail/core/platform";
 import { accessSignIn } from "./access";
 import { workersAi } from "./ai";
 import { accountId } from "./api";

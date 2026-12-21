@@ -12,11 +12,11 @@ import { createExecutionContext, createMessageBatch, getQueueResult, runInDurabl
 import { env } from "cloudflare:workers";
 import type { Mailbox, MessageSummary, Page, SearchIndexStatus } from "@flaremail/api";
 import type { Bindings } from "../src/cloudflare/bindings";
-import { SEARCH_EMBEDDER } from "../src/ai/models";
-import { closeEnough, documentText, indexMailbox, INDEX_BATCH, MEANING_FLOOR, meaningWords, queryText, readVectors } from "../src/ai/meaning";
-import { getMailbox } from "../src/directory/directory";
-import { invalidateConfig } from "../src/config";
-import { handleEventsBatch, type EventsMessage } from "../src/queues/events";
+import { SEARCH_EMBEDDER } from "@flaremail/core/ai/models";
+import { closeEnough, documentText, indexMailbox, INDEX_BATCH, MEANING_FLOOR, meaningWords, queryText, readVectors } from "@flaremail/core/ai/meaning";
+import { getMailbox } from "@flaremail/core/directory/directory";
+import { invalidateConfig } from "@flaremail/core/config";
+import { handleEventsBatch, type EventsMessage } from "@flaremail/core/queues/events";
 import { cloudflarePlatform } from "../src/cloudflare/platform";
 import { aliceMailbox, cfError, deliver, fetchApp, json, jsonBody, ok, stubCloudflare, textMessage, WEB, type CloudflareCall, platform } from "./helpers";
 

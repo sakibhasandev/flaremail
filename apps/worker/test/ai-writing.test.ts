@@ -12,10 +12,10 @@ import { runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { AssistResult, Mailbox, MessageSummary, Page, SuggestedReplies, ThreadSummary } from "@flaremail/api";
 import type { Bindings } from "../src/cloudflare/bindings";
-import { WRITER } from "../src/ai/models";
-import { readSummary, SUMMARY_TEXT_BUDGET, summaryInput } from "../src/ai/summary";
-import { emailBlock, newText, writerAnswer, type WriterMessage } from "../src/ai/write";
-import { readReplies } from "../src/ai/writing";
+import { WRITER } from "@flaremail/core/ai/models";
+import { readSummary, SUMMARY_TEXT_BUDGET, summaryInput } from "@flaremail/core/ai/summary";
+import { emailBlock, newText, writerAnswer, type WriterMessage } from "@flaremail/core/ai/write";
+import { readReplies } from "@flaremail/core/ai/writing";
 import { aliceMailbox, deliver, fetchApp, json, jsonBody, mime, web, WEB } from "./helpers";
 
 const appEnv = env as unknown as Bindings;

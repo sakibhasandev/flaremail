@@ -3,9 +3,9 @@
 // its settings and its delivery events.
 
 import type { DomainCheck, DomainSetupStep } from "@flaremail/api";
-import type { DomainOutcome, DomainServices } from "../platform";
-import type { DomainRow } from "../directory/directory";
-import { ApiError } from "../lib/errors";
+import type { DomainOutcome, DomainServices } from "@flaremail/core/platform";
+import type { DomainRow } from "@flaremail/core/directory/directory";
+import { ApiError } from "@flaremail/core/lib/errors";
 import { accountId, cf, CloudflareApiError, findZone, hasApiToken, withWorkerName, workerName, type Zone } from "./api";
 import type { CloudflarePlatform } from "./platform";
 

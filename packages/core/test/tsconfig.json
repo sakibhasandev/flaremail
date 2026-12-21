@@ -1,0 +1,8 @@
+{
+  // The platform for tests runs in Node.
+  "extends": "../tsconfig.json",
+  "compilerOptions": {
+    "types": ["node"]
+  },
+  "include": [".", "../src/text-modules.d.ts"]
+}

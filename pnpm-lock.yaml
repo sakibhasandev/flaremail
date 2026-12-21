@@ -300,6 +300,9 @@ importers:
       '@flaremail/api':
         specifier: workspace:*
         version: link:../../packages/api
+      '@flaremail/core':
+        specifier: workspace:*
+        version: link:../../packages/core
       agents:
         specifier: ^0.36.2
         version: 0.36.2(@ai-sdk/provider@4.0.40)(@ai-sdk/react@4.0.201(react@19.3.1)(zod@4.6.7))(@babel/core@8.1.7)(@babel/runtime@8.1.5)(@modelcontextprotocol/client@2.4.0)(ai@7.1.5(zod@4.6.7))(react@19.3.1)(rolldown@1.3.4)(vite@8.4.1(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(zod@4.6.7)
@@ -312,9 +315,6 @@ importers:
       hono:
         specifier: ^4.13.23
         version: 4.13.23
-      postal-mime:
-        specifier: ^4.2.1
-        version: 4.2.1
     devDependencies:
       '@cloudflare/vitest-plugin':
         specifier: ^1.10.4
@@ -325,9 +325,6 @@ importers:
       '@vitest/coverage-istanbul':
         specifier: 5.1.2
         version: 5.1.2(@types/node@24.19.4)(vite@8.4.1(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2)
-      drizzle-kit:
-        specifier: ^0.31.11
-        version: 0.31.11
       typescript:
         specifier: 7.0.2
         version: 7.0.2
@@ -343,6 +340,43 @@ importers:
       typescript:
         specifier: 7.0.2
         version: 7.0.2
+
+  packages/core:
+    dependencies:
+      '@ai-sdk/provider':
+        specifier: ^4.0.40
+        version: 4.0.40
+      '@flaremail/api':
+        specifier: workspace:*
+        version: link:../api
+      ai:
+        specifier: ^7.1.5
+        version: 7.1.5(zod@4.6.7)
+      drizzle-orm:
+        specifier: ^0.45.4
+        version: 0.45.4(@opentelemetry/api@1.10.0)
+      hono:
+        specifier: ^4.13.23
+        version: 4.13.23
+      postal-mime:
+        specifier: ^4.2.1
+        version: 4.2.1
+    devDependencies:
+      '@types/node':
+        specifier: 24.19.4
+        version: 24.19.4
+      '@vitest/coverage-istanbul':
+        specifier: 5.1.2
+        version: 5.1.2(@types/node@24.19.4)(vite@8.4.1(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2)
+      drizzle-kit:
+        specifier: ^0.31.11
+        version: 0.31.11
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+      vitest:
+        specifier: ^5.1.2
+        version: 5.1.2(@opentelemetry/api@1.10.0)(@types/node@24.19.4)(@vitest/coverage-istanbul@5.1.2)(vite@8.4.1(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))
 
 packages:
 

@@ -1,15 +1,15 @@
 // Pure functions: MIME parsing, UID sets, search queries, addresses, junk checks.
 
 import { describe, expect, it } from "vitest";
-import { buildEnvelope, decodeWords, parseAddressList, parseHeaderFields, parseMessage } from "../src/mail/mime";
-import { junkFromAuthResults, readAuthResults } from "../src/mail/auth-results";
-import { categorize } from "../src/mail/categories";
-import { findUnsubscribe, parseMailto } from "../src/mail/unsubscribe";
-import { composeMessage, encodeHeaderText } from "../src/mail/compose";
-import { makeSnippet } from "../src/mail/content";
-import { formatUidSet, inRanges, parseUidSet } from "../src/lib/uidset";
-import { deliveryAddress, normalizeAddress } from "../src/lib/address";
-import { buildFtsQuery, parseSearchQuery, threadSubject, timeRange } from "../src/mailbox/mailbox";
+import { buildEnvelope, decodeWords, parseAddressList, parseHeaderFields, parseMessage } from "@flaremail/core/mail/mime";
+import { junkFromAuthResults, readAuthResults } from "@flaremail/core/mail/auth-results";
+import { categorize } from "@flaremail/core/mail/categories";
+import { findUnsubscribe, parseMailto } from "@flaremail/core/mail/unsubscribe";
+import { composeMessage, encodeHeaderText } from "@flaremail/core/mail/compose";
+import { makeSnippet } from "@flaremail/core/mail/content";
+import { formatUidSet, inRanges, parseUidSet } from "@flaremail/core/lib/uidset";
+import { deliveryAddress, normalizeAddress } from "@flaremail/core/lib/address";
+import { buildFtsQuery, parseSearchQuery, threadSubject, timeRange } from "@flaremail/core/mailbox/mailbox";
 import { mime } from "./helpers";
 
 const text = (buf: Uint8Array, start: number, end: number) => new TextDecoder().decode(buf.subarray(start, end));

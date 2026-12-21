@@ -3,7 +3,7 @@
 
 import { describe, expect, it } from "vitest";
 import type { MimePart } from "@flaremail/api";
-import { parseAddressList, parseDate, parseMessage, splitMultipart } from "../src/mail/mime";
+import { parseAddressList, parseDate, parseMessage, splitMultipart } from "@flaremail/core/mail/mime";
 import { mime } from "./helpers";
 
 describe("address lists", () => {

@@ -1,0 +1,21 @@
+{
+  // What every JavaScript runtime has (fetch, streams, Web Crypto) and nothing of Cloudflare's:
+  // the rest comes from the Platform (src/platform/index.ts).
+  "compilerOptions": {
+    "target": "es2024",
+    "lib": ["es2024", "webworker", "webworker.iterable"],
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "types": [],
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "noImplicitOverride": true,
+    "isolatedModules": true,
+    "verbatimModuleSyntax": true,
+    // src/version.ts reads the release from the root package.json.
+    "resolveJsonModule": true,
+    "skipLibCheck": true,
+    "noEmit": true
+  },
+  "include": ["src"]
+}

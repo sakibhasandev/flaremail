@@ -9,7 +9,7 @@
 // synchronous transaction, so UIDs and the change counter (modseq) only ever
 // increase. Its tables are in schema.ts and search.ts. What it runs on, a
 // MailboxHost, applies the migrations it lacks before it starts: on Cloudflare
-// a Durable Object (cloudflare/objects.ts).
+// a Durable Object (apps/worker/src/cloudflare/objects.ts).
 
 import {
   and,

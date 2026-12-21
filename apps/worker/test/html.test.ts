@@ -1,7 +1,7 @@
 // htmlToText on comments, hidden elements and stray brackets, closed and not.
 
 import { describe, expect, it } from "vitest";
-import { htmlToText } from "../src/mail/html";
+import { htmlToText } from "@flaremail/core/mail/html";
 
 describe("HTML as text", () => {
   it("drops comments and hidden elements with their content", () => {

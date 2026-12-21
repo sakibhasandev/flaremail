@@ -6,10 +6,10 @@ import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 import { env } from "cloudflare:workers";
 import type { CreateWebhookResponse, Mailbox, WebhookEvent } from "@flaremail/api";
 import type { Bindings } from "../src/cloudflare/bindings";
-import { invalidateConfig } from "../src/config";
-import { getSetting, setSetting } from "../src/directory/directory";
-import { handleEventsBatch, retryDelay, signWebhook, type EventsMessage } from "../src/queues/events";
-import { sweep } from "../src/queues/sweep";
+import { invalidateConfig } from "@flaremail/core/config";
+import { getSetting, setSetting } from "@flaremail/core/directory/directory";
+import { handleEventsBatch, retryDelay, signWebhook, type EventsMessage } from "@flaremail/core/queues/events";
+import { sweep } from "@flaremail/core/queues/sweep";
 import { cloudflarePlatform } from "../src/cloudflare/platform";
 import { aliceMailbox, deliver, json, textMessage, web, platform } from "./helpers";
 

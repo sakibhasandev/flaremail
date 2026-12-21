@@ -1,6 +1,6 @@
 // Admin → Overview → Install count: whether this deployment tells flaremail's
 // install counter that it exists, once a day, and exactly what it sends
-// (apps/worker/src/install-count.ts). On unless the owner turns it off.
+// (packages/core/src/install-count.ts). On unless the owner turns it off.
 
 import { useId, type ReactNode } from "react";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";

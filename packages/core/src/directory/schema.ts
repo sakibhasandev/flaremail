@@ -1,7 +1,7 @@
 // The directory's tables in D1: domains, addresses, mailboxes, users and
 // credentials. Mail itself is not stored here (see the Mailbox Durable Object
-// and R2). `pnpm --filter @flaremail/worker db:generate` writes a migration to
-// migrations/directory after a change here.
+// and R2). `pnpm --filter @flaremail/core db:generate` writes a migration to
+// apps/worker/migrations/directory after a change here.
 
 import { sql } from "drizzle-orm";
 import { check, index, integer, primaryKey, sqliteTable, text, unique, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";

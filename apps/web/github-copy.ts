@@ -2,7 +2,7 @@
 // the build was made from, when that is someone's copy of flaremail, such as
 // the one the Deploy to Cloudflare button made. Admin → Overview links to it so
 // the owner can add the Update flaremail workflow in one click: the button
-// leaves .github out of the copy (apps/worker/src/updates.ts).
+// leaves .github out of the copy (packages/core/src/updates.ts).
 //
 // Nothing is written for flaremail's own repository, or when git cannot tell;
 // the owner then enters the copy's address in Admin. The remote's URL is never

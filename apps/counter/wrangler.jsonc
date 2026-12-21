@@ -1,6 +1,6 @@
 // flaremail's install counter: the one service flaremail's maintainer runs.
 // Deployments send it a random ID and their version once a day, unless their
-// owner turns that off (apps/worker/src/install-count.ts). It is not part of a
+// owner turns that off (packages/core/src/install-count.ts). It is not part of a
 // flaremail deployment: the Deploy button builds the root wrangler.jsonc only.
 // Deploy it with `pnpm --filter @flaremail/counter run deploy`.
 {

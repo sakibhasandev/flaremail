@@ -21,8 +21,8 @@ import type {
 } from "@flaremail/api";
 import { WEBHOOK_EVENT_TYPES } from "@flaremail/api";
 import type { Bindings } from "../src/cloudflare/bindings";
-import { invalidateConfig } from "../src/config";
-import { imports } from "../src/directory/schema";
+import { invalidateConfig } from "@flaremail/core/config";
+import { imports } from "@flaremail/core/directory/schema";
 import { aliceMailbox, api, deliver, fetchApp, json, jsonBody, mime, WEB, platform } from "./helpers";
 
 const appEnv = env as unknown as Bindings;

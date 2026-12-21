@@ -10,15 +10,24 @@
   // (`env.mailboxes.get(id).createFolder(...)`), which fallow cannot follow back to the class. The
   // Workers runtime calls the named ones on the Durable Objects that hold them.
   "usedClassMembers": [{ "implements": "HostedObject", "members": ["*"] }, "alarm", "webSocketMessage", "webSocketClose"],
+  // packages/core lets apps/worker import any of its files, which makes each of them an entry point
+  // to fallow. This still reports what nothing imports from them.
+  "includeEntryExports": true,
   // Two names shared on purpose: the Menu icon and the Menu component, and the addressTargets
   // table and the function that reads it.
   // The services a platform implements are exported for the platforms, whether or not one names them yet.
+  // The API's types are for its clients. The rest is read by a tool: Wrangler, Vite, drizzle-kit
+  // and TanStack Router.
   "ignoreExports": [
-    { "file": "apps/worker/src/platform/index.ts", "exports": ["*"] },
+    { "file": "packages/api/src/*.ts", "exports": ["*"] },
+    { "file": "apps/counter/src/index.ts", "exports": ["default"] },
+    { "file": "**/*.config.ts", "exports": ["default"] },
+    { "file": "apps/web/src/routeTree.gen.ts", "exports": ["*"] },
+    { "file": "packages/core/src/platform/index.ts", "exports": ["*"] },
     { "file": "apps/web/src/components/icons.tsx", "exports": ["Menu"] },
     { "file": "apps/web/src/components/ui.tsx", "exports": ["Menu"] },
-    { "file": "apps/worker/src/directory/directory.ts", "exports": ["addressTargets"] },
-    { "file": "apps/worker/src/directory/schema.ts", "exports": ["addressTargets"] }
+    { "file": "packages/core/src/directory/directory.ts", "exports": ["addressTargets"] },
+    { "file": "packages/core/src/directory/schema.ts", "exports": ["addressTargets"] }
   ],
   "duplicates": {
     // Generated: TanStack Router's route tree and `wrangler types`.
@@ -36,7 +45,7 @@
         "reason": "The web inbox's components and routes have no tests (its tests run in Node, without a DOM) and are checked in the browser."
       },
       {
-        "files": ["apps/*/test/**", "scripts/**"],
+        "files": ["apps/*/test/**", "packages/*/test/**", "scripts/**"],
         "maxCrap": 1000,
         "reason": "Test code is what measures coverage, and the scripts are run by hand with node, so neither is measured."
       }

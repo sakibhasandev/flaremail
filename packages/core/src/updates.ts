@@ -1,7 +1,7 @@
 // Telling the owner about new flaremail releases, and helping their copy of
 // flaremail keep itself up to date.
 //
-// Once a day (the cron in index.ts), and when the owner opens Admin after a
+// Once a day (engine.ts, dailyTasks), and when the owner opens Admin after a
 // day without a check, the Worker reads the releases feed of flaremail's
 // GitHub repository: the public page a feed reader would read. It sends
 // nothing about the deployment. The feed is a web page rather than GitHub's

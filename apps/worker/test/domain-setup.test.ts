@@ -4,8 +4,8 @@
 import { describe, expect, it } from "vitest";
 import { env } from "cloudflare:workers";
 import type { Bindings } from "../src/cloudflare/bindings";
-import type { DomainRow } from "../src/directory/directory";
-import { invalidateConfig } from "../src/config";
+import type { DomainRow } from "@flaremail/core/directory/directory";
+import { invalidateConfig } from "@flaremail/core/config";
 import { checkDomain, runDomainSetup } from "../src/cloudflare/setup";
 import { cloudflarePlatform } from "../src/cloudflare/platform";
 import { cfError, ok, stubCloudflare, type CloudflareCall } from "./helpers";

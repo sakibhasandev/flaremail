@@ -1,7 +1,7 @@
 // The addresses parseContent reads for display: Reply-To and Bcc, with groups flattened.
 
 import { describe, expect, it } from "vitest";
-import { parseContent } from "../src/mail/content";
+import { parseContent } from "@flaremail/core/mail/content";
 import { mime } from "./helpers";
 
 const parsed = async (headers: string[]) => {

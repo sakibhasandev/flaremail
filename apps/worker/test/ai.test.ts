@@ -28,16 +28,16 @@ import type {
 } from "@flaremail/api";
 import { TAB_VERDICTS } from "@flaremail/api";
 import type { Bindings } from "../src/cloudflare/bindings";
-import type { Platform } from "../src/platform";
-import { arrivalState, ARRIVAL_TIMEOUT_MS, classifyArrival } from "../src/ai/arrival";
-import { embedSpamExamples, EXAMPLES_PER_JOB, readEmbeddings } from "../src/ai/examples";
-import { CLASSIFIER, EMBEDDER } from "../src/ai/models";
-import { classifierAnswers, runModel } from "../src/ai/run";
-import { readSpamAnswer } from "../src/ai/spam";
-import { readTabAnswer } from "../src/ai/tabs";
-import { linkHosts } from "../src/mail/content";
-import { indexMessage } from "../src/mail/ingest";
-import { handleEventsBatch, type EventsMessage } from "../src/queues/events";
+import type { Platform } from "@flaremail/core/platform";
+import { arrivalState, ARRIVAL_TIMEOUT_MS, classifyArrival } from "@flaremail/core/ai/arrival";
+import { embedSpamExamples, EXAMPLES_PER_JOB, readEmbeddings } from "@flaremail/core/ai/examples";
+import { CLASSIFIER, EMBEDDER } from "@flaremail/core/ai/models";
+import { classifierAnswers, runModel } from "@flaremail/core/ai/run";
+import { readSpamAnswer } from "@flaremail/core/ai/spam";
+import { readTabAnswer } from "@flaremail/core/ai/tabs";
+import { linkHosts } from "@flaremail/core/mail/content";
+import { indexMessage } from "@flaremail/core/mail/ingest";
+import { handleEventsBatch, type EventsMessage } from "@flaremail/core/queues/events";
 import { cloudflarePlatform } from "../src/cloudflare/platform";
 import { aliceMailbox, api, deliver, json, mime, textMessage, web, WEB } from "./helpers";
 

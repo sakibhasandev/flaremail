@@ -4,7 +4,7 @@
 // the commands that publish the release.
 //
 // The version in package.json is how a deployment knows which release it
-// runs (apps/worker/src/version.ts). Admin compares it with the latest release
+// runs (packages/core/src/version.ts). Admin compares it with the latest release
 // to say when an update is out, so the tag and package.json must agree:
 // tagging by hand without this script would leave every updated copy saying
 // it runs the previous release.

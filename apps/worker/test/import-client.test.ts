@@ -3,7 +3,7 @@
 // reads FETCH responses.
 
 import { describe, expect, it } from "vitest";
-import { ImapClient, ImapError, parseValues, type Transport } from "../src/import/imap";
+import { ImapClient, ImapError, parseValues, type Transport } from "@flaremail/core/import/imap";
 
 const enc = new TextEncoder();
 const dec = new TextDecoder();

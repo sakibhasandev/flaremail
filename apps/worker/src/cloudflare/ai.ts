@@ -1,7 +1,7 @@
 // AI models from Workers AI, in this account.
 
 import { createAI, type CloudflareLanguageModelId } from "agents/models/ai-sdk";
-import type { AiModels } from "../platform";
+import type { AiModels } from "@flaremail/core/platform";
 import type { Bindings } from "./bindings";
 
 /**

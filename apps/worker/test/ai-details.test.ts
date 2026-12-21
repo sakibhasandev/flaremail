@@ -23,9 +23,9 @@ import {
   readExtractorAnswer,
   type DetailsSource,
   type Field,
-} from "../src/ai/details";
-import { CLASSIFIER, EXTRACTOR } from "../src/ai/models";
-import type { EventsMessage } from "../src/queues/events";
+} from "@flaremail/core/ai/details";
+import { CLASSIFIER, EXTRACTOR } from "@flaremail/core/ai/models";
+import type { EventsMessage } from "@flaremail/core/queues/events";
 import { aliceMailbox, deliver, fetchApp, json, textMessage, web, WEB } from "./helpers";
 
 const appEnv = env as unknown as Bindings;

@@ -21,10 +21,10 @@ import type {
 } from "@flaremail/api";
 import type { Bindings } from "../src/cloudflare/bindings";
 import { verifyAccessToken } from "../src/cloudflare/access";
-import { invalidateConfig, saveSettings, SETTING } from "../src/config";
+import { invalidateConfig, saveSettings, SETTING } from "@flaremail/core/config";
 import { runDomainSetup } from "../src/cloudflare/setup";
-import { matchingWebhooks, type DomainRow } from "../src/directory/directory";
-import { domainAdmins, domains, users, webhooks } from "../src/directory/schema";
+import { matchingWebhooks, type DomainRow } from "@flaremail/core/directory/directory";
+import { domainAdmins, domains, users, webhooks } from "@flaremail/core/directory/schema";
 import { cloudflarePlatform } from "../src/cloudflare/platform";
 import { aliceMailbox, api, cfError, fetchApp, json, jsonBody, ok, stubCloudflare, WEB, type CloudflareCall, platform } from "./helpers";
 

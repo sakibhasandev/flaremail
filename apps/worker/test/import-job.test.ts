@@ -5,7 +5,7 @@ import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { ImportJob } from "@flaremail/api";
 import type { MailImport } from "../src/index";
-import type { ImportState } from "../src/import/run";
+import type { ImportState } from "@flaremail/core/import/run";
 
 function state(status: ImportJob["status"]): ImportState {
   const job: ImportJob = {

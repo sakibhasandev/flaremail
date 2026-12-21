@@ -4,9 +4,9 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import type { ApiErrorBody, Mailbox, MessageDetail, SendResult } from "@flaremail/api";
 import { CloudflareApiError } from "../src/cloudflare/api";
-import { ApiError } from "../src/lib/errors";
+import { ApiError } from "@flaremail/core/lib/errors";
 import { sendingError } from "../src/cloudflare/email";
-import { prepareRaw } from "../src/mail/send";
+import { prepareRaw } from "@flaremail/core/mail/send";
 import { aliceMailbox, json, mime, web } from "./helpers";
 
 /** The parts of an API error a client sees. */

@@ -6,9 +6,9 @@
 // keeps in step with its own list of people (design section 8.2).
 
 import type { HostnameCheck } from "@flaremail/api";
-import { getConfig, saveSettings, SETTING } from "../config";
-import { listUserRows } from "../directory/directory";
-import { ApiError, badRequest, notConfigured } from "../lib/errors";
+import { getConfig, saveSettings, SETTING } from "@flaremail/core/config";
+import { listUserRows } from "@flaremail/core/directory/directory";
+import { ApiError, badRequest, notConfigured } from "@flaremail/core/lib/errors";
 import { accountId, cf, CloudflareApiError, findZone, withWorkerName, workerName, type Zone } from "./api";
 import { CF_SETTING, cloudflareConfig } from "./config";
 import type { CloudflarePlatform } from "./platform";
