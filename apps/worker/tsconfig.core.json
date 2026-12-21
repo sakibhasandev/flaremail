@@ -1,0 +1,10 @@
+{
+  // flaremail's own code, type-checked without Cloudflare's types: it may use what every
+  // JavaScript runtime has (fetch, streams, Web Crypto) and its Platform (src/platform/index.ts).
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["es2024", "webworker", "webworker.iterable"]
+  },
+  "include": ["src"],
+  "exclude": ["src/cloudflare", "src/index.ts"]
+}

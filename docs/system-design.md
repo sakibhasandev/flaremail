@@ -67,6 +67,8 @@ Non-goals:
 | Access         | Cloudflare Zero Trust                         | Signs people in to the web inbox. flaremail keeps no passwords.                                                             |
 | Proxy          | A Docker container on a server the owner runs | Translates IMAP, POP3 and SMTP into HTTP API calls. Stores nothing.                                                         |
 
+Only one part of the Worker's code knows that it runs on Cloudflare. The rest reaches storage, queues, sending, sign-in, AI and the mailbox objects through a set of interfaces, the platform (`apps/worker/src/platform`), and `apps/worker/src/cloudflare` implements them with the services above. Cloudflare is the only platform flaremail ships with, and this document describes flaremail as it runs there. The separation keeps another one possible, such as a server of the owner's own, without a second copy of the mail logic. The tests run flaremail on a small second platform, in Node with SQLite in memory, to keep the separation real.
+
 The one-click deploy creates the Worker and its storage. The owner then gives the Worker its two hostnames and puts Access in front of the web inbox ([section 10.2](#102-first-run-setup)). A deployment works without the proxy. It is needed only for mail apps.
 
 ## 4. Data model
@@ -545,7 +547,8 @@ The repository is a pnpm and Turborepo workspace.
 ```text
 apps/
   worker/   the Worker: email handler, HTTP API, mailbox object, import object,
-            queue consumers
+            queue consumers. src/platform says what flaremail needs from what runs it,
+            and src/cloudflare provides it
   web/      web inbox: React with TanStack Router and TanStack Query, built by Vite
             into apps/web/dist, which the Worker serves as static assets
   proxy/    IMAP, POP3 and SMTP proxy in Go, shipped as a Docker image

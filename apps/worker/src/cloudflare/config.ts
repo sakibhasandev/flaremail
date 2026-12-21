@@ -8,7 +8,6 @@
 // the dashboard.
 
 import { getConfig, value } from "../config";
-import { normalizeTeamDomain } from "./access";
 import type { CloudflarePlatform } from "./platform";
 
 /** What Cloudflare's part keeps in the directory's settings table (Platform.hostSettings). */
@@ -35,6 +34,14 @@ interface CloudflareConfig {
   /** CF_ACCOUNT_ID is set and D1 does not hold it yet. accountId() then stores it. */
   accountIdUnsaved: boolean;
   workerName: string;
+}
+
+export function normalizeTeamDomain(team: string): string {
+  return team
+    .trim()
+    .replace(/^https?:\/\//, "")
+    .replace(/\/.*$/, "")
+    .toLowerCase();
 }
 
 export async function cloudflareConfig(env: CloudflarePlatform): Promise<CloudflareConfig> {

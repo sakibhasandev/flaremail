@@ -7,7 +7,7 @@ import { base64UrlDecode } from "../lib/crypto";
 import { notConfigured, unauthorized } from "../lib/errors";
 import { getConfig } from "../config";
 import type { SignIn } from "../platform";
-import { cloudflareConfig } from "./config";
+import { cloudflareConfig, normalizeTeamDomain } from "./config";
 import type { CloudflarePlatform } from "./platform";
 import { syncAccessPolicy } from "./web";
 
@@ -30,14 +30,6 @@ const TOKEN_HEADER = "Cf-Access-Jwt-Assertion";
 const keySets = new Map<string, KeySet>();
 const REFETCH_INTERVAL = 30_000;
 const CLOCK_SKEW = 60;
-
-export function normalizeTeamDomain(team: string): string {
-  return team
-    .trim()
-    .replace(/^https?:\/\//, "")
-    .replace(/\/.*$/, "")
-    .toLowerCase();
-}
 
 async function fetchKeys(team: string): Promise<KeySet> {
   const res = await fetch(`https://${team}/cdn-cgi/access/certs`);

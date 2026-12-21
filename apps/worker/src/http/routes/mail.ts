@@ -431,7 +431,7 @@ mailRoutes.get("/mailboxes/:mailbox/messages/:id/attachments/:n", async (c) => {
   const body = typeof att.content === "string" ? new TextEncoder().encode(att.content) : att.content;
   const inline = c.req.query("inline") === "1" && INLINE_SAFE.has(info.content_type.toLowerCase());
   const filename = info.filename ?? `attachment-${n}`;
-  return new Response(body, {
+  return new Response(body as BodyInit, {
     headers: {
       // Attachments are served from the web inbox's origin, so never let them run as a page.
       "Content-Type": inline ? info.content_type : "application/octet-stream",

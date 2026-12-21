@@ -22,7 +22,8 @@ The [README](README.md) is the guide for people who run flaremail. [docs/system-
 3. **AI features follow [the AI rules](docs/ai-features.md#1-rules-every-ai-feature-follows).** Each is opt-in per mailbox and starts off, and admins turn it on, not mailbox users. It fails open: when Workers AI is slow or down, mail is delivered as if the feature were off. A model only ever adds caution, and nothing it suggests is sent, saved or acted on until a person confirms it.
 4. **Copies update to releases, and may skip some.** A migration must work on the data any earlier release left, and `main` must always deploy as it is ([design, section 10.4](docs/system-design.md#104-updates)).
 5. **The web inbox follows Gmail.** When unsure how something should look or behave, do what Gmail does, with flaremail's own branding.
-6. **The web inbox, mail apps and the API share one mail store.** All three go through the same Worker API. A change to how mail is stored or flagged should make sense in all three: where IMAP has a standard keyword for something, such as `$Junk`, mail apps should see it.
+6. **Only `cloudflare/` knows Cloudflare.** The rest of the Worker reaches storage, queues, sending, sign-in and AI through a `Platform`, so that flaremail can run somewhere else one day ([below](#the-platform)).
+7. **The web inbox, mail apps and the API share one mail store.** All three go through the same Worker API. A change to how mail is stored or flagged should make sense in all three: where IMAP has a standard keyword for something, such as `$Junk`, mail apps should see it.
 
 ## What you need
 
@@ -81,7 +82,7 @@ Search by meaning also needs `FLAREMAIL_CF_API_TOKEN` in `.dev.vars`, with **Vec
 | --- | --- |
 | `pnpm dev` | The Worker on :8787 and the web inbox on :5173. |
 | `pnpm dev:setup` | A fresh local Worker on :8788 for trying setup, with a stand-in Cloudflare API. |
-| `pnpm test` | Worker tests in the Workers runtime (`apps/worker/test`) and the web inbox's unit tests. |
+| `pnpm test` | Worker tests in the Workers runtime (`apps/worker/test`) and in Node (`apps/worker/test/node`), and the web inbox's unit tests. |
 | `pnpm check-types` | Type-checks every package. |
 | `pnpm lint` | Lints every package with oxlint ([.oxlintrc.json](.oxlintrc.json)). |
 | `pnpm build` | Builds the web inbox into `apps/web/dist`, which the Worker serves, and the API reference into `apps/web/dist/docs`. |
@@ -96,12 +97,16 @@ The repository is a pnpm and Turborepo workspace, and the root commands run each
 
 ```text
 apps/
-  worker/   the Worker: email handler, HTTP API, mailbox Durable Object, import object, queue consumers
-    src/ai/                 Workers AI features; model names in models.ts, calls through run.ts
-    src/cloudflare/         setup and everything else done through the Cloudflare API
+  worker/   the Worker: email handler, HTTP API, mailbox object, import object, queue consumers
+    src/index.ts            the Worker's entry: hands what Cloudflare calls it with to engine.ts
+    src/engine.ts           flaremail's entry points, whatever runs it
+    src/platform/           the services flaremail needs from what runs it, as interfaces
+    src/cloudflare/         those services on Cloudflare, its Durable Objects, and setup
+    src/ai/                 AI features; model names in models.ts, calls through run.ts
     migrations/directory/   D1 migrations, from src/directory/schema.ts
     migrations/mailbox/     each mailbox object's migrations, from src/mailbox/schema.ts
     test/                   tests that run in the Workers runtime
+    test/node/              a platform for tests that is not Cloudflare, and flaremail running on it in Node
   web/      the web inbox: React, TanStack Router and TanStack Query, built by Vite
     src/routes/   one file per page (TanStack Router file routes)
     src/lib/      the inbox's logic, with its unit tests beside it
@@ -128,11 +133,18 @@ wrangler.jsonc       the Worker's configuration, at the root so the Deploy butto
 
 ### Database schemas
 
-- There are two kinds of database. The **directory** is one D1 database for the whole deployment ([apps/worker/src/directory/schema.ts](apps/worker/src/directory/schema.ts)). Each **mailbox** is a Durable Object with its own SQLite database ([apps/worker/src/mailbox/schema.ts](apps/worker/src/mailbox/schema.ts)). Both use Drizzle ORM.
+- There are two kinds of database. The **directory** is one D1 database for the whole deployment ([apps/worker/src/directory/schema.ts](apps/worker/src/directory/schema.ts)). Each **mailbox** is an object, a Durable Object on Cloudflare, with its own SQLite database ([apps/worker/src/mailbox/schema.ts](apps/worker/src/mailbox/schema.ts)). Both use Drizzle ORM.
 - After changing a schema, run `pnpm --filter @flaremail/worker db:generate` and commit the migration it writes, with its `meta` files.
 - The deploy applies directory migrations (`pnpm run deploy` runs `db:migrate`); locally, `db:migrate:local` does. Mailbox migrations are bundled into the Worker (`migrations/mailbox/migrations.js`), and each mailbox applies the ones it lacks the first time it runs after a deploy.
 - Don't edit a migration that has been released. Add a new one, and make it work from any earlier release's data, since copies can skip releases.
 - Drizzle can't declare the FTS5 `search` table, so its migration (`0001_search.sql`) is written by hand.
+
+### The platform
+
+- Code outside `apps/worker/src/cloudflare` takes `env`, a `Platform` ([apps/worker/src/platform/index.ts](apps/worker/src/platform/index.ts)), and never a binding, a Cloudflare type or the Cloudflare API. `pnpm lint` refuses the imports, and `pnpm check-types` checks that code without Cloudflare's types ([tsconfig.core.json](apps/worker/tsconfig.core.json)).
+- When a feature needs something new from Cloudflare, add it to the `Platform` as what flaremail needs, not as what Cloudflare calls it. Then build it in `src/cloudflare` and in the test platform ([test/node/platform.ts](apps/worker/test/node/platform.ts)).
+- The mailbox and the import are plain classes that are given a database or a store, a timer and the open sockets (`MailboxHost`, `ImportHost`). [cloudflare/objects.ts](apps/worker/src/cloudflare/objects.ts) keeps each in a Durable Object. A public method you add to `Mailbox` can be called through `env.mailboxes.get(id)` with nothing else to change.
+- Cloudflare is the only platform flaremail ships with. The one in `test/node` keeps nothing and trusts a header for who is signed in, so don't deploy it.
 
 ### The HTTP API
 
@@ -184,6 +196,7 @@ Pull requests have no CI yet, so these runs are the check.
 Match the formatting of the code around your change. Don't run `pnpm format` for a pull request: the repository isn't Prettier-formatted today, so it would rewrite most files.
 
 - Worker tests run inside the Workers runtime with `@cloudflare/vitest-plugin`, against local D1, Durable Objects and R2. They need the web inbox built first; `pnpm test` builds it.
+- `apps/worker/test/node` runs flaremail in plain Node on a platform with nothing of Cloudflare's: `pnpm --filter @flaremail/worker exec vitest run --project node`.
 - Tests never reach a real Cloudflare account. The test configuration blanks `FLAREMAIL_CF_API_TOKEN`, even when `.dev.vars` has a real one, and tests that need a token pass their own.
 - Add a test with a fix or a feature: Worker behaviour in `apps/worker/test`, inbox logic beside its code in `apps/web/src/lib`, proxy behaviour in Go.
 - Then try it in the running app: `pnpm dev`, and `pnpm dev:setup` for changes to setup.

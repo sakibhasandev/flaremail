@@ -8,7 +8,7 @@
     "dev": "wrangler dev -c ../../wrangler.jsonc --local --port 8787 --var WEB_HOSTNAME:localhost --var OWNER_EMAIL:owner@example.com --var DEV_AUTH_EMAIL:owner@example.com",
     "dev:ai": "wrangler dev -c ../../wrangler.jsonc --port 8787 --var WEB_HOSTNAME:localhost --var OWNER_EMAIL:owner@example.com --var DEV_AUTH_EMAIL:owner@example.com",
     "types": "wrangler types worker-configuration.d.ts -c ../../wrangler.jsonc --strict-vars=false --env-file=../../.dev.vars.example",
-    "check-types": "tsc --noEmit && tsc --noEmit -p test/tsconfig.json",
+    "check-types": "tsc --noEmit && tsc -p tsconfig.core.json && tsc -p test/tsconfig.json && tsc -p test/node/tsconfig.json",
     "test": "vitest run",
     "db:generate": "drizzle-kit generate --config drizzle.directory.config.ts && drizzle-kit generate --config drizzle.mailbox.config.ts",
     "db:migrate:local": "node ../../scripts/check-d1-baseline.mjs --local -c ../../wrangler.jsonc && wrangler d1 migrations apply DB --local -c ../../wrangler.jsonc",
@@ -25,6 +25,7 @@
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.4",
+    "@types/node": "24.19.4",
     "@vitest/coverage-istanbul": "5.1.2",
     "drizzle-kit": "^0.31.11",
     "typescript": "7.0.2",

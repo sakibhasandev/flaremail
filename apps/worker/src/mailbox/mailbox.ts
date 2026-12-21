@@ -68,7 +68,7 @@ import type {
   SenderRule,
   FlagChange,
 } from "@flaremail/api";
-import type { MailboxHost, Platform } from "../platform";
+import type { HostedObject, MailboxHost, Platform } from "../platform";
 import { ApiError, badRequest, conflict, notFound } from "../lib/errors";
 import { formatUidSet, parseUidSet, type UidRange } from "../lib/uidset";
 import { applyFlagChange, flagsToColumns, rowFlags, sameFlags } from "./flags";
@@ -671,7 +671,7 @@ export function buildFtsQuery(q: string): string | null {
 export const MAILBOX_HOST_CALLS = ["start", "greeting", "onTimer"] as const;
 export type MailboxHostCalls = (typeof MAILBOX_HOST_CALLS)[number];
 
-export class Mailbox {
+export class Mailbox implements HostedObject {
   private db: MailboxHost["db"];
 
   constructor(

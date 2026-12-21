@@ -145,8 +145,10 @@ export interface JobMessage<T> {
 // ---------------------------------------------------------------- objects
 
 /**
- * Objects reached by ID, such as one per mailbox. An object is made on first use, keeps what it
- * stores until it deletes it, and runs one call at a time.
+ * Objects reached by ID, such as one per mailbox. An object is made on first use, and keeps what
+ * it stores until it deletes it. There is never more than one per ID, on one thread: a call can
+ * start while another awaits something, as cancel() does during a run of an import, but not in
+ * between.
  */
 export interface Objects<T> {
   get(id: string): T;
@@ -169,8 +171,18 @@ export type MailboxHandle = Remote<Omit<Mailbox, MailboxHostCalls>>;
 export type ImportHandle = Remote<Omit<MailImport, ImportHostCalls>>;
 
 export interface Mailboxes extends Objects<MailboxHandle> {
-  /** Opens the web inbox's live updates of a mailbox: a WebSocket upgrade request, answered with the upgrade. */
+  /**
+   * Opens the web inbox's live updates of a mailbox: a WebSocket upgrade request, the very object
+   * the app was given, already allowed. Answers with the upgrade, or, on a server that upgrades
+   * connections outside its responses, does that and answers with anything.
+   */
   live(id: string, request: Request): Promise<Response>;
+}
+
+/** An object that a host keeps, one per ID, and gives what it runs on: a MailboxHost or an ImportHost. */
+export interface HostedObject {
+  /** Called when the object's timer goes off. */
+  onTimer(): Promise<void>;
 }
 
 /** One timer an object sets for itself. When it goes off, the host calls the object's onTimer(), again later if that throws. */

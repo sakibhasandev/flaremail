@@ -12,7 +12,7 @@
 
 import { eq } from "drizzle-orm";
 import type { ImportErrorCode, ImportJob, ImportProviderId } from "@flaremail/api";
-import type { ImportHost, Platform } from "../platform";
+import type { HostedObject, ImportHost, Platform } from "../platform";
 import { getMailbox } from "../directory/directory";
 import { imports } from "../directory/schema";
 import { ApiError } from "../lib/errors";
@@ -65,7 +65,7 @@ function describeError(err: unknown, host: string): { code: ImportErrorCode; mes
 export const IMPORT_HOST_CALLS = ["onTimer"] as const;
 export type ImportHostCalls = (typeof IMPORT_HOST_CALLS)[number];
 
-export class MailImport {
+export class MailImport implements HostedObject {
   /** Set by cancel(), so a run in progress stops instead of saving. */
   private stopped = false;
 

@@ -51,14 +51,17 @@ function toHex(buf: ArrayBuffer): string {
 
 const encoder = new TextEncoder();
 
+/** Web Crypto's types refuse bytes in memory shared between threads, which flaremail has none of. */
+function toBytes(data: string | Uint8Array): Uint8Array<ArrayBuffer> {
+  return (typeof data === "string" ? encoder.encode(data) : data) as Uint8Array<ArrayBuffer>;
+}
+
 export async function sha256Hex(data: string | Uint8Array): Promise<string> {
-  const bytes = typeof data === "string" ? encoder.encode(data) : data;
-  return toHex(await crypto.subtle.digest("SHA-256", bytes));
+  return toHex(await crypto.subtle.digest("SHA-256", toBytes(data)));
 }
 
 async function hmacKey(secret: string | Uint8Array): Promise<CryptoKey> {
-  const raw = typeof secret === "string" ? encoder.encode(secret) : secret;
-  return crypto.subtle.importKey("raw", raw, { name: "HMAC", hash: "SHA-256" }, false, [
+  return crypto.subtle.importKey("raw", toBytes(secret), { name: "HMAC", hash: "SHA-256" }, false, [
     "sign",
     "verify",
   ]);

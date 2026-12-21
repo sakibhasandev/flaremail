@@ -6,12 +6,15 @@
   "entry": ["scripts/dev-cloudflare.mjs"],
   // The IMAP/POP proxy is Go, not a pnpm workspace. videos/ (git-ignored) holds the tutorial videos' projects.
   "ignorePatterns": ["apps/proxy/**", "videos/**"],
-  // A Durable Object's public methods are called over RPC, through a stub (`stub.createFolder(...)`),
-  // which fallow cannot follow back to the class.
-  "usedClassMembers": [{ "extends": "DurableObject", "members": ["*"] }],
+  // The public methods of the mailbox and import objects are called through a handle
+  // (`env.mailboxes.get(id).createFolder(...)`), which fallow cannot follow back to the class. The
+  // Workers runtime calls the named ones on the Durable Objects that hold them.
+  "usedClassMembers": [{ "implements": "HostedObject", "members": ["*"] }, "alarm", "webSocketMessage", "webSocketClose"],
   // Two names shared on purpose: the Menu icon and the Menu component, and the addressTargets
   // table and the function that reads it.
+  // The services a platform implements are exported for the platforms, whether or not one names them yet.
   "ignoreExports": [
+    { "file": "apps/worker/src/platform/index.ts", "exports": ["*"] },
     { "file": "apps/web/src/components/icons.tsx", "exports": ["Menu"] },
     { "file": "apps/web/src/components/ui.tsx", "exports": ["Menu"] },
     { "file": "apps/worker/src/directory/directory.ts", "exports": ["addressTargets"] },

@@ -319,6 +319,9 @@ importers:
       '@cloudflare/vitest-plugin':
         specifier: ^1.10.4
         version: 1.10.4(@types/node@24.19.4)(@vitest/coverage-istanbul@5.1.2)(vite@8.4.1(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2)
+      '@types/node':
+        specifier: 24.19.4
+        version: 24.19.4
       '@vitest/coverage-istanbul':
         specifier: 5.1.2
         version: 5.1.2(@types/node@24.19.4)(vite@8.4.1(@types/node@24.19.4)(esbuild@0.28.2)(jiti@2.7.0)(tsx@4.23.15)(yaml@2.9.1))(vitest@5.1.2)
@@ -5888,7 +5891,7 @@ snapshots:
 
   '@types/node-fetch@2.6.13':
     dependencies:
-      '@types/node': 18.19.130
+      '@types/node': 24.19.4
       form-data: 4.0.6
 
   '@types/node@18.19.130':

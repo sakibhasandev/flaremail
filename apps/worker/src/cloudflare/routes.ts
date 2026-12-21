@@ -31,9 +31,8 @@ import { readJson, requireString, type HonoEnv } from "../http/util";
 import { isValidDomain, normalizeDomain } from "../lib/address";
 import { badRequest, conflict } from "../lib/errors";
 import { clientBlock } from "../lib/ip";
-import { normalizeTeamDomain } from "./access";
 import { accountId, cf, listZones, workerExists, type Account } from "./api";
-import { CF_SETTING, cloudflareConfig } from "./config";
+import { CF_SETTING, cloudflareConfig, normalizeTeamDomain } from "./config";
 import type { CloudflarePlatform } from "./platform";
 import { checkDomain } from "./setup";
 import {
