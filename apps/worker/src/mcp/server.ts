@@ -38,7 +38,7 @@ const HEADER_MISMATCH = -32020;
 const UNSUPPORTED_VERSION = -32022;
 
 /** Tool calls an agent key may make a minute: the `MCP_RATE_LIMIT` binding's limit in wrangler.jsonc. */
-export const TOOL_CALLS_PER_MINUTE = 60;
+const TOOL_CALLS_PER_MINUTE = 60;
 /** The largest request body taken: a tool's arguments, which hold at most one message's text. */
 const MAX_BODY = 1024 * 1024;
 /** How long a client may keep the answer to `server/discover` and `tools/list`. */
@@ -111,30 +111,42 @@ export async function handleMcp(request: Request, env: AppEnv, call: (request: R
   }
 
   const authorization = bearer(request.headers);
-  let agent: Agent;
+  const agent = await agentOrRefusal(env, authorization);
+  if (agent instanceof Response) return agent;
+  const message = await readMessage(request);
+  if (message instanceof Response) return message;
+  const c: Call = { env, agent, headers: request.headers, tools: toolContext(agent, url.origin, authorization!, call) };
+  return respond(message.body, c);
+}
+
+/** The agent behind the request's key, or the answer that refuses it. */
+async function agentOrRefusal(env: AppEnv, authorization: string | null): Promise<Agent | Response> {
   try {
-    agent = await authenticate(env, authorization);
+    return await authenticate(env, authorization);
   } catch (err) {
     const apiError = toApiError(err);
     if (!apiError) throw err;
     const headers: Record<string, string> = apiError.status === 401 ? { "WWW-Authenticate": 'Bearer realm="flaremail"' } : {};
     return jsonResponse(apiError.status, errorBody(null, INVALID_REQUEST, apiError.text), headers);
   }
+}
 
+/** The request's JSON body, or the answer that refuses one too large or not JSON. */
+async function readMessage(request: Request): Promise<{ body: unknown } | Response> {
   if (Number(request.headers.get("Content-Length") ?? 0) > MAX_BODY) {
     return jsonResponse(413, errorBody(null, INVALID_REQUEST, "The request is too large."));
   }
-  let body: unknown;
   try {
     const text = await request.text();
     if (text.length > MAX_BODY) return jsonResponse(413, errorBody(null, INVALID_REQUEST, "The request is too large."));
-    body = JSON.parse(text);
+    return { body: JSON.parse(text) };
   } catch {
     return jsonResponse(400, errorBody(null, PARSE_ERROR, "The body must be a JSON-RPC message."));
   }
+}
 
-  const c: Call = { env, agent, headers: request.headers, tools: toolContext(agent, url.origin, authorization!, call) };
-
+/** Answers a JSON-RPC message, or a batch of them. Notifications alone get 202 Accepted. */
+async function respond(body: unknown, c: Call): Promise<Response> {
   // 2025-03-26 clients may send several messages in one array; later revisions send one.
   if (Array.isArray(body)) {
     if (body.length === 0) return jsonResponse(400, errorBody(null, INVALID_REQUEST, "The batch is empty."));
@@ -179,8 +191,11 @@ async function answer(msg: unknown, c: Call): Promise<Answer> {
   const id = msg.id;
   if (typeof id !== "string" && typeof id !== "number") return fail(400, null, INVALID_REQUEST, "id must be a string or a number.");
   if (msg.params !== undefined && !isObject(msg.params)) return fail(400, id, INVALID_PARAMS, "params must be an object.");
-  const method = msg.method;
-  const params = msg.params ?? {};
+  return answerRequest(id, msg.method, msg.params ?? {}, c);
+}
+
+/** Answers a request in the protocol era it comes in: by its `_meta`, or else by the MCP-Protocol-Version header. */
+async function answerRequest(id: Id, method: string, params: Json, c: Call): Promise<Answer> {
   const meta = isObject(params._meta) ? params._meta : {};
   const header = c.headers.get("MCP-Protocol-Version");
   if (header !== null && !SUPPORTED.includes(header)) return unsupported(id, header);

@@ -21,7 +21,7 @@ import { Copy, ExternalLink, ThumbsDown, ThumbsUp } from "./icons";
 import { IconButton, PlainButton, cx, useToast } from "./ui";
 
 /** How long after it arrives a code is offered in the message list, since codes expire. */
-export const FRESH_CODE_MS = 15 * 60 * 1000;
+const FRESH_CODE_MS = 15 * 60 * 1000;
 
 /** Mail in Junk or Trash shows no details, even when it had some as it arrived. */
 export function showsDetails(role: FolderRole | null | undefined): boolean {

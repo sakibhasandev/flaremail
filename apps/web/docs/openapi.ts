@@ -37,7 +37,7 @@ const ACCESS: Record<RouteAccess, string> = {
 };
 
 /** JSON Schemas for the types that index.ts exports, keyed by a name OpenAPI accepts. */
-export function typeSchemas(typesPath = TYPES_PATH): Record<string, Schema> {
+function typeSchemas(typesPath = TYPES_PATH): Record<string, Schema> {
   const source = readFileSync(typesPath, "utf8");
   // Generic types, such as Page<T>, have no schema of their own; see contentSchema.
   const names = [...source.matchAll(/^export (?:interface|type) (\w+)(<)?/gm)].filter((m) => !m[2]).map((m) => m[1]!);

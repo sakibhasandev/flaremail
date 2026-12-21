@@ -201,7 +201,7 @@ function percentDecode(text: string, charset: string): string {
 }
 
 /** Parses `value; name=param; …`, joining RFC 2231 continuations and decoding encoded parameters. */
-export function parseParameterized(header: string): {
+function parseParameterized(header: string): {
   value: string;
   params: Record<string, string>;
 } {
@@ -254,6 +254,55 @@ type Token =
   | { kind: "comment"; value: string }
   | { kind: "special"; value: "," | ":" | ";" };
 
+/** A token that starts at a given position, and `end`, the position after which reading goes on. */
+type Read = { token: Token; end: number };
+
+/** Reads a quoted string that starts at `start`, with its backslash escapes removed. */
+function readQuoted(value: string, start: number): Read {
+  let q = "";
+  let i = start + 1;
+  for (; i < value.length && value[i] !== '"'; i++) {
+    if (value[i] === "\\" && i + 1 < value.length) i++;
+    q += value[i];
+  }
+  return { token: { kind: "quoted", value: q }, end: i };
+}
+
+/** Reads a comment that starts at `start`, with the comments nested in it, without its outer parentheses. */
+function readComment(value: string, start: number): Read {
+  let depth = 1;
+  let comment = "";
+  let i = start + 1;
+  for (; i < value.length && depth > 0; i++) {
+    const d = value[i]!;
+    if (d === "\\" && i + 1 < value.length) {
+      comment += value[++i];
+      continue;
+    }
+    if (d === "(") depth++;
+    if (d === ")") depth--;
+    if (depth > 0) comment += d;
+  }
+  return { token: { kind: "comment", value: comment }, end: i - 1 };
+}
+
+/** Reads an address in angle brackets that starts at `start`. Without a `>`, it runs to the end. */
+function readAngle(value: string, start: number): Read {
+  const close = value.indexOf(">", start);
+  const end = close < 0 ? value.length : close;
+  return { token: { kind: "angle", value: value.slice(start + 1, end).trim() }, end };
+}
+
+/** The tokens that run from an opening character to its closing one, by the opening character. */
+const DELIMITED = new Map<string, (value: string, start: number) => Read>([
+  ['"', readQuoted],
+  ["(", readComment],
+  ["<", readAngle],
+]);
+
+const isSpecial = (c: string): c is "," | ":" | ";" => c === "," || c === ":" || c === ";";
+const isSpace = (c: string) => c === " " || c === "\t" || c === "\r" || c === "\n";
+
 function tokenizeAddresses(value: string): Token[] {
   const tokens: Token[] = [];
   let text = "";
@@ -263,40 +312,16 @@ function tokenizeAddresses(value: string): Token[] {
   };
   for (let i = 0; i < value.length; i++) {
     const c = value[i]!;
-    if (c === '"') {
+    const read = DELIMITED.get(c);
+    if (read) {
       pushText();
-      let q = "";
-      for (i++; i < value.length && value[i] !== '"'; i++) {
-        if (value[i] === "\\" && i + 1 < value.length) i++;
-        q += value[i];
-      }
-      tokens.push({ kind: "quoted", value: q });
-    } else if (c === "(") {
-      pushText();
-      let depth = 1;
-      let comment = "";
-      for (i++; i < value.length && depth > 0; i++) {
-        const d = value[i]!;
-        if (d === "\\" && i + 1 < value.length) {
-          comment += value[++i];
-          continue;
-        }
-        if (d === "(") depth++;
-        if (d === ")") depth--;
-        if (depth > 0) comment += d;
-      }
-      i--;
-      tokens.push({ kind: "comment", value: comment });
-    } else if (c === "<") {
-      pushText();
-      const close = value.indexOf(">", i);
-      const inner = close < 0 ? value.slice(i + 1) : value.slice(i + 1, close);
-      tokens.push({ kind: "angle", value: inner.trim() });
-      i = close < 0 ? value.length : close;
-    } else if (c === "," || c === ":" || c === ";") {
+      const { token, end } = read(value, i);
+      tokens.push(token);
+      i = end;
+    } else if (isSpecial(c)) {
       pushText();
       tokens.push({ kind: "special", value: c });
-    } else if (c === " " || c === "\t" || c === "\r" || c === "\n") {
+    } else if (isSpace(c)) {
       if (text && !text.endsWith(" ")) text += " ";
     } else text += c;
   }
@@ -455,28 +480,36 @@ export function splitMultipart(
   for (let line = start; line < end; ) {
     const lf = buf.subarray(line, end).indexOf(LF);
     const next = lf < 0 ? end : line + lf + 1;
-    if (bytesAt(buf, delim, line, end)) {
-      const after = line + delim.length;
-      const isClose = after + 1 < end && buf[after] === 45 && buf[after + 1] === 45;
-      let k = isClose ? after + 2 : after;
-      while (k < end && (buf[k] === 32 || buf[k] === 9)) k++;
-      // Otherwise the boundary is a prefix of something longer on this line.
-      if (isClose || k >= end || buf[k] === CR || buf[k] === LF) {
-        if (partStart >= 0) {
-          let partEnd = line;
-          if (partEnd > partStart && buf[partEnd - 1] === LF) partEnd--;
-          if (partEnd > partStart && buf[partEnd - 1] === CR) partEnd--;
-          parts.push({ start: partStart, end: partEnd });
-        }
-        if (isClose) return parts;
-        partStart = next;
-      }
+    const delimiter = delimiterAt(buf, delim, line, end);
+    if (delimiter) {
+      if (partStart >= 0) parts.push({ start: partStart, end: endBeforeLineBreak(buf, partStart, line) });
+      if (delimiter === "close") return parts;
+      partStart = next;
     }
     line = next;
   }
   // No closing delimiter: the last part runs to the end.
   if (partStart >= 0) parts.push({ start: partStart, end });
   return parts;
+}
+
+/** Whether the line at `line` is a delimiter, `--boundary` with only white space after it, or the closing `--boundary--`. */
+function delimiterAt(buf: Uint8Array, delim: Uint8Array, line: number, end: number): "open" | "close" | null {
+  if (!bytesAt(buf, delim, line, end)) return null;
+  const after = line + delim.length;
+  if (after + 1 < end && buf[after] === 45 && buf[after + 1] === 45) return "close";
+  let k = after;
+  while (k < end && (buf[k] === 32 || buf[k] === 9)) k++;
+  // Otherwise the boundary is a prefix of something longer on this line.
+  return k >= end || buf[k] === CR || buf[k] === LF ? "open" : null;
+}
+
+/** Where a part that runs up to a delimiter at `line` ends: the line break before a delimiter belongs to the delimiter. */
+function endBeforeLineBreak(buf: Uint8Array, partStart: number, line: number): number {
+  let partEnd = line;
+  if (partEnd > partStart && buf[partEnd - 1] === LF) partEnd--;
+  if (partEnd > partStart && buf[partEnd - 1] === CR) partEnd--;
+  return partEnd;
 }
 
 const join = (prefix: string, n: number | string) => (prefix ? `${prefix}.${n}` : String(n));
@@ -498,15 +531,30 @@ function parsePart(
 ): { part: MimePart; fields: HeaderField[] } {
   ctx.parts++;
   const { buf } = ctx;
-  const bodyStart = findBodyStart(buf, start, end);
-  const fields = parseHeaderFields(utf8.decode(buf.subarray(start, bodyStart)));
+  const { part, fields } = describePart(buf, start, end, number, isMessageRoot, defaultType);
+  const bodyStart = part.body_start;
+  const canDescend = depth < MAX_DEPTH && ctx.parts < MAX_PARTS;
+  if (part.type === "multipart") {
+    part.parts = canDescend ? childParts(ctx, part, depth) : [];
+    // IMAP needs at least one child; describe a multipart without parts as one empty text part.
+    if (part.parts.length === 0) part.parts.push(emptyTextPart(join(part.part, 1), bodyStart));
+  } else if (part.type === "message" && (part.subtype === "rfc822" || part.subtype === "global") && canDescend) {
+    part.lines = countLines(buf, bodyStart, end);
+    const nested = parsePart(ctx, bodyStart, end, part.part, true, ["text", "plain"], depth + 1);
+    part.message = { envelope: buildEnvelope(nested.fields), structure: nested.part };
+  } else if (part.type === "text") {
+    part.lines = countLines(buf, bodyStart, end);
+  }
+  return { part, fields };
+}
 
-  const ctHeader = getHeader(fields, "content-type");
+/** The type, subtype and parameters Content-Type gives. One that names no type makes the part text/plain, without parameters. */
+function contentType(header: string | null, defaultType: [string, string]): Pick<MimePart, "type" | "subtype" | "params"> {
   let type = defaultType[0];
   let subtype = defaultType[1];
   let params: Record<string, string> = {};
-  if (ctHeader) {
-    const parsed = parseParameterized(ctHeader);
+  if (header) {
+    const parsed = parseParameterized(header);
     const slash = parsed.value.indexOf("/");
     if (slash > 0 && slash < parsed.value.length - 1) {
       type = parsed.value.slice(0, slash);
@@ -518,14 +566,29 @@ function parsePart(
     }
   }
   if (type === "text" && !params.charset) params.charset = "us-ascii";
+  return { type, subtype, params };
+}
+
+/** A part as its header describes it, before the parts inside it are read. */
+function describePart(
+  buf: Uint8Array,
+  start: number,
+  end: number,
+  number: string,
+  isMessageRoot: boolean,
+  defaultType: [string, string],
+): { part: MimePart; fields: HeaderField[] } {
+  const bodyStart = findBodyStart(buf, start, end);
+  const fields = parseHeaderFields(utf8.decode(buf.subarray(start, bodyStart)));
+  const { type, subtype, params } = contentType(getHeader(fields, "content-type"), defaultType);
 
   const dispositionHeader = getHeader(fields, "content-disposition");
   const disposition = dispositionHeader ? parseParameterized(dispositionHeader) : null;
   const language = getHeader(fields, "content-language");
   const description = getHeader(fields, "content-description");
 
-  const isMultipart = type === "multipart";
-  const partNumber = isMessageRoot ? (isMultipart ? number : join(number, 1)) : number;
+  // A message whose root is not multipart numbers its body as part 1.
+  const partNumber = isMessageRoot && type !== "multipart" ? join(number, 1) : number;
 
   const part: MimePart = {
     part: partNumber,
@@ -550,51 +613,43 @@ function parsePart(
     body_start: bodyStart,
     body_end: end,
   };
-
-  const canDescend = depth < MAX_DEPTH && ctx.parts < MAX_PARTS;
-  if (isMultipart) {
-    const children: MimePart[] = [];
-    const boundary = params.boundary;
-    if (boundary && canDescend) {
-      const childDefault: [string, string] = subtype === "digest" ? ["message", "rfc822"] : ["text", "plain"];
-      const ranges = splitMultipart(buf, bodyStart, end, boundary);
-      ranges.forEach((r, i) => {
-        if (ctx.parts >= MAX_PARTS) return;
-        children.push(
-          parsePart(ctx, r.start, r.end, join(partNumber, i + 1), false, childDefault, depth + 1).part,
-        );
-      });
-    }
-    // IMAP needs at least one child; describe a multipart without parts as one empty text part.
-    if (children.length === 0) {
-      children.push({
-        part: join(partNumber, 1),
-        type: "text",
-        subtype: "plain",
-        params: { charset: "us-ascii" },
-        id: null,
-        description: null,
-        encoding: "7bit",
-        size: 0,
-        lines: 0,
-        md5: null,
-        disposition: null,
-        language: null,
-        location: null,
-        header_start: bodyStart,
-        body_start: bodyStart,
-        body_end: bodyStart,
-      });
-    }
-    part.parts = children;
-  } else if (type === "message" && (subtype === "rfc822" || subtype === "global") && canDescend) {
-    part.lines = countLines(buf, bodyStart, end);
-    const nested = parsePart(ctx, bodyStart, end, partNumber, true, ["text", "plain"], depth + 1);
-    part.message = { envelope: buildEnvelope(nested.fields), structure: nested.part };
-  } else if (type === "text") {
-    part.lines = countLines(buf, bodyStart, end);
-  }
   return { part, fields };
+}
+
+/** The parts of a multipart part, read up to MAX_PARTS. The parts of a digest are messages unless they say otherwise. */
+function childParts(ctx: Ctx, parent: MimePart, depth: number): MimePart[] {
+  const boundary = parent.params.boundary;
+  if (!boundary) return [];
+  const childDefault: [string, string] = parent.subtype === "digest" ? ["message", "rfc822"] : ["text", "plain"];
+  const children: MimePart[] = [];
+  const ranges = splitMultipart(ctx.buf, parent.body_start, parent.body_end, boundary);
+  ranges.forEach((r, i) => {
+    if (ctx.parts >= MAX_PARTS) return;
+    children.push(parsePart(ctx, r.start, r.end, join(parent.part, i + 1), false, childDefault, depth + 1).part);
+  });
+  return children;
+}
+
+/** An empty text/plain part at `at`, which stands in for the missing parts of a multipart. */
+function emptyTextPart(number: string, at: number): MimePart {
+  return {
+    part: number,
+    type: "text",
+    subtype: "plain",
+    params: { charset: "us-ascii" },
+    id: null,
+    description: null,
+    encoding: "7bit",
+    size: 0,
+    lines: 0,
+    md5: null,
+    disposition: null,
+    language: null,
+    location: null,
+    header_start: at,
+    body_start: at,
+    body_end: at,
+  };
 }
 
 /** Parses a raw message's header, envelope and MIME structure. */

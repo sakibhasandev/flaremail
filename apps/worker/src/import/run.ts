@@ -28,7 +28,7 @@ export interface ImportConfig extends ServerAddress {
   include_trash_and_junk: boolean;
 }
 
-export interface SourceFolder extends PlannedFolder {
+interface SourceFolder extends PlannedFolder {
   uid_validity: number | null;
   /** Every message up to this UID has been handled. */
   last_uid: number;
@@ -122,120 +122,74 @@ export function summarize(state: ImportState): void {
   state.job.total = folders.reduce((n, f) => n + f.total, 0);
 }
 
-export async function runImport(state: ImportState, deps: RunDeps): Promise<"done" | "more"> {
-  const { client } = deps;
-  if (!state.folders) {
-    const planned = planFolders(await client.list(), {
-      gmail: client.isGmail,
-      includeTrashAndJunk: state.config.include_trash_and_junk,
-    });
-    state.folders = [];
-    for (const p of planned) {
-      state.folders.push({ ...p, uid_validity: null, last_uid: 0, total: await client.messageCount(p.name), done: 0, finished: false });
-    }
-    await deps.save(state);
+/** Where a message goes, under which key, and with which flags, from its metadata. */
+function newEntry(state: ImportState, folder: SourceFolder, meta: FetchedMessage): Entry {
+  const folderDest = destination(folder, meta);
+  const flags = importFlags(meta.flags);
+  if ("role" in folderDest && folderDest.role === "drafts" && !flags.includes("\\Draft")) flags.push("\\Draft");
+  return {
+    meta,
+    candidate: { key: sourceKey(state, folder, meta), folder: folderDest, message_id: meta.message_id },
+    flags,
+    download: true,
+    outcome: null,
+  };
+}
+
+/** Messages to download together, with how many of them to download and their size. */
+interface Group {
+  entries: Entry[];
+  downloads: number;
+  bytes: number;
+}
+
+const newGroup = (): Group => ({ entries: [], downloads: 0, bytes: 0 });
+
+function addToGroup(group: Group, e: Entry): void {
+  group.entries.push(e);
+  if (e.download) {
+    group.downloads++;
+    group.bytes += e.meta.size ?? 0;
+  }
+}
+
+/** A message downloaded and written to R2, and what the mailbox is to store for it. */
+interface Stored {
+  entry: Entry;
+  item: ImportItem;
+}
+
+/** Records how storing each message went, and returns the R2 keys of those not stored. */
+function settle(stored: Stored[], results: (ImportItemResult | null)[]): string[] {
+  const unused: string[] = [];
+  results.forEach((r, k) => {
+    const s = stored[k]!;
+    s.entry.outcome = r === null ? "skipped" : r.status === "stored" ? "imported" : r.status;
+    if (r?.status !== "stored") unused.push(s.item.r2_key);
+  });
+  return unused;
+}
+
+/** One run's work through the folders, and what it has used of its budget. */
+class ImportRun {
+  private bytes = 0;
+  private skipNext: boolean;
+
+  constructor(
+    private readonly state: ImportState,
+    private readonly deps: RunDeps,
+  ) {
+    this.skipNext = deps.skipNext;
   }
 
-  let bytes = 0;
-  let skipNext = deps.skipNext;
-  const overBudget = () => deps.now() >= deps.deadline || bytes >= deps.maxBytes;
+  /** Whether the run has used up its time or its bytes. */
+  overBudget(): boolean {
+    return this.deps.now() >= this.deps.deadline || this.bytes >= this.deps.maxBytes;
+  }
 
-  const count = (folder: SourceFolder, e: Entry) => {
-    if (e.outcome === "imported") state.job.imported++;
-    else if (e.outcome === "duplicate") state.job.duplicates++;
-    else state.job.skipped++;
-    folder.done++;
-    folder.last_uid = Math.max(folder.last_uid, e.meta.uid);
-  };
-
-  /**
-   * Stores a group in one call. When that fails, stores each message alone,
-   * and skips one that fails alone too while the mailbox answers (null), so
-   * that one message the mailbox cannot store does not stop the import for
-   * good. When the mailbox itself fails, the error goes up and the run is
-   * tried again later.
-   */
-  const store = async (folder: SourceFolder, stored: { entry: Entry; item: ImportItem }[]): Promise<(ImportItemResult | null)[]> => {
-    try {
-      return await deps.mailbox.importMessages(stored.map((s) => s.item), deps.quotaBytes);
-    } catch (groupErr) {
-      console.warn("import: a group failed; storing its messages one at a time", folder.display, groupErr);
-    }
-    const results: (ImportItemResult | null)[] = [];
-    for (const s of stored) {
-      try {
-        results.push((await deps.mailbox.importMessages([s.item], deps.quotaBytes))[0]!);
-      } catch (err) {
-        // A question about no messages fails only when the mailbox does; then this message is not to blame.
-        await deps.mailbox.importExisting([]);
-        console.warn("import: skipping a message the mailbox could not store", folder.display, s.entry.meta.uid, err);
-        results.push(null);
-      }
-    }
-    return results;
-  };
-
-  /** Downloads and stores a group of entries, in UID order. */
-  const flush = async (folder: SourceFolder, group: Entry[]) => {
-    const wanted = group.filter((e) => e.download);
-    const bodies = new Map<number, Uint8Array>();
-    if (wanted.length) {
-      for (const f of await client.fetch(formatUidSet(wanted.map((e) => e.meta.uid)), { body: true })) {
-        if (f.raw) bodies.set(f.uid, f.raw);
-      }
-    }
-    const stored: { entry: Entry; item: ImportItem }[] = [];
-    for (const e of wanted) {
-      const raw = bodies.get(e.meta.uid);
-      // Gone since the metadata was read, too large, or unreadable.
-      if (!raw || raw.length === 0 || raw.length > MAX_MESSAGE_BYTES) {
-        e.outcome = "skipped";
-        continue;
-      }
-      bytes += raw.length;
-      try {
-        const { index, search } = await indexMessage(raw);
-        const r2Key = await deps.putRaw(raw);
-        stored.push({
-          entry: e,
-          item: {
-            r2_key: r2Key,
-            size: raw.length,
-            received_at: e.meta.internal_date ?? index.date ?? deps.now(),
-            index,
-            search,
-            key: e.candidate.key,
-            folder: e.candidate.folder,
-            flags: e.flags,
-          },
-        });
-      } catch (err) {
-        console.warn("import: could not read a message", folder.display, e.meta.uid, err);
-        e.outcome = "skipped";
-      }
-    }
-    const results = stored.length ? await store(folder, stored) : [];
-    const unused: string[] = [];
-    results.forEach((r, k) => {
-      const s = stored[k]!;
-      s.entry.outcome = r === null ? "skipped" : r.status === "stored" ? "imported" : r.status;
-      if (r?.status !== "stored") unused.push(s.item.r2_key);
-    });
-    if (unused.length) await deps.deleteRaw(unused);
-    // Count up to the first message that did not fit; the rest wait for more room.
-    for (const e of group) {
-      if (e.outcome === "full") {
-        await deps.save(state);
-        throw new MailboxFull();
-      }
-      count(folder, e);
-    }
-    await deps.save(state);
-  };
-
-  for (const folder of state.folders) {
-    if (folder.finished) continue;
-    if (overBudget()) return "more";
+  /** Imports a folder from where it stopped. False when the budget ran out first. */
+  async importFolder(folder: SourceFolder): Promise<boolean> {
+    const { client } = this.deps;
     const status = await client.examine(folder.name);
     if (folder.uid_validity !== null && status.uid_validity !== folder.uid_validity) {
       // The server renumbered the folder. Start it again; mail already
@@ -248,65 +202,191 @@ export async function runImport(state: ImportState, deps: RunDeps): Promise<"don
     const uids = status.exists === 0 ? [] : await client.searchUids(folder.last_uid + 1);
 
     for (let w = 0; w < uids.length; w += WINDOW) {
-      if (overBudget()) return "more";
-      const window = uids.slice(w, w + WINDOW);
-      const metas = (await client.fetch(formatUidSet(window), { messageId: true })).sort((a, b) => a.uid - b.uid);
-      const entries: Entry[] = metas.map((meta) => {
-        const folderDest = destination(folder, meta);
-        const flags = importFlags(meta.flags);
-        if ("role" in folderDest && folderDest.role === "drafts" && !flags.includes("\\Draft")) flags.push("\\Draft");
-        return {
-          meta,
-          candidate: { key: sourceKey(state, folder, meta), folder: folderDest, message_id: meta.message_id },
-          flags,
-          download: true,
-          outcome: null,
-        };
-      });
-      const existing = entries.length ? await deps.mailbox.importExisting(entries.map((e) => e.candidate)) : [];
-
-      let group: Entry[] = [];
-      let groupBytes = 0;
-      let groupDownloads = 0;
-      for (let k = 0; k < entries.length; k++) {
-        const e = entries[k]!;
-        if (existing[k]) {
-          e.download = false;
-          e.outcome = "duplicate";
-        } else if ((e.meta.size ?? 0) > MAX_MESSAGE_BYTES || skipNext) {
-          e.download = false;
-          e.outcome = "skipped";
-          if (skipNext) console.warn("import: skipping a message that stopped earlier runs", folder.display, e.meta.uid);
-          skipNext = false;
-        }
-        if (!e.download && group.length === 0) {
-          count(folder, e);
-          continue;
-        }
-        group.push(e);
-        if (e.download) {
-          groupDownloads++;
-          groupBytes += e.meta.size ?? 0;
-        }
-        if (groupDownloads >= deps.groupSize || groupBytes >= GROUP_BYTES) {
-          if (overBudget()) return "more";
-          await flush(folder, group);
-          group = [];
-          groupBytes = 0;
-          groupDownloads = 0;
-        }
-      }
-      if (group.length) {
-        if (overBudget()) return "more";
-        await flush(folder, group);
-      }
-      // UIDs in the window that no longer exist are passed over too.
-      folder.last_uid = Math.max(folder.last_uid, window[window.length - 1]!);
-      await deps.save(state);
+      if (this.overBudget()) return false;
+      if (!(await this.importWindow(folder, uids.slice(w, w + WINDOW)))) return false;
     }
     folder.finished = true;
     folder.total = folder.done;
-    await deps.save(state);
+    await this.deps.save(this.state);
+    return true;
+  }
+
+  /**
+   * Imports a window of UIDs: reads their metadata, asks the mailbox which
+   * it has, and downloads the rest in groups. False when the budget ran out first.
+   */
+  private async importWindow(folder: SourceFolder, window: number[]): Promise<boolean> {
+    const metas = (await this.deps.client.fetch(formatUidSet(window), { messageId: true })).sort((a, b) => a.uid - b.uid);
+    const entries = metas.map((meta) => newEntry(this.state, folder, meta));
+    const existing = entries.length ? await this.deps.mailbox.importExisting(entries.map((e) => e.candidate)) : [];
+
+    let group = newGroup();
+    for (let k = 0; k < entries.length; k++) {
+      const e = entries[k]!;
+      this.passOver(folder, e, existing[k]);
+      if (!e.download && group.entries.length === 0) {
+        this.count(folder, e);
+        continue;
+      }
+      addToGroup(group, e);
+      if (!this.isFull(group)) continue;
+      if (this.overBudget()) return false;
+      await this.flush(folder, group.entries);
+      group = newGroup();
+    }
+    if (group.entries.length) {
+      if (this.overBudget()) return false;
+      await this.flush(folder, group.entries);
+    }
+    // UIDs in the window that no longer exist are passed over too.
+    folder.last_uid = Math.max(folder.last_uid, window[window.length - 1]!);
+    await this.deps.save(this.state);
+    return true;
+  }
+
+  /** A group is downloaded once it holds `groupSize` messages to download, or GROUP_BYTES. */
+  private isFull(group: Group): boolean {
+    return group.downloads >= this.deps.groupSize || group.bytes >= GROUP_BYTES;
+  }
+
+  /** Marks a message not to download: one the mailbox has, one too large, or the one to skip. */
+  private passOver(folder: SourceFolder, e: Entry, exists: boolean | undefined): void {
+    if (exists) {
+      e.download = false;
+      e.outcome = "duplicate";
+    } else if ((e.meta.size ?? 0) > MAX_MESSAGE_BYTES || this.skipNext) {
+      e.download = false;
+      e.outcome = "skipped";
+      if (this.skipNext) console.warn("import: skipping a message that stopped earlier runs", folder.display, e.meta.uid);
+      this.skipNext = false;
+    }
+  }
+
+  /** Counts a message as handled, and moves the folder's position past it. */
+  private count(folder: SourceFolder, e: Entry): void {
+    if (e.outcome === "imported") this.state.job.imported++;
+    else if (e.outcome === "duplicate") this.state.job.duplicates++;
+    else this.state.job.skipped++;
+    folder.done++;
+    folder.last_uid = Math.max(folder.last_uid, e.meta.uid);
+  }
+
+  /** Downloads and stores a group of entries, in UID order. */
+  private async flush(folder: SourceFolder, group: Entry[]): Promise<void> {
+    const wanted = group.filter((e) => e.download);
+    const bodies = await this.download(wanted);
+    const stored: Stored[] = [];
+    for (const e of wanted) {
+      const s = await this.prepare(folder, e, bodies.get(e.meta.uid));
+      if (s) stored.push(s);
+    }
+    const results = stored.length ? await this.store(folder, stored) : [];
+    const unused = settle(stored, results);
+    if (unused.length) await this.deps.deleteRaw(unused);
+    // Count up to the first message that did not fit; the rest wait for more room.
+    for (const e of group) {
+      if (e.outcome === "full") {
+        await this.deps.save(this.state);
+        throw new MailboxFull();
+      }
+      this.count(folder, e);
+    }
+    await this.deps.save(this.state);
+  }
+
+  /** The bodies of these entries' messages, by UID. */
+  private async download(wanted: Entry[]): Promise<Map<number, Uint8Array>> {
+    const bodies = new Map<number, Uint8Array>();
+    if (!wanted.length) return bodies;
+    for (const f of await this.deps.client.fetch(formatUidSet(wanted.map((e) => e.meta.uid)), { body: true })) {
+      if (f.raw) bodies.set(f.uid, f.raw);
+    }
+    return bodies;
+  }
+
+  /** Indexes a downloaded message and writes it to R2. Null, with the entry skipped, when that cannot be done. */
+  private async prepare(folder: SourceFolder, e: Entry, raw: Uint8Array | undefined): Promise<Stored | null> {
+    // Gone since the metadata was read, too large, or unreadable.
+    if (!raw || raw.length === 0 || raw.length > MAX_MESSAGE_BYTES) {
+      e.outcome = "skipped";
+      return null;
+    }
+    this.bytes += raw.length;
+    try {
+      const { index, search } = await indexMessage(raw);
+      const r2Key = await this.deps.putRaw(raw);
+      return {
+        entry: e,
+        item: {
+          r2_key: r2Key,
+          size: raw.length,
+          received_at: e.meta.internal_date ?? index.date ?? this.deps.now(),
+          index,
+          search,
+          key: e.candidate.key,
+          folder: e.candidate.folder,
+          flags: e.flags,
+        },
+      };
+    } catch (err) {
+      console.warn("import: could not read a message", folder.display, e.meta.uid, err);
+      e.outcome = "skipped";
+      return null;
+    }
+  }
+
+  /**
+   * Stores a group in one call. When that fails, stores each message alone,
+   * and skips one that fails alone too while the mailbox answers (null), so
+   * that one message the mailbox cannot store does not stop the import for
+   * good. When the mailbox itself fails, the error goes up and the run is
+   * tried again later.
+   */
+  private async store(folder: SourceFolder, stored: Stored[]): Promise<(ImportItemResult | null)[]> {
+    const { mailbox, quotaBytes } = this.deps;
+    try {
+      return await mailbox.importMessages(stored.map((s) => s.item), quotaBytes);
+    } catch (groupErr) {
+      console.warn("import: a group failed; storing its messages one at a time", folder.display, groupErr);
+    }
+    const results: (ImportItemResult | null)[] = [];
+    for (const s of stored) {
+      try {
+        results.push((await mailbox.importMessages([s.item], quotaBytes))[0]!);
+      } catch (err) {
+        // A question about no messages fails only when the mailbox does; then this message is not to blame.
+        await mailbox.importExisting([]);
+        console.warn("import: skipping a message the mailbox could not store", folder.display, s.entry.meta.uid, err);
+        results.push(null);
+      }
+    }
+    return results;
+  }
+}
+
+/** Lists the account's folders on the first run, with how many messages each holds, and saves the plan. */
+async function listFolders(state: ImportState, deps: RunDeps): Promise<SourceFolder[]> {
+  const { client } = deps;
+  const planned = planFolders(await client.list(), {
+    gmail: client.isGmail,
+    includeTrashAndJunk: state.config.include_trash_and_junk,
+  });
+  const folders: SourceFolder[] = [];
+  state.folders = folders;
+  for (const p of planned) {
+    folders.push({ ...p, uid_validity: null, last_uid: 0, total: await client.messageCount(p.name), done: 0, finished: false });
+  }
+  await deps.save(state);
+  return folders;
+}
+
+export async function runImport(state: ImportState, deps: RunDeps): Promise<"done" | "more"> {
+  const folders = state.folders ?? (await listFolders(state, deps));
+  const run = new ImportRun(state, deps);
+  for (const folder of folders) {
+    if (folder.finished) continue;
+    if (run.overBudget()) return "more";
+    if (!(await run.importFolder(folder))) return "more";
   }
   return "done";
 }

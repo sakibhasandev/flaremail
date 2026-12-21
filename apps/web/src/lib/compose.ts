@@ -122,7 +122,7 @@ export function draftState(m: MessageDetail, mailbox: Mailbox, attachments: Comp
   };
 }
 
-export function bytesToBase64(bytes: Uint8Array): string {
+function bytesToBase64(bytes: Uint8Array): string {
   let s = "";
   const chunk = 0x8000;
   for (let i = 0; i < bytes.length; i += chunk) s += String.fromCharCode(...bytes.subarray(i, i + chunk));
@@ -130,7 +130,7 @@ export function bytesToBase64(bytes: Uint8Array): string {
 }
 
 let keySeq = 0;
-export const attachmentKey = () => `att-${++keySeq}`;
+const attachmentKey = () => `att-${++keySeq}`;
 
 /** Downloads a message's attachments so a forward or a reopened draft can send them again. */
 export async function fetchAttachments(base: string, list: AttachmentInfo[]): Promise<ComposeAttachment[]> {

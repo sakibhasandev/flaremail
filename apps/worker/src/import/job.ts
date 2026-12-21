@@ -34,7 +34,7 @@ const LIMIT_WAIT_MS = 60 * 60_000;
 /** A run that has not saved for this long has stopped; the next request starts another. */
 export const STALE_MS = 10 * 60_000;
 
-export interface StartImportInput {
+interface StartImportInput {
   id: string;
   mailbox_id: string;
   provider: ImportProviderId;

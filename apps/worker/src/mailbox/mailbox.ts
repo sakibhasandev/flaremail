@@ -192,6 +192,31 @@ function labelFromMove(spamFolders: { junk: number | null; trash: number | null 
   return from === spamFolders.junk && to !== spamFolders.trash ? "ham" : null;
 }
 
+/** Whether a sender rule or failed authentication sends a delivery to Junk, whatever the spam filter says. */
+function decidedJunk(rule: SenderAction | null, junk: DeliverInput["junk"]): boolean {
+  // An allow rule trusts a sender, not mail forged in its name: a DMARC failure stays in Junk.
+  return rule === "block" || (junk.junk && (rule !== "allow" || junk.dmarc_failed));
+}
+
+/** Where a delivery goes, Inbox or Junk, with which flags, and what it keeps of the AI features' answers. */
+function deliveryPlacement(rule: SenderAction | null, input: DeliverInput): { junk: boolean; flags: string[]; ai: MessageAi | null } {
+  const decided = decidedJunk(rule, input.junk);
+  // The spam filter only adds caution where neither a sender list nor authentication decided.
+  const spam = rule === null && !input.junk.junk ? input.spam : undefined;
+  const tab = decided ? undefined : input.tab;
+  const junk = decided || spam?.action === "junk";
+  // Key details make mail easier to act on, so mail that is junk or doubted gets none.
+  const details = junk || spam?.action === "warning" ? undefined : input.details;
+  const flags = junk ? ["$Junk"] : [];
+  if (spam?.action === "junk" && spam.verdict === "phishing") flags.push("$Phishing");
+  return { junk, flags, ai: keptAi({ spam, tab, details }) };
+}
+
+/** The AI features' answers that a message keeps, or null when there are none. */
+function keptAi({ spam, tab, details }: Pick<MessageAi, "spam" | "tab" | "details">): MessageAi | null {
+  return spam || tab || details ? { ...(spam && { spam }), ...(tab && { tab }), ...(details && { details }) } : null;
+}
+
 export type MessageFilter = "unread" | "read" | "starred" | "unstarred";
 
 /** The columns of `messages`, or of an alias of it, that list conditions read. */
@@ -290,6 +315,30 @@ const TARGET = {
 
 type TargetRow = Pick<MessageRow, keyof typeof TARGET>;
 
+/** A batch's item for a message moved or copied: where it now is. */
+type PlacedItem = BatchItem & { new_id: string; new_uid: number };
+
+/** What a batch's transaction leaves to do once it commits, and whether it keeps spam examples. */
+interface BatchWork {
+  /** Whether mail marked as spam or as good mail is kept as examples, while the spam filter is on. */
+  learn: boolean;
+  /** R2 keys of the messages removed, deleted when no message points at them. */
+  keys: string[];
+  /** Folders whose WebSockets are told of the change. */
+  touched: Set<number>;
+  /** Mail marked as spam or as good mail. */
+  examples: Map<string, SpamLabel>;
+}
+
+/** Checks that a batch request has what its action needs. */
+function checkBatch(req: BatchRequest): void {
+  if ((req.action === "move" || req.action === "copy") && req.to_folder_id === undefined) throw badRequest("to_folder_id is required.");
+  if (req.action === "flags" && !req.flags) throw badRequest("flags is required.");
+  if (req.action === "categorize" && !(req.category === "primary" || CATEGORIES.includes(req.category!))) {
+    throw badRequest(`category must be one of primary, ${CATEGORIES.join(", ")}.`);
+  }
+}
+
 /**
  * The condition that a message of a folder has a UID in `ranges`. The ranges
  * go in as one JSON parameter, however many there are (SQLite allows only so
@@ -346,6 +395,31 @@ function toListSummary(
   return summary;
 }
 
+/** How many rows a page of a list or a search holds: as many as asked, from 1 to MAX_PAGE. */
+function pageSize(limit: number | undefined): number {
+  return Math.min(Math.max(limit ?? DEFAULT_PAGE, 1), MAX_PAGE);
+}
+
+/** Counts a message in its conversation's summary; `listed` is whether it is in the list itself. */
+function addToConversation(
+  c: ConversationSummary,
+  r: Pick<MessageRow, "id" | "seen" | "flagged" | "from_json"> & { listed: number },
+): void {
+  c.count++;
+  if (r.listed) {
+    c.ids.unshift(r.id);
+    if (!r.seen) c.unread = true;
+    if (r.flagged) c.flagged = true;
+  }
+  const from = r.from_json ? (JSON.parse(r.from_json) as EmailAddress) : null;
+  if (!from) return;
+  // Each sender once, where they first wrote.
+  const address = from.address.toLowerCase();
+  const known = c.senders.find((x) => x.address.toLowerCase() === address);
+  if (known) known.unread ||= !r.seen;
+  else c.senders.push({ name: from.name, address: from.address, unread: !r.seen });
+}
+
 /** Subject with reply and forward prefixes removed, used to group replies that lack References. */
 export function threadSubject(subject: string): string {
   return subject
@@ -380,7 +454,7 @@ const IN_ROLES: Record<string, FolderRole> = {
   trash: "trash",
 };
 
-export interface SearchQuery {
+interface SearchQuery {
   /** `in:` and `label:` terms, lower case. */
   folders: { op: "in" | "label"; name: string }[];
   /** `in:anywhere`: Junk and Trash too. */
@@ -400,7 +474,7 @@ export interface SearchQuery {
  * seconds since 1970), and `newer_than:` and `older_than:` a span (`7d`, `2w`, `6m`, `1y`).
  * `newer:` and `older:` are Gmail's other names for `after:` and `before:`.
  */
-export interface TimeTerm {
+interface TimeTerm {
   op: "after" | "before" | "newer_than" | "older_than";
   value: string;
 }
@@ -408,26 +482,85 @@ export interface TimeTerm {
 const DAY_VALUE = /^(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}|\d{9,11})$/;
 const SPAN_VALUE = /^\d{1,4}[dwmy]$/;
 
+/** A narrowing operator: the values it takes, and how a value it takes narrows the query. A term with any other value stays text. */
+interface SearchOperator {
+  takes: (value: string) => boolean;
+  read: (out: SearchQuery, value: string) => void;
+}
+
+/** `in:` and `label:` name a folder; `in:anywhere` takes in Junk and Trash. */
+function folderOperator(op: "in" | "label"): SearchOperator {
+  return {
+    takes: (value) => value !== "",
+    read: (out, value) => {
+      if (op === "in" && value === "anywhere") out.anywhere = true;
+      else out.folders.push({ op, name: labelSearchName(value) });
+    },
+  };
+}
+
+/** A date operator, kept as `op`, whose value is written as `pattern` wants. */
+function timeOperator(op: TimeTerm["op"], pattern: RegExp): SearchOperator {
+  return { takes: (value) => pattern.test(value), read: (out, value) => out.times.push({ op, value }) };
+}
+
+/** The narrowing operators by name, in a Map so that no name finds what objects inherit. */
+const SEARCH_OPERATORS = new Map<string, SearchOperator>([
+  ["in", folderOperator("in")],
+  ["label", folderOperator("label")],
+  ["is", { takes: (value) => value in MESSAGE_FILTERS, read: (out, value) => out.is.push(value as MessageFilter) }],
+  [
+    "category",
+    {
+      takes: (value) => value === "primary" || CATEGORIES.includes(value as Category),
+      read: (out, value) => out.categories.push(value as Category | "primary"),
+    },
+  ],
+  [
+    "has",
+    {
+      takes: (value) => value === "attachment" || value === "attachments",
+      read: (out) => {
+        out.attachment = true;
+      },
+    },
+  ],
+  ["after", timeOperator("after", DAY_VALUE)],
+  ["newer", timeOperator("after", DAY_VALUE)],
+  ["before", timeOperator("before", DAY_VALUE)],
+  ["older", timeOperator("before", DAY_VALUE)],
+  ["newer_than", timeOperator("newer_than", SPAN_VALUE)],
+  ["older_than", timeOperator("older_than", SPAN_VALUE)],
+]);
+
 /** Splits Gmail's narrowing operators (`in:`, `label:`, `is:`, `category:`, `has:`, dates) from the words of a search. */
 export function parseSearchQuery(q: string): SearchQuery {
   const out: SearchQuery = { folders: [], anywhere: false, is: [], categories: [], attachment: false, times: [], text: "" };
   const rest: string[] = [];
   for (const m of q.matchAll(/(?:(\w+):)?(?:"([^"]*)"|(\S+))/g)) {
-    const op = m[1]?.toLowerCase();
+    const operator = m[1] === undefined ? undefined : SEARCH_OPERATORS.get(m[1].toLowerCase());
     const value = (m[2] ?? m[3] ?? "").toLowerCase();
-    if (op === "in" && value === "anywhere") out.anywhere = true;
-    else if ((op === "in" || op === "label") && value) out.folders.push({ op, name: labelSearchName(value) });
-    else if (op === "is" && value in MESSAGE_FILTERS) out.is.push(value as MessageFilter);
-    else if (op === "category" && (value === "primary" || CATEGORIES.includes(value as Category))) {
-      out.categories.push(value as Category | "primary");
-    } else if (op === "has" && (value === "attachment" || value === "attachments")) out.attachment = true;
-    else if ((op === "after" || op === "newer") && DAY_VALUE.test(value)) out.times.push({ op: "after", value });
-    else if ((op === "before" || op === "older") && DAY_VALUE.test(value)) out.times.push({ op: "before", value });
-    else if ((op === "newer_than" || op === "older_than") && SPAN_VALUE.test(value)) out.times.push({ op, value });
+    if (operator?.takes(value)) operator.read(out, value);
     else rest.push(m[0]);
   }
   out.text = rest.join(" ");
   return out;
+}
+
+/** Whether a search has operators besides `in:` and `label:` that narrow it, so that it needs no words. */
+function isNarrowed(parsed: SearchQuery): boolean {
+  return parsed.is.length > 0 || parsed.categories.length > 0 || parsed.attachment || parsed.times.length > 0;
+}
+
+/**
+ * The folder an `in:` or `label:` term names. `in:` names a system folder by its role, as in
+ * `in:spam`, or any folder by its name; `label:` only a folder the person made.
+ */
+function findSearchFolder<F extends Pick<FolderRow, "name" | "role">>(all: F[], term: SearchQuery["folders"][number]): F | undefined {
+  const role = term.op === "in" ? IN_ROLES[term.name] : undefined;
+  return role
+    ? all.find((f) => f.role === role)
+    : all.find((f) => (term.op === "in" || !f.role) && labelSearchName(f.name) === term.name);
 }
 
 /** How far ahead of UTC an IANA time zone is at an instant, in milliseconds; 0 for UTC or an unknown zone. */
@@ -478,15 +611,35 @@ export function timeRange(times: TimeTerm[], now: number, timeZone?: string): { 
   let since: number | null = null;
   let until: number | null = null;
   for (const t of times) {
-    if (t.op === "after" || t.op === "newer_than") {
-      const at = t.op === "after" ? dayStart(t.value, timeZone) : spanBefore(t.value, now);
-      since = since === null ? at : Math.max(since, at);
-    } else {
-      const at = t.op === "before" ? dayStart(t.value, timeZone) : spanBefore(t.value, now);
-      until = until === null ? at : Math.min(until, at);
-    }
+    const at = t.op === "after" || t.op === "before" ? dayStart(t.value, timeZone) : spanBefore(t.value, now);
+    if (t.op === "after" || t.op === "newer_than") since = Math.max(since ?? at, at);
+    else until = Math.min(until ?? at, at);
   }
   return { since, until };
+}
+
+/** The search index's columns that `from:`, `to:`, `cc:`, `subject:` and `body:` search. */
+const FTS_COLUMNS: Record<string, string> = {
+  from: "sender",
+  to: "recipients",
+  cc: "recipients",
+  subject: "subject",
+  body: "body",
+};
+
+/** One term of a search as an FTS5 expression: a quoted phrase, or words that each match as a prefix; null when it has no word. */
+function ftsTerm(field: string | undefined, phrase: string | undefined, word: string | undefined): string | null {
+  const column = field && FTS_COLUMNS[field];
+  let text = phrase ?? word ?? "";
+  if (field && !column) text = `${field}:${text}`;
+  // Keep only characters the tokenizer indexes; the rest separate words.
+  const tokens = text
+    .split(/[^\p{L}\p{N}_]+/u)
+    .filter(Boolean)
+    .map((t) => `"${t.replace(/"/g, '""')}"`);
+  if (tokens.length === 0) return null;
+  const expr = phrase !== undefined ? tokens.join(" + ") : tokens.map((t) => `${t}*`).join(" ");
+  return column ? `${column} : (${expr})` : `(${expr})`;
 }
 
 /**
@@ -495,36 +648,18 @@ export function timeRange(times: TimeTerm[], now: number, timeZone?: string): { 
  * is rent and either invoice or bill.
  */
 export function buildFtsQuery(q: string): string | null {
-  const columns: Record<string, string> = {
-    from: "sender",
-    to: "recipients",
-    cc: "recipients",
-    subject: "subject",
-    body: "body",
-  };
   // Terms that must all match, each one term or several of which one will do.
   const groups: string[][] = [];
   let or = false;
   const re = /(?:(\w+):)?(?:"([^"]*)"|(\S+))/g;
   for (const m of q.matchAll(re)) {
     const field = m[1]?.toLowerCase();
-    const phrase = m[2];
-    const word = m[3];
-    if (!field && word === "OR") {
+    if (!field && m[3] === "OR") {
       or = groups.length > 0;
       continue;
     }
-    const column = field && columns[field];
-    let text = phrase ?? word ?? "";
-    if (field && !column) text = `${field}:${text}`;
-    // Keep only characters the tokenizer indexes; the rest separate words.
-    const tokens = text
-      .split(/[^\p{L}\p{N}_]+/u)
-      .filter(Boolean)
-      .map((t) => `"${t.replace(/"/g, '""')}"`);
-    if (tokens.length === 0) continue;
-    const expr = phrase !== undefined ? tokens.join(" + ") : tokens.map((t) => `${t}*`).join(" ");
-    const term = column ? `${column} : (${expr})` : `(${expr})`;
+    const term = ftsTerm(field, m[2], m[3]);
+    if (term === null) continue;
     if (or) groups.at(-1)!.push(term);
     else groups.push([term]);
     or = false;
@@ -1214,14 +1349,17 @@ export class Mailbox extends DurableObject<AppEnv> {
     const none: ArrivalQuestions = { spam: false, tab: false, details: "none" };
     if ((!input.spam_filter && !input.smart_tabs && !input.key_details) || this.hasDelivery(input.dedupe_key)) return none;
     const rule = this.senderRule(input.sender);
-    if (rule === "block" || (input.junk.junk && (rule !== "allow" || input.junk.dmarc_failed))) return none;
+    if (decidedJunk(rule, input.junk)) return none;
     const spam = input.spam_filter && rule === null && !input.junk.junk;
     if (!spam && !input.smart_tabs && !input.key_details) return none;
     // People's mail: no question, and key details from patterns alone.
-    if ((input.sender && this.hasWrittenTo(input.sender.toLowerCase())) || this.repliesToOwnMail(input.refs)) {
-      return { ...none, details: input.key_details ? "patterns" : "none" };
-    }
+    if (this.isPeoplesMail(input.sender, input.refs)) return { ...none, details: input.key_details ? "patterns" : "none" };
     return { spam, tab: input.smart_tabs, details: input.key_details ? "model" : "none" };
+  }
+
+  /** Whether mail is from an address the mailbox has written to, or replies to the mailbox's own mail. */
+  private isPeoplesMail(sender: string | null, refs: string[]): boolean {
+    return (!!sender && this.hasWrittenTo(sender.toLowerCase())) || this.repliesToOwnMail(refs);
   }
 
   /** Stores an incoming message in Inbox or Junk, or a delivery-failure notice. Called once per mailbox for each delivery. */
@@ -1231,19 +1369,7 @@ export class Mailbox extends DurableObject<AppEnv> {
       if (input.quota_bytes !== null && this.metaNumber("storage_bytes") + input.size > input.quota_bytes) {
         return { status: "full" };
       }
-      const rule = this.senderRule(input.sender);
-      // An allow rule trusts a sender, not mail forged in its name: a DMARC failure stays in Junk.
-      const decided = rule === "block" || (input.junk.junk && (rule !== "allow" || input.junk.dmarc_failed));
-      // The spam filter only adds caution where neither a sender list nor authentication decided.
-      const spam = rule === null && !input.junk.junk ? input.spam : undefined;
-      const tab = decided ? undefined : input.tab;
-      const junk = decided || spam?.action === "junk";
-      // Key details make mail easier to act on, so mail that is junk or doubted gets none.
-      const details = junk || spam?.action === "warning" ? undefined : input.details;
-      const flags = junk ? ["$Junk"] : [];
-      if (spam?.action === "junk" && spam.verdict === "phishing") flags.push("$Phishing");
-      const ai: MessageAi | null =
-        spam || tab || details ? { ...(spam && { spam }), ...(tab && { tab }), ...(details && { details }) } : null;
+      const { junk, flags, ai } = deliveryPlacement(this.senderRule(input.sender), input);
       const folder = this.folderRow(junk ? "junk" : "inbox");
       const modseq = this.nextModseq();
       const { id, uid } = this.insertMessage(folder, input, flags, modseq, ai);
@@ -1377,55 +1503,16 @@ export class Mailbox extends DurableObject<AppEnv> {
     limit?: number;
     cursor?: string;
   }): Page<MessageSummary> {
-    const limit = Math.min(Math.max(opts.limit ?? DEFAULT_PAGE, 1), MAX_PAGE);
-    if (opts.thread !== undefined) {
-      const rows = this.db
-        .select(SUMMARY)
-        .from(messages)
-        .where(eq(messages.thread_id, opts.thread))
-        .orderBy(asc(messages.received_at), asc(messages.seq))
-        .limit(MAX_PAGE)
-        .all();
-      return { items: rows.map(toSummary), next_cursor: null };
-    }
+    const limit = pageSize(opts.limit);
+    if (opts.thread !== undefined) return this.threadMessages(opts.thread);
     const cursor = decodeCursor(opts.cursor);
-    const folderId = opts.folder === "all" ? null : this.folderRow(opts.folder ?? "inbox").id;
-    const categories = opts.categories ?? [];
-    const scope: ListScope = (t) =>
-      and(
-        folderId === null ? notInArray(t.folder_id, this.foldersWithRoles(["junk", "trash"])) : eq(t.folder_id, folderId),
-        inCategories(t, categories),
-      )!;
+    const scope = this.listScope(opts.folder, opts.categories ?? []);
 
     // The list's own rows are `messages`; the subqueries below read it again under other names.
     const m = messages;
     const filter = opts.is;
     const where: (SQL | undefined)[] = [scope(m), filter && MESSAGE_FILTERS[filter](m)];
-    if (opts.group === "thread") {
-      // A conversation's newest message in the list stands for it.
-      const n = alias(messages, "n");
-      const newer = this.db
-        .select({ one: sql`1` })
-        .from(n)
-        .where(
-          and(
-            eq(n.thread_id, m.thread_id),
-            scope(n),
-            filter && MESSAGE_FILTERS[filter](n),
-            or(gt(n.received_at, m.received_at), and(eq(n.received_at, m.received_at), gt(n.seq, m.seq))),
-          ),
-        );
-      where.push(notExists(newer));
-      if (filter && !CONVERSATION_FILTERS[filter].any) {
-        // A read conversation has no unread message in the list, an unstarred one no starred message.
-        const o = alias(messages, "o");
-        const other = this.db
-          .select({ one: sql`1` })
-          .from(o)
-          .where(and(eq(o.thread_id, m.thread_id), scope(o), CONVERSATION_FILTERS[filter].test(o)));
-        where.push(notExists(other));
-      }
-    }
+    if (opts.group === "thread") where.push(...this.conversationHeads(scope, filter));
     if (cursor) {
       const [time, seq] = [Number(cursor[0]), Number(cursor[1])];
       where.push(or(lt(m.received_at, time), and(eq(m.received_at, time), lt(m.seq, seq))));
@@ -1452,6 +1539,57 @@ export class Mailbox extends DurableObject<AppEnv> {
       items,
       next_cursor: more && last ? encodeCursor([last.received_at, last.seq]) : null,
     };
+  }
+
+  /** A conversation's messages, oldest first, wherever they are. */
+  private threadMessages(threadId: string): Page<MessageSummary> {
+    const rows = this.db
+      .select(SUMMARY)
+      .from(messages)
+      .where(eq(messages.thread_id, threadId))
+      .orderBy(asc(messages.received_at), asc(messages.seq))
+      .limit(MAX_PAGE)
+      .all();
+    return { items: rows.map(toSummary), next_cursor: null };
+  }
+
+  /** Which messages a list holds: a folder's, or with `all` every folder's but Junk and Trash, in some inbox tabs if given. */
+  private listScope(folder: FolderRef | "all" | undefined, categories: (Category | "primary")[]): ListScope {
+    const folderId = folder === "all" ? null : this.folderRow(folder ?? "inbox").id;
+    return (t) =>
+      and(
+        folderId === null ? notInArray(t.folder_id, this.foldersWithRoles(["junk", "trash"])) : eq(t.folder_id, folderId),
+        inCategories(t, categories),
+      )!;
+  }
+
+  /**
+   * The conditions that leave one row per conversation in a list grouped by thread: its newest
+   * message there, of those that pass `filter`.
+   */
+  private conversationHeads(scope: ListScope, filter: MessageFilter | undefined): SQL[] {
+    const m = messages;
+    // A conversation's newest message in the list stands for it.
+    const n = alias(messages, "n");
+    const newer = this.db
+      .select({ one: sql`1` })
+      .from(n)
+      .where(
+        and(
+          eq(n.thread_id, m.thread_id),
+          scope(n),
+          filter && MESSAGE_FILTERS[filter](n),
+          or(gt(n.received_at, m.received_at), and(eq(n.received_at, m.received_at), gt(n.seq, m.seq))),
+        ),
+      );
+    if (!filter || CONVERSATION_FILTERS[filter].any) return [notExists(newer)];
+    // A read conversation has no unread message in the list, an unstarred one no starred message.
+    const o = alias(messages, "o");
+    const other = this.db
+      .select({ one: sql`1` })
+      .from(o)
+      .where(and(eq(o.thread_id, m.thread_id), scope(o), CONVERSATION_FILTERS[filter].test(o)));
+    return [notExists(newer), notExists(other)];
   }
 
   /** What a list grouped by thread shows of each conversation. */
@@ -1481,19 +1619,7 @@ export class Mailbox extends DurableObject<AppEnv> {
         c = { count: 0, ids: [], unread: false, flagged: false, senders: [] };
         out.set(r.thread_id, c);
       }
-      c.count++;
-      if (r.listed) {
-        c.ids.unshift(r.id);
-        if (!r.seen) c.unread = true;
-        if (r.flagged) c.flagged = true;
-      }
-      const from = r.from_json ? (JSON.parse(r.from_json) as EmailAddress) : null;
-      if (!from) continue;
-      // Each sender once, where they first wrote.
-      const address = from.address.toLowerCase();
-      const known = c.senders.find((x) => x.address.toLowerCase() === address);
-      if (known) known.unread ||= !r.seen;
-      else c.senders.push({ name: from.name, address: from.address, unread: !r.seen });
+      addToConversation(c, r);
     }
     return out;
   }
@@ -1517,29 +1643,41 @@ export class Mailbox extends DurableObject<AppEnv> {
     const parsed = parseSearchQuery(opts.q);
     const query = buildFtsQuery(parsed.text);
     // As in Gmail, `in:` and `label:` name one folder each; a message is in only one.
-    const folderIds = new Set<number>();
-    if (opts.folder !== undefined) folderIds.add(this.folderRow(opts.folder).id);
-    if (parsed.folders.length) {
-      const all = this.db.select({ id: folders.id, name: folders.name, role: folders.role }).from(folders).all();
-      for (const term of parsed.folders) {
-        const role = term.op === "in" ? IN_ROLES[term.name] : undefined;
-        const found = role
-          ? all.find((f) => f.role === role)
-          : all.find((f) => (term.op === "in" || !f.role) && labelSearchName(f.name) === term.name);
-        if (!found) return none;
-        folderIds.add(found.id);
-      }
-    }
-    if (folderIds.size > 1) return none;
-    const narrowed = parsed.is.length > 0 || parsed.categories.length > 0 || parsed.attachment || parsed.times.length > 0;
-    if (!query && folderIds.size === 0 && !narrowed) return none;
-    const { since, until } = timeRange(parsed.times, Date.now(), opts.tz);
-    if (since !== null && until !== null && since >= until) return none;
+    const folderIds = this.searchFolders(opts.folder, parsed.folders);
+    if (!folderIds || folderIds.size > 1) return none;
+    if (!query && folderIds.size === 0 && !isNarrowed(parsed)) return none;
+    const range = timeRange(parsed.times, Date.now(), opts.tz);
+    if (range.since !== null && range.until !== null && range.since >= range.until) return none;
 
-    const limit = Math.min(Math.max(opts.limit ?? DEFAULT_PAGE, 1), MAX_PAGE);
+    const limit = pageSize(opts.limit);
     const offset = Number(decodeCursor(opts.cursor)?.[0] ?? 0);
-    const where: (SQL | undefined)[] = [];
     const [folderId] = folderIds;
+    const where = this.searchConditions(parsed, folderId, range);
+    const meaning = opts.sort === "relevance" ? (opts.meaning ?? []).filter((id) => typeof id === "string") : [];
+    if (opts.sort === "relevance" && (query || meaning.length)) return this.rankedSearch(query, where, meaning, limit, offset);
+    return this.newestSearch(query, where, limit, offset);
+  }
+
+  /**
+   * The folders a search is limited to: `folder`, and those its `in:` and `label:` terms
+   * name. Null when a term names no folder, so that nothing matches.
+   */
+  private searchFolders(folder: FolderRef | undefined, terms: SearchQuery["folders"]): Set<number> | null {
+    const ids = new Set<number>();
+    if (folder !== undefined) ids.add(this.folderRow(folder).id);
+    if (terms.length === 0) return ids;
+    const all = this.db.select({ id: folders.id, name: folders.name, role: folders.role }).from(folders).all();
+    for (const term of terms) {
+      const found = findSearchFolder(all, term);
+      if (!found) return null;
+      ids.add(found.id);
+    }
+    return ids;
+  }
+
+  /** The conditions that a search's operators make: its folder, or every folder but Junk and Trash; flags, tabs, attachments and dates. */
+  private searchConditions(parsed: SearchQuery, folderId: number | undefined, range: ReturnType<typeof timeRange>): (SQL | undefined)[] {
+    const where: (SQL | undefined)[] = [];
     if (folderId !== undefined) {
       where.push(eq(messages.folder_id, folderId));
     } else if (!parsed.anywhere) {
@@ -1549,10 +1687,13 @@ export class Mailbox extends DurableObject<AppEnv> {
     for (const filter of parsed.is) where.push(MESSAGE_FILTERS[filter](messages));
     where.push(inCategories(messages, parsed.categories));
     if (parsed.attachment) where.push(eq(messages.has_attachments, 1));
-    if (since !== null) where.push(gte(messages.received_at, since));
-    if (until !== null) where.push(lt(messages.received_at, until));
-    const meaning = opts.sort === "relevance" ? (opts.meaning ?? []).filter((id) => typeof id === "string") : [];
-    if (opts.sort === "relevance" && (query || meaning.length)) return this.rankedSearch(query, where, meaning, limit, offset);
+    if (range.since !== null) where.push(gte(messages.received_at, range.since));
+    if (range.until !== null) where.push(lt(messages.received_at, range.until));
+    return where;
+  }
+
+  /** Search results newest first, with the words matched in the full-text index when there are any. */
+  private newestSearch(query: string | null, where: (SQL | undefined)[], limit: number, offset: number): Page<MessageSummary> {
     if (query) where.push(sql`${search} MATCH ${query}`);
     let select = this.db.select(LIST).from(messages).$dynamic();
     if (query) select = select.innerJoin(search, eq(search.rowid, messages.seq));
@@ -1808,159 +1949,182 @@ export class Mailbox extends DurableObject<AppEnv> {
   }
 
   async batch(req: BatchRequest, opts: BatchOptions = {}): Promise<BatchResult> {
-    if (req.action === "move" || req.action === "copy") {
-      if (req.to_folder_id === undefined) throw badRequest("to_folder_id is required.");
-    }
-    if (req.action === "flags" && !req.flags) throw badRequest("flags is required.");
-    if (req.action === "categorize" && !(req.category === "primary" || CATEGORIES.includes(req.category!))) {
-      throw badRequest(`category must be one of primary, ${CATEGORIES.join(", ")}.`);
-    }
-    let keys: string[] = [];
-    const touched = new Set<number>();
-    // Mail marked as spam or as good mail, kept as examples while the spam filter is on.
-    const examples = new Map<string, SpamLabel>();
-    const learn = opts.spam_examples_for !== undefined;
-    const run = (): BatchResult => {
-      let rows = this.selectTargets(req);
-      if (req.action === "expunge") {
-        if (!req.ids?.length && req.uids === undefined) {
-          if (req.folder_id === undefined) throw badRequest("folder_id is required.");
-          rows = this.db
-            .select(TARGET)
-            .from(messages)
-            .where(and(eq(messages.folder_id, this.folderRow(req.folder_id).id), eq(messages.deleted, 1)))
-            .orderBy(asc(messages.uid))
-            .all();
-        } else rows = rows.filter((r) => r.deleted === 1);
-      }
-      const modified: string[] = [];
-      if (req.unchanged_since !== undefined) {
-        rows = rows.filter((r) => {
-          if (r.modseq > req.unchanged_since!) {
-            modified.push(r.id);
-            return false;
-          }
-          return true;
-        });
-      }
-      const items: BatchItem[] = [];
-      let modseq = this.metaNumber("modseq");
-      if (rows.length === 0) return { items, modified, modseq };
-      modseq = this.nextModseq();
-
-      switch (req.action) {
-        case "flags": {
-          for (const r of rows) {
-            const before = rowFlags(r);
-            const after = applyFlagChange(before, req.flags!);
-            const label = learn ? labelFromFlags(before, after) : null;
-            if (label) examples.set(r.id, label);
-            if (!sameFlags(before, after)) {
-              this.db
-                .update(messages)
-                .set({ ...flagsToColumns(after), modseq })
-                .where(eq(messages.id, r.id))
-                .run();
-              this.touchFolder(r.folder_id, modseq);
-              touched.add(r.folder_id);
-              items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq, flags: after });
-            } else {
-              items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq: r.modseq, flags: before });
-            }
-          }
-          return { items, modified, modseq };
-        }
-        case "move":
-        case "copy": {
-          const dest = this.folderRow(req.to_folder_id!);
-          const now = Date.now();
-          const spamFolders = learn ? this.spamFolders() : null;
-          const labelFor = (from: number) => (spamFolders ? labelFromMove(spamFolders, from, dest.id) : null);
-          for (const r of rows) {
-            if (req.action === "move" && r.folder_id === dest.id) {
-              items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq: r.modseq, flags: rowFlags(r), new_id: r.id, new_uid: r.uid });
-              continue;
-            }
-            const newUid = dest.uid_next++;
-            touched.add(r.folder_id);
-            touched.add(dest.id);
-            if (req.action === "move") {
-              this.db
-                .update(messages)
-                .set({ folder_id: dest.id, uid: newUid, modseq })
-                .where(eq(messages.id, r.id))
-                .run();
-              this.recordRemoval(r, modseq, now);
-              this.touchFolder(r.folder_id, modseq);
-              const label = labelFor(r.folder_id);
-              if (label) examples.set(r.id, label);
-              items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq, flags: rowFlags(r), new_id: r.id, new_uid: newUid });
-            } else {
-              // The full row, header and structure included, is read only here, one message at a time.
-              const { seq, ...copy } = this.db.select().from(messages).where(eq(messages.id, r.id)).get()!;
-              const newId = randomId("msg");
-              const newSeq = this.db
-                .insert(messages)
-                .values({ ...copy, id: newId, folder_id: dest.id, uid: newUid, modseq })
-                .returning({ seq: messages.seq })
-                .get().seq;
-              const entry = this.db
-                .select({ sender: search.sender, recipients: search.recipients, subject: search.subject, body: search.body })
-                .from(search)
-                .where(eq(search.rowid, seq))
-                .get();
-              if (entry) this.db.insert(search).values({ rowid: newSeq, ...entry }).run();
-              this.addStorage(r.size);
-              // A mail app without MOVE copies a message to Junk and deletes the original.
-              const label = labelFor(r.folder_id);
-              if (label) examples.set(newId, label);
-              items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq: r.modseq, flags: rowFlags(r), new_id: newId, new_uid: newUid });
-            }
-          }
-          this.db
-            .update(folders)
-            .set({ uid_next: dest.uid_next, highest_modseq: modseq })
-            .where(eq(folders.id, dest.id))
-            .run();
-          return { items, modified, modseq, dest_uid_validity: dest.uid_validity };
-        }
-        case "categorize": {
-          // Inbox tabs are flaremail's own: nothing an IMAP client sees changes, so messages keep their modseq.
-          const category = req.category === "primary" ? null : req.category!;
-          for (const r of rows) {
-            if (r.category !== category) {
-              this.db.update(messages).set({ category }).where(eq(messages.id, r.id)).run();
-              touched.add(r.folder_id);
-            }
-            items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq: r.modseq, flags: rowFlags(r), previous_category: r.category });
-          }
-          return { items, modified, modseq };
-        }
-        case "delete":
-        case "expunge": {
-          keys = this.removeRows(rows, modseq);
-          for (const r of rows) {
-            touched.add(r.folder_id);
-            items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq, flags: rowFlags(r) });
-          }
-          return { items, modified, modseq };
-        }
-        default:
-          throw badRequest("Unknown action.");
-      }
-    };
+    checkBatch(req);
+    const work: BatchWork = { learn: opts.spam_examples_for !== undefined, keys: [], touched: new Set(), examples: new Map() };
     let toEmbed = false;
     const result = this.ctx.storage.transactionSync((): BatchResult => {
-      const done = run();
-      if (examples.size) toEmbed = this.labelSpamExamples(examples);
+      const done = this.runBatch(req, work);
+      if (work.examples.size) toEmbed = this.labelSpamExamples(work.examples);
       return done;
     });
-    if (keys.length) await this.deleteUnreferenced(keys);
-    if (touched.size) this.notify(touched);
+    if (work.keys.length) await this.deleteUnreferenced(work.keys);
+    if (work.touched.size) this.notify(work.touched);
     if (toEmbed && opts.spam_examples_for) await this.queueSpamExamples(opts.spam_examples_for);
     // A copy needs a vector of its own, and a deleted message's vector goes.
     if (result.items.length && (req.action === "copy" || req.action === "delete" || req.action === "expunge")) await this.queueSearchIndex();
     return result;
+  }
+
+  /** Does what a batch asks, inside its transaction, and notes in `work` what is left for after it commits. */
+  private runBatch(req: BatchRequest, work: BatchWork): BatchResult {
+    const { rows, modified } = this.batchTargets(req);
+    let modseq = this.metaNumber("modseq");
+    if (rows.length === 0) return { items: [], modified, modseq };
+    modseq = this.nextModseq();
+
+    switch (req.action) {
+      case "flags":
+        return { items: this.changeFlags(rows, req.flags!, modseq, work), modified, modseq };
+      case "move":
+      case "copy": {
+        const dest = this.folderRow(req.to_folder_id!);
+        const items = this.moveOrCopy(req.action, rows, dest, modseq, work);
+        return { items, modified, modseq, dest_uid_validity: dest.uid_validity };
+      }
+      case "categorize":
+        // Inbox tabs are flaremail's own: nothing an IMAP client sees changes, so messages keep their modseq.
+        return { items: this.setCategory(rows, req.category === "primary" ? null : req.category!, work), modified, modseq };
+      case "delete":
+      case "expunge":
+        work.keys = this.removeRows(rows, modseq);
+        for (const r of rows) work.touched.add(r.folder_id);
+        return { items: rows.map((r) => ({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq, flags: rowFlags(r) })), modified, modseq };
+      default:
+        throw badRequest("Unknown action.");
+    }
+  }
+
+  /**
+   * The messages a batch acts on: an expunge only those marked \Deleted. With `unchanged_since`
+   * (CONDSTORE), those changed since are left out and listed as modified.
+   */
+  private batchTargets(req: BatchRequest): { rows: TargetRow[]; modified: string[] } {
+    let rows = this.selectTargets(req);
+    if (req.action === "expunge") rows = this.expungeTargets(req, rows);
+    const modified: string[] = [];
+    const since = req.unchanged_since;
+    if (since !== undefined) {
+      rows = rows.filter((r) => {
+        if (r.modseq > since) {
+          modified.push(r.id);
+          return false;
+        }
+        return true;
+      });
+    }
+    return { rows, modified };
+  }
+
+  /** What an expunge removes: of the messages it names, those marked \Deleted; naming none, all of them in its folder. */
+  private expungeTargets(req: BatchRequest, rows: TargetRow[]): TargetRow[] {
+    if (req.ids?.length || req.uids !== undefined) return rows.filter((r) => r.deleted === 1);
+    if (req.folder_id === undefined) throw badRequest("folder_id is required.");
+    return this.db
+      .select(TARGET)
+      .from(messages)
+      .where(and(eq(messages.folder_id, this.folderRow(req.folder_id).id), eq(messages.deleted, 1)))
+      .orderBy(asc(messages.uid))
+      .all();
+  }
+
+  /** Changes messages' flags. Marking mail `$Junk` or `$NotJunk` keeps it as an example when `work.learn` says to. */
+  private changeFlags(rows: TargetRow[], change: FlagChange, modseq: number, work: BatchWork): BatchItem[] {
+    const items: BatchItem[] = [];
+    for (const r of rows) {
+      const before = rowFlags(r);
+      const after = applyFlagChange(before, change);
+      const label = work.learn ? labelFromFlags(before, after) : null;
+      if (label) work.examples.set(r.id, label);
+      if (!sameFlags(before, after)) {
+        this.db
+          .update(messages)
+          .set({ ...flagsToColumns(after), modseq })
+          .where(eq(messages.id, r.id))
+          .run();
+        this.touchFolder(r.folder_id, modseq);
+        work.touched.add(r.folder_id);
+        items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq, flags: after });
+      } else {
+        items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq: r.modseq, flags: before });
+      }
+    }
+    return items;
+  }
+
+  /**
+   * Moves or copies messages to `dest`, each with a new UID there; a message moved to its own
+   * folder stays as it is. Mail moved or copied into or out of Junk is kept as an example when
+   * `work.learn` says to.
+   */
+  private moveOrCopy(action: "move" | "copy", rows: TargetRow[], dest: FolderRow, modseq: number, work: BatchWork): BatchItem[] {
+    const now = Date.now();
+    const spamFolders = work.learn ? this.spamFolders() : null;
+    const items: BatchItem[] = [];
+    for (const r of rows) {
+      if (action === "move" && r.folder_id === dest.id) {
+        items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq: r.modseq, flags: rowFlags(r), new_id: r.id, new_uid: r.uid });
+        continue;
+      }
+      const newUid = dest.uid_next++;
+      work.touched.add(r.folder_id);
+      work.touched.add(dest.id);
+      const item = action === "move" ? this.moveRow(r, dest.id, newUid, modseq, now) : this.copyRow(r, dest.id, newUid, modseq);
+      // A mail app without MOVE copies a message to Junk and deletes the original.
+      const label = spamFolders ? labelFromMove(spamFolders, r.folder_id, dest.id) : null;
+      if (label) work.examples.set(item.new_id, label);
+      items.push(item);
+    }
+    this.db
+      .update(folders)
+      .set({ uid_next: dest.uid_next, highest_modseq: modseq })
+      .where(eq(folders.id, dest.id))
+      .run();
+    return items;
+  }
+
+  /** Moves a message to another folder under a new UID, recording that it left its own. */
+  private moveRow(r: TargetRow, folderId: number, uid: number, modseq: number, now: number): PlacedItem {
+    this.db
+      .update(messages)
+      .set({ folder_id: folderId, uid, modseq })
+      .where(eq(messages.id, r.id))
+      .run();
+    this.recordRemoval(r, modseq, now);
+    this.touchFolder(r.folder_id, modseq);
+    return { id: r.id, folder_id: r.folder_id, uid: r.uid, modseq, flags: rowFlags(r), new_id: r.id, new_uid: uid };
+  }
+
+  /** Copies a message, with its search entry, to a folder under a new ID and UID. */
+  private copyRow(r: TargetRow, folderId: number, uid: number, modseq: number): PlacedItem {
+    // The full row, header and structure included, is read only here, one message at a time.
+    const { seq, ...copy } = this.db.select().from(messages).where(eq(messages.id, r.id)).get()!;
+    const newId = randomId("msg");
+    const newSeq = this.db
+      .insert(messages)
+      .values({ ...copy, id: newId, folder_id: folderId, uid, modseq })
+      .returning({ seq: messages.seq })
+      .get().seq;
+    const entry = this.db
+      .select({ sender: search.sender, recipients: search.recipients, subject: search.subject, body: search.body })
+      .from(search)
+      .where(eq(search.rowid, seq))
+      .get();
+    if (entry) this.db.insert(search).values({ rowid: newSeq, ...entry }).run();
+    this.addStorage(r.size);
+    return { id: r.id, folder_id: r.folder_id, uid: r.uid, modseq: r.modseq, flags: rowFlags(r), new_id: newId, new_uid: uid };
+  }
+
+  /** Puts messages in an inbox tab, or with null in Primary. */
+  private setCategory(rows: TargetRow[], category: Category | null, work: BatchWork): BatchItem[] {
+    const items: BatchItem[] = [];
+    for (const r of rows) {
+      if (r.category !== category) {
+        this.db.update(messages).set({ category }).where(eq(messages.id, r.id)).run();
+        work.touched.add(r.folder_id);
+      }
+      items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq: r.modseq, flags: rowFlags(r), previous_category: r.category });
+    }
+    return items;
   }
 
   async updateMessage(
@@ -2536,11 +2700,7 @@ export class Mailbox extends DurableObject<AppEnv> {
    */
   assistantAsk(userId: string, conversationId: string, question: AssistantMessage, history: number): AssistantMessage[] {
     return this.ctx.storage.transactionSync(() => {
-      const exists = this.db
-        .select({ one: sql`1` })
-        .from(assistantConversations)
-        .where(and(eq(assistantConversations.user_id, userId), eq(assistantConversations.id, conversationId)))
-        .get();
+      const exists = this.hasAssistantConversation(userId, conversationId);
       if (exists) {
         const n: number = this.db
           .select({ n: count() })
@@ -2585,13 +2745,18 @@ export class Mailbox extends DurableObject<AppEnv> {
   /** Adds an answer to a person's conversation, unless they deleted the conversation meanwhile. */
   assistantAnswer(userId: string, conversationId: string, answer: AssistantMessage): void {
     this.ctx.storage.transactionSync(() => {
-      const exists = this.db
+      if (this.hasAssistantConversation(userId, conversationId)) this.addAssistantMessage(userId, conversationId, answer);
+    });
+  }
+
+  private hasAssistantConversation(userId: string, conversationId: string): boolean {
+    return Boolean(
+      this.db
         .select({ one: sql`1` })
         .from(assistantConversations)
         .where(and(eq(assistantConversations.user_id, userId), eq(assistantConversations.id, conversationId)))
-        .get();
-      if (exists) this.addAssistantMessage(userId, conversationId, answer);
-    });
+        .get(),
+    );
   }
 
   private addAssistantMessage(userId: string, conversationId: string, m: AssistantMessage): void {

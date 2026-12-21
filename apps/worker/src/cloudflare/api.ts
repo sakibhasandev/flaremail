@@ -161,7 +161,7 @@ export async function withWorkerName<T>(env: AppEnv, call: (worker: string) => P
   }
 }
 
-export interface RawSendResult {
+interface RawSendResult {
   message_id: string;
   delivered: string[];
   queued: string[];

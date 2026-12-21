@@ -25,5 +25,7 @@ export default defineConfig({
   ],
   test: {
     setupFiles: ["./test/setup.ts"],
+    // `pnpm coverage` (scripts/coverage.mjs) measures what the tests run, for fallow's CRAP scores.
+    coverage: { provider: "istanbul", reporter: ["json"], include: ["src/**/*.ts"] },
   },
 });

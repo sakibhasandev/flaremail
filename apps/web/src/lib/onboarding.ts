@@ -19,7 +19,7 @@ import {
 } from "@flaremail/api";
 import { api } from "./api";
 
-export type MailboxChoice = "own" | "shared" | "none";
+type MailboxChoice = "own" | "shared" | "none";
 
 export interface PersonPlan {
   /** For React lists only. */

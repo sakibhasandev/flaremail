@@ -128,28 +128,12 @@ function FolderView() {
   const sort = useSearchSort(mailboxId, chosenSort);
   const messageId = useParams({ strict: false }).messageId;
   const { data: folders } = useSuspenseQuery(foldersQuery(mailboxId));
-  const { data: me } = useSuspenseQuery(meQuery);
+  const folder = findFolder(folders, slug);
+  useListTitle(mailboxId, folder, q);
   // The split needs room: on narrow screens the message takes the list's place.
   const wide = useMediaQuery(WIDE);
   const pane = readingPane.use();
   const split = wide ? pane : "none";
-  const folder = findFolder(folders, slug);
-  const mailbox = me.mailboxes.find((m) => m.id === mailboxId);
-  // With inbox tabs, the inbox's count is Primary's, as in the sidebar.
-  const { tabs: tabPrefs } = categoryPrefs.use();
-  const tabsShown = inboxTypePref.use() === "default" ? tabPrefs : [];
-  const unseen = listCounts(folder).unseen - tabsShown.reduce((sum, c) => sum + listCounts(folder?.categories?.[c]).unseen, 0);
-  // Like "Inbox (3) - alice@example.com - flaremail".
-  const pageTitle = folder
-    ? `${q ? "Search results" : folderPathLabel(folder)}${folder.role === "inbox" && unseen > 0 ? ` (${unseen})` : ""}` +
-      ` - ${mailbox?.addresses[0] ?? mailbox?.display_name ?? ""} - flaremail`
-    : "flaremail";
-  useEffect(() => {
-    document.title = pageTitle;
-    return () => {
-      document.title = "flaremail";
-    };
-  }, [pageTitle]);
   if (!folder) return null;
   const list = (
     <MessageList
@@ -174,6 +158,27 @@ function FolderView() {
       {messageId !== undefined && <section className="pane-solid min-h-0 flex-1 bg-surface md:overflow-hidden md:rounded-2xl"><Outlet /></section>}
     </div>
   );
+}
+
+/** Titles the browser tab after the open list while it is shown. */
+function useListTitle(mailboxId: string, folder: Folder | undefined, q: string | undefined) {
+  const { data: me } = useSuspenseQuery(meQuery);
+  const mailbox = me.mailboxes.find((m) => m.id === mailboxId);
+  // With inbox tabs, the inbox's count is Primary's, as in the sidebar.
+  const { tabs: tabPrefs } = categoryPrefs.use();
+  const tabsShown = inboxTypePref.use() === "default" ? tabPrefs : [];
+  const unseen = listCounts(folder).unseen - tabsShown.reduce((sum, c) => sum + listCounts(folder?.categories?.[c]).unseen, 0);
+  // Like "Inbox (3) - alice@example.com - flaremail".
+  const pageTitle = folder
+    ? `${q ? "Search results" : folderPathLabel(folder)}${folder.role === "inbox" && unseen > 0 ? ` (${unseen})` : ""}` +
+      ` - ${mailbox?.addresses[0] ?? mailbox?.display_name ?? ""} - flaremail`
+    : "flaremail";
+  useEffect(() => {
+    document.title = pageTitle;
+    return () => {
+      document.title = "flaremail";
+    };
+  }, [pageTitle]);
 }
 
 /**

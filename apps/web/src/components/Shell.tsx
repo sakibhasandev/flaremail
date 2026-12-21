@@ -23,7 +23,7 @@ import { meQuery } from "../lib/queries";
 import { AccountPanel } from "./AccountPanel";
 import { cx, IconButton, Tip } from "./ui";
 
-export function Brand() {
+function Brand() {
   return (
     <Link
       to="/"

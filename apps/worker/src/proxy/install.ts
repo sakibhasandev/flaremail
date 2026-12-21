@@ -21,8 +21,8 @@ export function installCommand(apiUrl: string): string {
 }
 
 /** Where the install script puts the updater, and the systemd service that runs it. */
-export const UPDATER_PATH = "/usr/local/sbin/flaremail-proxy-update";
-export const UPDATER_SERVICE = "flaremail-proxy-update";
+const UPDATER_PATH = "/usr/local/sbin/flaremail-proxy-update";
+const UPDATER_SERVICE = "flaremail-proxy-update";
 
 const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 

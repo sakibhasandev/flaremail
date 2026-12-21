@@ -7,7 +7,7 @@ import type { ProxyHostnameCheck, ProxyServerRequest } from "@flaremail/api";
 import type { AppEnv } from "../env";
 import { getConfig, saveSettings, SETTING } from "../config";
 import { badRequest } from "../lib/errors";
-import { cf, findZone, workerName } from "./api";
+import { cf, findZone, workerName, type Zone } from "./api";
 import { hostnameZone, requireAccount } from "./web";
 
 interface DnsRecord {
@@ -25,10 +25,10 @@ const COMMENT = "flaremail proxy for mail apps";
 const OCTET = "(25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)";
 const IPV4 = new RegExp(`^${OCTET}(\\.${OCTET}){3}$`);
 
-export const isIpv4 = (s: string) => IPV4.test(s);
+const isIpv4 = (s: string) => IPV4.test(s);
 
 /** The address in its usual short form, or null when it is not an IPv6 address. */
-export function canonicalIpv6(s: string): string | null {
+function canonicalIpv6(s: string): string | null {
   if (!s.includes(":") || !/^[0-9a-f:.]+$/i.test(s)) return null;
   try {
     return new URL(`http://[${s}]/`).hostname.slice(1, -1);
@@ -93,10 +93,80 @@ function privateIpv6(ip: string): boolean {
   return ip === "::1" || ip === "::" || /^f[cd]/.test(first) || /^fe[89ab]/.test(first);
 }
 
-export interface ProxyHostnameState extends ProxyHostnameCheck {
+interface ProxyHostnameState extends ProxyHostnameCheck {
   zone_id: string | null;
   /** The records already at the name. */
   records: DnsRecord[];
+}
+
+/** What is wrong with the server's addresses: one that is not an address, or that the internet cannot reach. */
+function addressProblems(ipv4: string | null, ipv6: string | null): string[] {
+  const problems: string[] = [];
+  if (ipv4 !== null && !isIpv4(ipv4)) problems.push(`${ipv4} is not an IPv4 address.`);
+  else if (ipv4 !== null && privateIpv4(ipv4)) {
+    problems.push(`${ipv4} is a private address. Use the server's public IPv4 address.`);
+  }
+  if (ipv6 !== null) {
+    const v6 = canonicalIpv6(ipv6);
+    if (!v6) problems.push(`${ipv6} is not an IPv6 address.`);
+    else if (privateIpv6(v6)) problems.push(`${ipv6} is a private address. Use the server's public IPv6 address, or none.`);
+  }
+  return problems;
+}
+
+/**
+ * The zone the proxy's name is in, noted in `out`. Null, with the reason in `out.problems`, when
+ * the name cannot be the mail server's: it is the web inbox's, on workers.dev, in no zone of the
+ * account, or serves a Worker.
+ */
+async function proxyZone(env: AppEnv, hostname: string, out: ProxyHostnameState): Promise<Zone | null> {
+  const config = await getConfig(env);
+  if (hostname === config.webHostname) {
+    out.problems.push(`${hostname} is the web inbox's address. Pick another name for the mail server.`);
+    return null;
+  }
+  if (hostname.endsWith(".workers.dev")) {
+    out.problems.push("Use a name on one of your own domains.");
+    return null;
+  }
+  const found = await hostnameZone(env, hostname, out);
+  if (!found) return null;
+  const { zone, served } = found;
+  if (served) {
+    const mine = served.service === (await workerName(env));
+    out.problems.push(
+      mine
+        ? `${hostname} serves this flaremail Worker. Pick another name for the mail server.`
+        : `${hostname} serves the ${served.service} Worker. Pick another name.`,
+    );
+    return null;
+  }
+  return zone;
+}
+
+/** What pointing the name at the server changes in its A and AAAA records, for the owner to know first. */
+function recordWarnings(records: DnsRecord[], ipv4: string | null, v6: string | null): string[] {
+  const warnings: string[] = [];
+  for (const [type, wanted] of [
+    ["A", ipv4],
+    ["AAAA", v6],
+  ] as const) {
+    const existing = records.filter((r) => r.type === type);
+    const others = existing.filter((r) => r.content !== wanted);
+    if (wanted === null && type === "AAAA" && existing.length) {
+      warnings.push(
+        `flaremail removes its AAAA record (${existing.map((r) => r.content).join(", ")}), so mail apps on IPv6 do not reach another server. Enter the server's IPv6 address to keep one.`,
+      );
+    } else if (wanted !== null && others.length) {
+      warnings.push(
+        `Its ${type} record (${others.map((r) => r.content).join(", ")}) will point at ${wanted} instead.`,
+      );
+    }
+    if (existing.some((r) => r.content === wanted && r.proxied)) {
+      warnings.push(`Its ${type} record goes through Cloudflare's proxy; flaremail makes it DNS only, which mail needs.`);
+    }
+  }
+  return warnings;
 }
 
 /** Whether the proxy's name can point at the server, and what that replaces. */
@@ -107,37 +177,9 @@ export async function checkProxyHostname(
   ipv6: string | null,
 ): Promise<ProxyHostnameState> {
   const out: ProxyHostnameState = { hostname, zone_name: null, zone_id: null, problems: [], warnings: [], records: [] };
-  if (ipv4 !== null && !isIpv4(ipv4)) out.problems.push(`${ipv4} is not an IPv4 address.`);
-  else if (ipv4 !== null && privateIpv4(ipv4)) {
-    out.problems.push(`${ipv4} is a private address. Use the server's public IPv4 address.`);
-  }
-  if (ipv6 !== null) {
-    const v6 = canonicalIpv6(ipv6);
-    if (!v6) out.problems.push(`${ipv6} is not an IPv6 address.`);
-    else if (privateIpv6(v6)) out.problems.push(`${ipv6} is a private address. Use the server's public IPv6 address, or none.`);
-  }
-
-  const config = await getConfig(env);
-  if (hostname === config.webHostname) {
-    out.problems.push(`${hostname} is the web inbox's address. Pick another name for the mail server.`);
-    return out;
-  }
-  if (hostname.endsWith(".workers.dev")) {
-    out.problems.push("Use a name on one of your own domains.");
-    return out;
-  }
-  const found = await hostnameZone(env, hostname, out);
-  if (!found) return out;
-  const { zone, served } = found;
-  if (served) {
-    const mine = served.service === (await workerName(env));
-    out.problems.push(
-      mine
-        ? `${hostname} serves this flaremail Worker. Pick another name for the mail server.`
-        : `${hostname} serves the ${served.service} Worker. Pick another name.`,
-    );
-    return out;
-  }
+  out.problems.push(...addressProblems(ipv4, ipv6));
+  const zone = await proxyZone(env, hostname, out);
+  if (!zone) return out;
 
   out.records = await cf<DnsRecord[]>(env, "GET", `/zones/${zone.id}/dns_records?name=${encodeURIComponent(hostname)}&per_page=50`);
   const cname = out.records.find((r) => r.type === "CNAME");
@@ -145,26 +187,7 @@ export async function checkProxyHostname(
     out.problems.push(`${hostname} has a CNAME record (${cname.content}). Remove it in the dashboard, or pick another name.`);
     return out;
   }
-  const v6 = ipv6 === null ? null : canonicalIpv6(ipv6);
-  for (const [type, wanted] of [
-    ["A", ipv4],
-    ["AAAA", v6],
-  ] as const) {
-    const existing = out.records.filter((r) => r.type === type);
-    const others = existing.filter((r) => r.content !== wanted);
-    if (wanted === null && type === "AAAA" && existing.length) {
-      out.warnings.push(
-        `flaremail removes its AAAA record (${existing.map((r) => r.content).join(", ")}), so mail apps on IPv6 do not reach another server. Enter the server's IPv6 address to keep one.`,
-      );
-    } else if (wanted !== null && others.length) {
-      out.warnings.push(
-        `Its ${type} record (${others.map((r) => r.content).join(", ")}) will point at ${wanted} instead.`,
-      );
-    }
-    if (existing.some((r) => r.content === wanted && r.proxied)) {
-      out.warnings.push(`Its ${type} record goes through Cloudflare's proxy; flaremail makes it DNS only, which mail needs.`);
-    }
-  }
+  out.warnings.push(...recordWarnings(out.records, ipv4, ipv6 === null ? null : canonicalIpv6(ipv6)));
   return out;
 }
 
@@ -248,7 +271,7 @@ export async function apiOrigin(env: AppEnv, requestUrl: string, web: boolean): 
   return url;
 }
 
-export async function workersDevUrl(env: AppEnv): Promise<string | null> {
+async function workersDevUrl(env: AppEnv): Promise<string | null> {
   try {
     const account = await requireAccount(env);
     const sub = await cf<{ subdomain: string }>(env, "GET", `/accounts/${account}/workers/subdomain`);

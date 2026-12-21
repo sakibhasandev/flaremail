@@ -40,7 +40,7 @@ export function decodeEntities(text: string): string {
  * the knowledge that there is none, answers later questions without reading
  * the text again.
  */
-export function forwardFinder(find: (from: number) => number): (from: number) => number {
+function forwardFinder(find: (from: number) => number): (from: number) => number {
   let found = -2;
   return (from) => {
     if (found === -1 || found >= from) return found;
@@ -50,7 +50,7 @@ export function forwardFinder(find: (from: number) => number): (from: number) =>
 }
 
 /** Where the next `</name>` (any case, spaces allowed before `>`) starts at or after `from`, or -1. */
-export function findCloseTag(html: string, name: string, from: number): number {
+function findCloseTag(html: string, name: string, from: number): number {
   const close = closeTag(name);
   for (let p = html.indexOf("</", from); p >= 0; p = html.indexOf("</", p + 2)) {
     close.lastIndex = p;
@@ -95,37 +95,45 @@ const HIDDEN = /<(script|style|head|title)\b/iy;
 /** Tags that end a line of text. */
 const LINE_BREAK = /<(br|\/p|\/div|\/tr|\/li|\/h[1-6])\b/iy;
 
+/**
+ * Where a comment or a hidden element that starts at a `<` ends, so that it can
+ * be dropped with its content: just after its end, or -1 when none starts there
+ * or it is never closed. It is asked about positions that only move forward.
+ */
+function droppedEnd(html: string): (lt: number) => number {
+  const nextCommentEnd = forwardFinder((from) => html.indexOf("-->", from));
+  const closers = new Map<string, (from: number) => number>();
+  return (lt) => {
+    if (html.startsWith("<!--", lt)) {
+      const end = nextCommentEnd(lt + 4);
+      if (end >= 0) return end + 3;
+    }
+    HIDDEN.lastIndex = lt;
+    const hidden = HIDDEN.exec(html);
+    if (!hidden) return -1;
+    const name = hidden[1]!.toLowerCase();
+    let closer = closers.get(name);
+    if (!closer) closers.set(name, (closer = forwardFinder((from) => findCloseTag(html, name, from))));
+    const close = closer(lt + hidden[0].length);
+    return close < 0 ? -1 : close + closeTagLength(html, name, close);
+  };
+}
+
 /** A plain-text rendering of HTML, good enough for search and snippets. */
 export function htmlToText(html: string): string {
   const out: string[] = [];
   const nextGt = forwardFinder((from) => html.indexOf(">", from));
-  const nextCommentEnd = forwardFinder((from) => html.indexOf("-->", from));
-  const closers = new Map<string, (from: number) => number>();
+  const dropped = droppedEnd(html);
   let i = 0;
   for (;;) {
     const lt = html.indexOf("<", i);
     if (lt < 0) break;
     out.push(html.slice(i, lt));
-    if (html.startsWith("<!--", lt)) {
-      const end = nextCommentEnd(lt + 4);
-      if (end >= 0) {
-        out.push(" ");
-        i = end + 3;
-        continue;
-      }
-    }
-    HIDDEN.lastIndex = lt;
-    const hidden = HIDDEN.exec(html);
-    if (hidden) {
-      const name = hidden[1]!.toLowerCase();
-      let closer = closers.get(name);
-      if (!closer) closers.set(name, (closer = forwardFinder((from) => findCloseTag(html, name, from))));
-      const close = closer(lt + hidden[0].length);
-      if (close >= 0) {
-        out.push(" ");
-        i = close + closeTagLength(html, name, close);
-        continue;
-      }
+    const end = dropped(lt);
+    if (end >= 0) {
+      out.push(" ");
+      i = end;
+      continue;
     }
     // A tag has something between `<` and `>`; a `<` that starts none stays as text.
     const gt = html[lt + 1] === ">" ? -1 : nextGt(lt + 1);

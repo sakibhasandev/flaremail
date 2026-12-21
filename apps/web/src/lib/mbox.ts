@@ -60,6 +60,17 @@ function isSeparator(line: Uint8Array, afterBlank: boolean): string | null {
   return /\d{1,2}:\d{2}:\d{2}/.test(text) ? text.trim() : null;
 }
 
+/** A chunk's complete lines, each with its line end, and what is left after the last one. */
+function splitLines(chunk: Uint8Array): [Uint8Array[], Uint8Array | null] {
+  const lines: Uint8Array[] = [];
+  let start = 0;
+  for (let end = chunk.indexOf(LF); end >= 0; end = chunk.indexOf(LF, start)) {
+    lines.push(chunk.subarray(start, end + 1));
+    start = end + 1;
+  }
+  return [lines, start < chunk.length ? chunk.slice(start) : null];
+}
+
 /**
  * Yields the messages in an mbox file. `onProgress` is told how many bytes
  * have been read. Messages over `maxBytes` are reported but not kept.
@@ -139,24 +150,20 @@ export async function* readMbox(file: Blob, maxBytes: number, onProgress?: (byte
       const { value, done } = await reader.read();
       if (done) break;
       bytesRead += value.length;
-      const chunk: Uint8Array = carry ? concat([carry, value], carry.length + value.length) : value;
-      carry = null;
-      let start = 0;
-      for (;;) {
-        const end = chunk.indexOf(LF, start);
-        if (end < 0) break;
-        const item = line(chunk.subarray(start, end + 1));
+      const [lines, rest] = splitLines(carry ? concat([carry, value], carry.length + value.length) : value);
+      carry = rest;
+      for (const bytes of lines) {
+        const item = line(bytes);
         if (item) yield item;
-        start = end + 1;
       }
-      if (start < chunk.length) carry = chunk.slice(start);
       onProgress?.(bytesRead);
     }
   } finally {
     // Also runs when the reader of this generator stops early.
     void reader.cancel().catch(() => {});
   }
-  if (carry && carry.length) {
+  // The last line, without a line end.
+  if (carry) {
     const item = line(carry);
     if (item) yield item;
   }

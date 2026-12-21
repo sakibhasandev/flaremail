@@ -30,20 +30,23 @@ export function popupHasKeys(target: Element | null, doc: ParentNode): boolean {
   return [...doc.querySelectorAll(MODAL_POPUP)].some((el) => !el.closest("[hidden], [inert]"));
 }
 
+/** Runs the shortcut in `map` for a key press, unless it is typing, has a modifier held, or belongs to a popup. */
+export function runHotkey(e: KeyboardEvent, map: Record<string, () => void>, doc: ParentNode): void {
+  if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
+  if (popupHasKeys(e.target instanceof Element ? e.target : null, doc)) return;
+  const fn = map[e.key];
+  if (fn) {
+    e.preventDefault();
+    fn();
+  }
+}
+
 /** Single-key shortcuts, ignored while typing or with a modifier held. */
 export function useHotkeys(map: Record<string, () => void>) {
   const ref = useRef(map);
   ref.current = map;
   useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return;
-      if (popupHasKeys(e.target instanceof Element ? e.target : null, document)) return;
-      const fn = ref.current[e.key];
-      if (fn) {
-        e.preventDefault();
-        fn();
-      }
-    };
+    const onKey = (e: KeyboardEvent) => runHotkey(e, ref.current, document);
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, []);

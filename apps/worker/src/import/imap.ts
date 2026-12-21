@@ -58,7 +58,7 @@ export function socketTransport(server: ServerAddress): Transport {
 
 // ---------------------------------------------------------------- errors
 
-export type ImapErrorKind = "auth" | "connection" | "limit" | "protocol";
+type ImapErrorKind = "auth" | "connection" | "limit" | "protocol";
 
 export class ImapError extends Error {
   constructor(
@@ -76,10 +76,10 @@ const LIMIT_TEXT = /\[(OVERQUOTA|LIMIT|THROTTLED|UNAVAILABLE)\]|bandwidth|too ma
 // ---------------------------------------------------------------- values
 
 /** A parsed IMAP value: atom or string, literal bytes, NIL, or a parenthesized list. */
-export type ImapValue = string | Uint8Array | null | ImapValue[];
+type ImapValue = string | Uint8Array | null | ImapValue[];
 
 /** One server response line, with any literals it carried. */
-export interface ImapResponse {
+interface ImapResponse {
   /** `*` for untagged, `+` for a continuation, or a command tag. */
   tag: string;
   /** The text after the tag, with each literal's `{n}` marker left in place. */
@@ -101,6 +101,9 @@ function concat(chunks: Uint8Array[], total?: number): Uint8Array {
   }
   return out;
 }
+
+/** Characters that end an atom outside brackets: a space, a parenthesis or a literal's marker. */
+const ATOM_END = new Set([" ", "(", ")", "\u0000"]);
 
 /**
  * Tokenizes a response from `start` on. Literals are taken from `parts`:
@@ -146,24 +149,28 @@ export function parseValues(parts: (string | Uint8Array)[], start = 0): ImapValu
       i++;
       return literals[literal++] ?? new Uint8Array();
     }
-    if (ch === '"') {
-      i++;
-      let s = "";
-      while (i < text.length && text[i] !== '"') {
-        if (text[i] === "\\" && i + 1 < text.length) i++;
-        s += text[i++];
-      }
-      i++;
-      return s;
+    return ch === '"' ? readQuoted() : readAtom();
+  };
+  /** A quoted string, with its backslash escapes undone. */
+  const readQuoted = (): string => {
+    i++;
+    let s = "";
+    while (i < text.length && text[i] !== '"') {
+      if (text[i] === "\\" && i + 1 < text.length) i++;
+      s += text[i++];
     }
-    // An atom. Brackets may hold spaces and parentheses, as in BODY[HEADER.FIELDS (A B)].
+    i++;
+    return s;
+  };
+  /** An atom, or NIL. Brackets may hold spaces and parentheses, as in BODY[HEADER.FIELDS (A B)]. */
+  const readAtom = (): string | null => {
     let s = "";
     let depth = 0;
     while (i < text.length) {
       const c = text[i]!;
       if (c === "[") depth++;
       else if (c === "]") depth--;
-      else if (depth <= 0 && (c === " " || c === "(" || c === ")" || c === "\u0000")) break;
+      else if (depth <= 0 && ATOM_END.has(c)) break;
       s += c;
       i++;
     }
@@ -193,6 +200,31 @@ function quoted(s: string): string | null {
   return `"${s.replace(/["\\]/g, "\\$&")}"`;
 }
 
+/** A command argument: sent as it is, or as a literal. */
+type CommandArg = string | { literal: string | Uint8Array };
+
+/**
+ * Splits a command into the lines and literals to send, in order. Each line
+ * but the last ends in the `{n}` marker of the literal after it, `{n+}` when
+ * the server takes literals without waiting (LITERAL+).
+ */
+function commandSegments(tag: string, args: CommandArg[], literalPlus: boolean): (string | Uint8Array)[] {
+  const segments: (string | Uint8Array)[] = [];
+  let line = tag;
+  for (const arg of args) {
+    if (typeof arg === "string") {
+      line += ` ${arg}`;
+      continue;
+    }
+    const bytes = typeof arg.literal === "string" ? encoder.encode(arg.literal) : arg.literal;
+    line += ` {${bytes.length}${literalPlus ? "+" : ""}}`;
+    segments.push(line, bytes);
+    line = "";
+  }
+  segments.push(line);
+  return segments;
+}
+
 // ---------------------------------------------------------------- folder names
 
 /** Decodes an IMAP folder name from modified UTF-7 (RFC 3501, section 5.1.3). */
@@ -218,7 +250,7 @@ export interface ListedFolder {
   attributes: string[];
 }
 
-export interface FolderStatus {
+interface FolderStatus {
   exists: number;
   uid_validity: number | null;
   uid_next: number | null;
@@ -390,42 +422,38 @@ export class ImapClient {
    * Sends a command and collects its untagged responses. Arguments that are
    * Uint8Array or need it are sent as literals. Throws on NO or BAD.
    */
-  async command(...args: (string | { literal: string | Uint8Array })[]): Promise<ImapResponse[]> {
+  async command(...args: CommandArg[]): Promise<ImapResponse[]> {
     if (this.closed) throw new ImapError("connection", "The connection is closed.");
     const tag = `A${++this.tagCounter}`;
-    const segments: (string | Uint8Array)[] = [];
-    let line = tag;
-    for (const arg of args) {
-      if (typeof arg === "string") {
-        line += ` ${arg}`;
-        continue;
-      }
-      const bytes = typeof arg.literal === "string" ? encoder.encode(arg.literal) : arg.literal;
-      const plus = this.has("LITERAL+");
-      line += ` {${bytes.length}${plus ? "+" : ""}}`;
-      segments.push(line, bytes);
-      line = "";
-    }
-    segments.push(line);
+    const segments = commandSegments(tag, args, this.has("LITERAL+"));
     const untagged: ImapResponse[] = [];
     for (let k = 0; k < segments.length; k++) {
       const seg = segments[k]!;
-      if (typeof seg === "string") {
-        await this.transport.write(encoder.encode(`${seg}\r\n`));
-        const next = segments[k + 1];
-        if (next instanceof Uint8Array && !this.has("LITERAL+")) {
-          // Wait for the server's go-ahead before sending the literal.
-          for (;;) {
-            const res = await this.readResponse();
-            if (res.tag === "+") break;
-            if (res.tag === tag) throw this.failure(res, args[0] as string);
-            untagged.push(res);
-          }
-        }
-      } else {
+      if (typeof seg !== "string") {
         await this.transport.write(seg);
+        continue;
+      }
+      await this.transport.write(encoder.encode(`${seg}\r\n`));
+      if (segments[k + 1] instanceof Uint8Array && !this.has("LITERAL+")) {
+        // Wait for the server's go-ahead before sending the literal.
+        await this.readContinuation(tag, args[0] as string, untagged);
       }
     }
+    return this.readCompletion(tag, args[0], untagged);
+  }
+
+  /** Reads up to the server's go-ahead for a literal, keeping the untagged responses before it. Throws when the server refuses. */
+  private async readContinuation(tag: string, command: string, untagged: ImapResponse[]): Promise<void> {
+    for (;;) {
+      const res = await this.readResponse();
+      if (res.tag === "+") return;
+      if (res.tag === tag) throw this.failure(res, command);
+      untagged.push(res);
+    }
+  }
+
+  /** Reads up to the command's tagged response, and returns the untagged ones before it. Throws on NO or BAD. */
+  private async readCompletion(tag: string, first: CommandArg | undefined, untagged: ImapResponse[]): Promise<ImapResponse[]> {
     for (;;) {
       const res = await this.readResponse();
       if (res.tag === tag) {
@@ -433,18 +461,23 @@ export class ImapClient {
           this.readCapabilityCode(res.text);
           return untagged;
         }
-        throw this.failure(res, typeof args[0] === "string" ? args[0] : "command");
+        throw this.failure(res, typeof first === "string" ? first : "command");
       }
       if (res.tag === "*") {
-        if (/^BYE\b/i.test(res.text) && !/^LOGOUT/i.test(String(args[0]))) {
-          this.closed = true;
-          throw new ImapError(LIMIT_TEXT.test(res.text) ? "limit" : "connection", `The server ended the session: ${res.text.slice(4)}`);
-        }
-        if (/^CAPABILITY\b/i.test(res.text)) this.setCapabilities(res.text.slice("CAPABILITY".length));
+        this.readUntagged(res, first);
         untagged.push(res);
       }
       // Other continuations are not expected; ignore them.
     }
+  }
+
+  /** Acts on what any command can get: BYE ends the session (unless it answers LOGOUT), CAPABILITY replaces the list. */
+  private readUntagged(res: ImapResponse, first: CommandArg | undefined): void {
+    if (/^BYE\b/i.test(res.text) && !/^LOGOUT/i.test(String(first))) {
+      this.closed = true;
+      throw new ImapError(LIMIT_TEXT.test(res.text) ? "limit" : "connection", `The server ended the session: ${res.text.slice(4)}`);
+    }
+    if (/^CAPABILITY\b/i.test(res.text)) this.setCapabilities(res.text.slice("CAPABILITY".length));
   }
 
   private failure(res: ImapResponse, command: string): ImapError {
@@ -579,40 +612,69 @@ export class ImapClient {
       const m = /^(\d+) FETCH /i.exec(res.text);
       if (!m) continue;
       // Skip "<seq> FETCH " in the first segment.
-      const values = parseValues(res.parts, m[0].length);
-      const items = asList(values[0]);
-      const msg: FetchedMessage = {
-        uid: 0,
-        flags: [],
-        internal_date: null,
-        size: null,
-        gmail_message_id: null,
-        gmail_labels: null,
-        message_id: null,
-        raw: null,
-      };
-      for (let k = 0; k + 1 < items.length; k += 2) {
-        const key = (asString(items[k]) ?? "").toUpperCase();
-        const value = items[k + 1];
-        if (key === "UID") msg.uid = Number(asString(value));
-        else if (key === "FLAGS") msg.flags = asList(value).map((f) => asString(f) ?? "").filter(Boolean);
-        else if (key === "INTERNALDATE") msg.internal_date = parseInternalDate(asString(value) ?? "");
-        else if (key === "RFC822.SIZE") msg.size = Number(asString(value));
-        else if (key === "X-GM-MSGID") msg.gmail_message_id = asString(value);
-        else if (key === "X-GM-LABELS") msg.gmail_labels = asList(value).map((l) => asString(l) ?? "").filter(Boolean);
-        else if (key.startsWith("BODY[HEADER.FIELDS")) {
-          const header = asString(value) ?? "";
-          const id = /^message-id:\s*(.*(?:\r?\n[ \t].*)*)/im.exec(header)?.[1]?.replace(/\s+/g, "") ?? "";
-          // Kept with its angle brackets, as the mailbox index stores it.
-          msg.message_id = /<[^<>\s]+>/.exec(id)?.[0] ?? (id || null);
-        } else if (key === "BODY[]") {
-          msg.raw = value instanceof Uint8Array ? value : typeof value === "string" ? encoder.encode(value) : null;
-        }
-      }
+      const msg = readFetchItems(asList(parseValues(res.parts, m[0].length)[0]));
       if (msg.uid > 0) out.push(msg);
     }
     return out;
   }
+}
+
+/** The strings in a list value, without empty ones. */
+function asStrings(v: ImapValue | undefined): string[] {
+  return asList(v).map((s) => asString(s) ?? "").filter(Boolean);
+}
+
+/** The Message-ID in a BODY[HEADER.FIELDS (MESSAGE-ID)] item, kept with its angle brackets as the mailbox index stores it. */
+function headerMessageId(v: ImapValue | undefined): string | null {
+  const header = asString(v) ?? "";
+  const id = /^message-id:\s*(.*(?:\r?\n[ \t].*)*)/im.exec(header)?.[1]?.replace(/\s+/g, "") ?? "";
+  return /<[^<>\s]+>/.exec(id)?.[0] ?? (id || null);
+}
+
+/** How each FETCH item an import asks for is read into the message, by item name. */
+const FETCH_ITEMS: Record<string, (msg: FetchedMessage, v: ImapValue | undefined) => void> = {
+  UID: (msg, v) => {
+    msg.uid = Number(asString(v));
+  },
+  FLAGS: (msg, v) => {
+    msg.flags = asStrings(v);
+  },
+  INTERNALDATE: (msg, v) => {
+    msg.internal_date = parseInternalDate(asString(v) ?? "");
+  },
+  "RFC822.SIZE": (msg, v) => {
+    msg.size = Number(asString(v));
+  },
+  "X-GM-MSGID": (msg, v) => {
+    msg.gmail_message_id = asString(v);
+  },
+  "X-GM-LABELS": (msg, v) => {
+    msg.gmail_labels = asStrings(v);
+  },
+  "BODY[]": (msg, v) => {
+    msg.raw = v instanceof Uint8Array ? v : typeof v === "string" ? encoder.encode(v) : null;
+  },
+};
+
+/** Reads one FETCH response's items, each a name and a value, into a message. Its UID is 0 when it had none. */
+function readFetchItems(items: ImapValue[]): FetchedMessage {
+  const msg: FetchedMessage = {
+    uid: 0,
+    flags: [],
+    internal_date: null,
+    size: null,
+    gmail_message_id: null,
+    gmail_labels: null,
+    message_id: null,
+    raw: null,
+  };
+  for (let k = 0; k + 1 < items.length; k += 2) {
+    const key = (asString(items[k]) ?? "").toUpperCase();
+    // The header fields item is named with the fields asked for.
+    if (key.startsWith("BODY[HEADER.FIELDS")) msg.message_id = headerMessageId(items[k + 1]);
+    else FETCH_ITEMS[key]?.(msg, items[k + 1]);
+  }
+  return msg;
 }
 
 /** Wraps any error from talking to the server as an ImapError. */
@@ -621,7 +683,7 @@ export function quoteMessage(message: string): string {
   return message.replace(/[.\s]+$/, "");
 }
 
-export function toImapError(err: unknown): ImapError {
+function toImapError(err: unknown): ImapError {
   if (err instanceof ImapError) return err;
   const message = quoteMessage(err instanceof Error ? err.message : String(err));
   return new ImapError("connection", `the connection failed (${message})`);

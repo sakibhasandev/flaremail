@@ -12,7 +12,7 @@ import { isNewBuildError } from "../lib/newBuild";
 
 const AssistantChat = lazy(() => import("./AssistantChat"));
 
-export const ASSISTANT_TITLE = "Ask your inbox";
+const ASSISTANT_TITLE = "Ask your inbox";
 
 interface AssistantState {
   open: boolean;
@@ -68,6 +68,7 @@ export function AssistantPanel({ wide }: { wide: boolean }) {
           >
             <AssistantChat
               key={mailbox.id}
+              title={ASSISTANT_TITLE}
               mailboxId={mailbox.id}
               onClose={() => close()}
               // On small screens the panel covers the page: a message opened from it shows once it closes.

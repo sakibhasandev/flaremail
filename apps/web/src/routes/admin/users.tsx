@@ -113,10 +113,12 @@ function UserDialog({ user, onClose }: { user: User | null; onClose: () => void 
   const { data: me } = useSuspenseQuery(meQuery);
   const mailboxes = useQuery(adminMailboxesQuery);
   const domains = useQuery(domainsQuery);
-  const [email, setEmail] = useState(user?.email ?? "");
-  const [role, setRole] = useState<Role>(user?.role ?? "member");
-  const [mailboxIds, setMailboxIds] = useState<string[]>(user?.mailbox_ids ?? []);
-  const [domainIds, setDomainIds] = useState<string[]>(user?.domain_ids ?? []);
+  // The form starts from the person, or empty for a new one.
+  const initial: Pick<User, "email" | "role" | "mailbox_ids" | "domain_ids"> = user ?? { email: "", role: "member", mailbox_ids: [], domain_ids: [] };
+  const [email, setEmail] = useState(initial.email);
+  const [role, setRole] = useState<Role>(initial.role);
+  const [mailboxIds, setMailboxIds] = useState<string[]>(initial.mailbox_ids);
+  const [domainIds, setDomainIds] = useState<string[]>(initial.domain_ids);
   const refresh = useRefreshAdmin();
   const toast = useToast();
   const confirm = useConfirm();

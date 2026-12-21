@@ -22,7 +22,7 @@ const IPV4 = /^(25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(\.(25[0-5]|2[0-4]\d|1\d\d|[1-9]
 const looksLikeHost = (s: string) => /^[a-z0-9-]+(\.[a-z0-9-]+){2,}$/.test(s);
 
 /** Whether the server's DNS record matches what is typed. */
-export function mailServerSaved(saved: ProxySettings | undefined, draft: MailServerDraft): boolean {
+function mailServerSaved(saved: ProxySettings | undefined, draft: MailServerDraft): boolean {
   return Boolean(
     saved?.hostname &&
       saved.hostname === draft.hostname.trim().toLowerCase() &&

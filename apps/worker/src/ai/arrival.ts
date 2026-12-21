@@ -26,7 +26,7 @@ export const ARRIVAL_TIMEOUT_MS = 8000;
 const MAX_TEXT = 3000;
 const MAX_ATTACHMENTS = 5;
 
-export interface ArrivingMessage {
+interface ArrivingMessage {
   parsed: ParsedMessage;
   index: IndexFields;
   search: SearchFields;
@@ -55,7 +55,7 @@ export function arrivalState(m: ArrivingMessage) {
 }
 
 /** The classifier's answers about an arriving message, for the questions that were asked, and its key details. */
-export interface ArrivalAnswers {
+interface ArrivalAnswers {
   spam?: SpamFilterResult;
   tab?: SmartTabsResult;
   details?: KeyDetails;
@@ -87,7 +87,7 @@ export async function classifyArrival(
 }
 
 /** A delivery, as the arrival pass decides what to ask about it. */
-export interface ArrivingDelivery extends Omit<ArrivalCheckInput, "spam_filter" | "smart_tabs" | "key_details"> {
+interface ArrivingDelivery extends Omit<ArrivalCheckInput, "spam_filter" | "smart_tabs" | "key_details"> {
   /** The tab the header rules chose, which smart tabs never overrule. */
   category: Category | null;
 }

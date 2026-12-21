@@ -49,6 +49,18 @@ async function* messagesOf(file: File, onBytes: (n: number) => void): AsyncGener
   else yield { kind: "message", raw: new Uint8Array(await file.arrayBuffer()), receivedAt: null };
 }
 
+/** What to do after an upload's `attempt` failed: skip the message, stop the import, or try again. */
+function afterFailure(err: unknown, attempt: number, signal: AbortSignal): "skip" | "stop" | "retry" {
+  if (signal.aborted) return "stop";
+  if (err instanceof ApiError) {
+    // Not a message flaremail can read, or too large: skip it, keep going.
+    if (err.status === 400 || err.status === 413) return "skip";
+    // The mailbox is full, or the person may not import here: stop.
+    if (err.status !== 0 && err.status < 500 && err.status !== 429) return "stop";
+  }
+  return attempt >= RETRIES ? "stop" : "retry";
+}
+
 async function upload(
   mailboxId: string,
   raw: Uint8Array,
@@ -67,17 +79,104 @@ async function upload(
       });
       return res.status;
     } catch (err) {
-      if (signal.aborted) throw err;
-      if (err instanceof ApiError) {
-        // Not a message flaremail can read, or too large: skip it, keep going.
-        if (err.status === 400 || err.status === 413) return "skipped";
-        // The mailbox is full, or the person may not import here: stop.
-        if (err.status !== 0 && err.status < 500 && err.status !== 429) throw err;
-      }
-      if (attempt >= RETRIES) throw err;
+      const next = afterFailure(err, attempt, signal);
+      if (next === "skip") return "skipped";
+      if (next === "stop") throw err;
       await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
     }
   }
+}
+
+/** Uploads a few messages at a time, and keeps the first error, which stops the import. */
+class Uploads {
+  failure: unknown = null;
+  private readonly inFlight = new Set<Promise<void>>();
+
+  /** Whether as many uploads run as may at once. */
+  get full(): boolean {
+    return this.inFlight.size >= PARALLEL;
+  }
+
+  /** Resolves when one of the uploads running is done. */
+  one(): Promise<void> {
+    return Promise.race(this.inFlight);
+  }
+
+  /** Resolves when every upload started is done. */
+  all(): Promise<void[]> {
+    return Promise.all(this.inFlight);
+  }
+
+  add(upload: Promise<void>): void {
+    const task: Promise<void> = upload
+      .catch((err: unknown) => {
+        this.failure ??= err;
+      })
+      .finally(() => this.inFlight.delete(task));
+    this.inFlight.add(task);
+  }
+}
+
+/** Remembers how far the import of a file got, as the number of its first messages that are all done. */
+function resumePoint(key: string, from: number): (index: number) => void {
+  // Messages up to `contiguous` are all done; finished ones above it wait in `finished`.
+  let contiguous = from;
+  const finished = new Set<number>();
+  return (index) => {
+    finished.add(index);
+    while (finished.delete(contiguous)) contiguous++;
+    localStorage.setItem(key, String(contiguous));
+  };
+}
+
+/** What the import of every file shares. */
+interface ImportRun {
+  mailboxId: string;
+  target: FileImportTarget;
+  signal: AbortSignal;
+  progress: FileImportProgress;
+  report: (force?: boolean) => void;
+}
+
+/**
+ * Uploads a file's messages, after those an earlier import of it got through, and
+ * resolves when every upload is done: with the error that stopped them, if one did.
+ */
+async function uploadFile(file: File, key: string, bytesBefore: number, run: ImportRun): Promise<unknown> {
+  const { mailboxId, target, signal, progress, report } = run;
+  const resumeFrom = Number(localStorage.getItem(key) ?? 0) || 0;
+  const markDone = resumePoint(key, resumeFrom);
+  const uploads = new Uploads();
+  let index = 0;
+  for await (const item of messagesOf(file, (n) => {
+    progress.bytesRead = bytesBefore + n;
+    report();
+  })) {
+    if (signal.aborted || uploads.failure) break;
+    const i = index++;
+    if (i < resumeFrom) {
+      progress.resumed++;
+      continue;
+    }
+    if (item.kind === "too_large") {
+      progress.skipped++;
+      markDone(i);
+      continue;
+    }
+    while (uploads.full) await uploads.one();
+    if (uploads.failure) break;
+    uploads.add(
+      upload(mailboxId, item.raw, item.receivedAt, target, signal).then((status) => {
+        if (status === "stored") progress.imported++;
+        else if (status === "duplicate") progress.duplicates++;
+        else progress.skipped++;
+        markDone(i);
+        report();
+      }),
+    );
+  }
+  await uploads.all();
+  return uploads.failure;
 }
 
 /**
@@ -113,57 +212,14 @@ export async function importFiles(opts: {
     }
   };
 
+  const run: ImportRun = { mailboxId, target, signal, progress, report };
   let bytesBefore = 0;
   for (const [fileIndex, file] of files.entries()) {
     if (signal.aborted) break;
     progress.file = file.name;
     progress.fileIndex = fileIndex;
     const key = resumeKey(mailboxId, file);
-    const resumeFrom = Number(localStorage.getItem(key) ?? 0) || 0;
-    // Messages up to `contiguous` are all done; finished ones above it wait in `finished`.
-    let contiguous = resumeFrom;
-    const finished = new Set<number>();
-    const markDone = (index: number) => {
-      finished.add(index);
-      while (finished.delete(contiguous)) contiguous++;
-      localStorage.setItem(key, String(contiguous));
-    };
-
-    const inFlight = new Set<Promise<void>>();
-    let failure: unknown = null;
-    let index = 0;
-    for await (const item of messagesOf(file, (n) => {
-      progress.bytesRead = bytesBefore + n;
-      report();
-    })) {
-      if (signal.aborted || failure) break;
-      const i = index++;
-      if (i < resumeFrom) {
-        progress.resumed++;
-        continue;
-      }
-      if (item.kind === "too_large") {
-        progress.skipped++;
-        markDone(i);
-        continue;
-      }
-      while (inFlight.size >= PARALLEL) await Promise.race(inFlight);
-      if (failure) break;
-      const task: Promise<void> = upload(mailboxId, item.raw, item.receivedAt, target, signal)
-        .then((status) => {
-          if (status === "stored") progress.imported++;
-          else if (status === "duplicate") progress.duplicates++;
-          else progress.skipped++;
-          markDone(i);
-          report();
-        })
-        .catch((err: unknown) => {
-          failure ??= err;
-        })
-        .finally(() => inFlight.delete(task));
-      inFlight.add(task);
-    }
-    await Promise.all(inFlight);
+    const failure = await uploadFile(file, key, bytesBefore, run);
     if (failure && !signal.aborted) {
       report(true);
       throw failure;

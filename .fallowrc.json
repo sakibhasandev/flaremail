@@ -1,11 +1,42 @@
 {
   "$schema": "https://raw.githubusercontent.com/fallow-rs/fallow/main/schema.json",
+  // `health.thresholdOverrides` is new in fallow 3.
+  "minimumVersion": "3.59.1",
   // `pnpm dev:setup` (scripts/dev-setup.mjs) starts this with `node`, which fallow cannot follow.
   "entry": ["scripts/dev-cloudflare.mjs"],
-  // The IMAP/POP proxy is Go, not a pnpm workspace.
-  "ignorePatterns": ["apps/proxy/**"],
+  // The IMAP/POP proxy is Go, not a pnpm workspace. videos/ (git-ignored) holds the tutorial videos' projects.
+  "ignorePatterns": ["apps/proxy/**", "videos/**"],
+  // A Durable Object's public methods are called over RPC, through a stub (`stub.createFolder(...)`),
+  // which fallow cannot follow back to the class.
+  "usedClassMembers": [{ "extends": "DurableObject", "members": ["*"] }],
+  // Two names shared on purpose: the Menu icon and the Menu component, and the addressTargets
+  // table and the function that reads it.
+  "ignoreExports": [
+    { "file": "apps/web/src/components/icons.tsx", "exports": ["Menu"] },
+    { "file": "apps/web/src/components/ui.tsx", "exports": ["Menu"] },
+    { "file": "apps/worker/src/directory/directory.ts", "exports": ["addressTargets"] },
+    { "file": "apps/worker/src/directory/schema.ts", "exports": ["addressTargets"] }
+  ],
   "duplicates": {
     // Generated: TanStack Router's route tree and `wrangler types`.
     "ignore": ["apps/web/src/routeTree.gen.ts", "apps/worker/worker-configuration.d.ts", "apps/counter/worker-configuration.d.ts"]
+  },
+  // CRAP scores come from coverage/coverage-final.json, which `pnpm coverage` (scripts/coverage.mjs)
+  // writes. Without it, fallow guesses coverage from which files the tests import.
+  "health": {
+    "thresholdOverrides": [
+      {
+        "files": ["apps/web/src/components/**", "apps/web/src/routes/**"],
+        // Above 420, the CRAP of an untested function at the cyclomatic limit (20), so only the
+        // cyclomatic and cognitive limits apply to these.
+        "maxCrap": 1000,
+        "reason": "The web inbox's components and routes have no tests (its tests run in Node, without a DOM) and are checked in the browser."
+      },
+      {
+        "files": ["apps/*/test/**", "scripts/**"],
+        "maxCrap": 1000,
+        "reason": "Test code is what measures coverage, and the scripts are run by hand with node, so neither is measured."
+      }
+    ]
   }
 }

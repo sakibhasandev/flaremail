@@ -30,21 +30,12 @@ const iconBox = "grid size-8 shrink-0 place-items-center text-muted";
 
 export function AccountPanel() {
   const { data: me } = useSuspenseQuery(meQuery);
-  // On a mailbox's settings page, another mailbox opens at the same page; elsewhere, at its inbox.
-  const settingsPage = useRouterState({ select: (s) => s.matches[s.matches.length - 1]?.fullPath });
   const [open, setOpen] = useState(false);
   const [listOpen, setListOpen] = useState(() => mailboxListPreference.get() !== "collapsed");
-  const theme = useTheme();
-  const look = useLook(theme);
-  const dark = theme === "dark";
-  // Over a background, the theme is the mail panel's color: switching it keeps the background.
-  const toggleTheme = () => (look === theme ? chooseLook : chooseTextBackground)(dark ? "light" : "dark");
   const email = me.user?.email ?? null;
   const current = useCurrentMailbox();
   const others = me.mailboxes.filter((m) => m !== current);
   const name = current?.display_name ?? email ?? "Signed in";
-  const address = current?.addresses[0];
-  const moreAddresses = (current?.addresses.length ?? 0) - 1;
   const close = () => setOpen(false);
   const toggleList = () => {
     mailboxListPreference.set(listOpen ? "collapsed" : "expanded");
@@ -53,22 +44,7 @@ export function AccountPanel() {
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <Tip
-        disabled={open}
-        label={
-          <>
-            <span className="block">{name}</span>
-            {address && <span className="block font-normal opacity-75">{address}</span>}
-          </>
-        }
-      >
-        <Popover.Trigger
-          aria-label={`Account: ${address ? `${name}, ${address}` : name}`}
-          className="ml-1 grid size-10 place-items-center rounded-full transition-[background-color,scale] duration-150 ease-smooth hover:bg-hover active:scale-95 data-popup-open:bg-hover"
-        >
-          <Avatar name={name} size="sm" />
-        </Popover.Trigger>
-      </Tip>
+      <AccountButton name={name} address={current?.addresses[0]} open={open} />
       <Popover.Portal>
         <Popover.Positioner side="bottom" align="end" sideOffset={6} collisionPadding={8} className="z-50">
           <Popover.Popup
@@ -90,55 +66,11 @@ export function AccountPanel() {
             <div className="mt-1 flex flex-col overflow-hidden rounded-3xl">
               <div className={cx(card, "flex items-center gap-4 py-4 pr-3 pl-5")}>
                 <Avatar name={name} size="lg" />
-                <div className="min-w-0 flex-1">
-                  <p className="truncate text-lg leading-6">{name}</p>
-                  {address ? (
-                    <p className="truncate text-sm text-muted">
-                      {address}
-                      {moreAddresses > 0 && <span className="text-faint"> +{moreAddresses} more</span>}
-                    </p>
-                  ) : (
-                    !current && <p className="truncate text-sm text-muted">No mailboxes yet</p>
-                  )}
-                </div>
-                {others.length > 0 && (
-                  <button
-                    type="button"
-                    aria-expanded={listOpen}
-                    aria-controls="account-mailboxes"
-                    aria-label={listOpen ? "Hide other mailboxes" : "Show other mailboxes"}
-                    onClick={toggleList}
-                    className={cx(
-                      panel,
-                      "grid size-9 shrink-0 place-items-center rounded-full text-fg transition-[background-color,scale] duration-150 ease-smooth hover:bg-hover active:scale-90",
-                    )}
-                  >
-                    <ChevronDown className={cx("size-5 transition-transform duration-250 ease-smooth", listOpen && "rotate-180")} />
-                  </button>
-                )}
+                <MailboxSummary name={name} mailbox={current} />
+                {others.length > 0 && <MailboxListToggle open={listOpen} onToggle={toggleList} />}
               </div>
 
-              {others.length > 0 && (
-                <Collapse open={listOpen} id="account-mailboxes">
-                  {others.map((m) => (
-                    <Link
-                      key={m.id}
-                      {...(isSettingsPage(settingsPage)
-                        ? { to: settingsPage, params: { mailboxId: m.id } }
-                        : { to: "/$mailboxId/$folder", params: { mailboxId: m.id, folder: "inbox" } })}
-                      onClick={close}
-                      className={cx(row, "mt-0.5 py-2.5")}
-                    >
-                      <Avatar name={m.display_name} size="sm" />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate font-medium">{m.display_name}</span>
-                        {m.addresses[0] && <span className="block truncate text-xs text-muted">{m.addresses[0]}</span>}
-                      </span>
-                      {m.status === "disabled" && <Badge>Disabled</Badge>}
-                    </Link>
-                  ))}
-                </Collapse>
-              )}
+              {others.length > 0 && <OtherMailboxes mailboxes={others} open={listOpen} onPick={close} />}
 
               {me.can_admin && (
                 <Link to="/admin/mailboxes" onClick={close} className={cx(row, "mt-0.5 py-3")}>
@@ -167,26 +99,7 @@ export function AccountPanel() {
                 </span>
                 All settings
               </Link>
-              <button type="button" role="switch" aria-checked={dark} onClick={toggleTheme} className={pill}>
-                <span className={iconBox}>
-                  <Moon className="size-5" />
-                </span>
-                <span className="flex-1">Dark theme</span>
-                <span
-                  aria-hidden
-                  className={cx(
-                    "relative h-5 w-9 shrink-0 rounded-full transition-colors duration-200 ease-smooth",
-                    dark ? "bg-accent" : "bg-line-strong",
-                  )}
-                >
-                  <span
-                    className={cx(
-                      "absolute top-0.5 left-0.5 size-4 rounded-full bg-surface shadow-sm transition-transform duration-200 ease-smooth",
-                      dark && "translate-x-4",
-                    )}
-                  />
-                </span>
-              </button>
+              <ThemeSwitch />
               {current && <StorageUsed mailbox={current} />}
             </div>
 
@@ -199,6 +112,124 @@ export function AccountPanel() {
         </Popover.Positioner>
       </Popover.Portal>
     </Popover.Root>
+  );
+}
+
+/** The avatar in the top bar that opens the panel, with the mailbox's name and address on hover. */
+function AccountButton({ name, address, open }: { name: string; address: string | undefined; open: boolean }) {
+  return (
+    <Tip
+      disabled={open}
+      label={
+        <>
+          <span className="block">{name}</span>
+          {address && <span className="block font-normal opacity-75">{address}</span>}
+        </>
+      }
+    >
+      <Popover.Trigger
+        aria-label={`Account: ${address ? `${name}, ${address}` : name}`}
+        className="ml-1 grid size-10 place-items-center rounded-full transition-[background-color,scale] duration-150 ease-smooth hover:bg-hover active:scale-95 data-popup-open:bg-hover"
+      >
+        <Avatar name={name} size="sm" />
+      </Popover.Trigger>
+    </Tip>
+  );
+}
+
+/** The open mailbox's name and first address, or a note when there is no mailbox yet. */
+function MailboxSummary({ name, mailbox }: { name: string; mailbox: Mailbox | undefined }) {
+  const address = mailbox?.addresses[0];
+  const moreAddresses = (mailbox?.addresses.length ?? 0) - 1;
+  return (
+    <div className="min-w-0 flex-1">
+      <p className="truncate text-lg leading-6">{name}</p>
+      {address ? (
+        <p className="truncate text-sm text-muted">
+          {address}
+          {moreAddresses > 0 && <span className="text-faint"> +{moreAddresses} more</span>}
+        </p>
+      ) : (
+        !mailbox && <p className="truncate text-sm text-muted">No mailboxes yet</p>
+      )}
+    </div>
+  );
+}
+
+/** The chevron that shows or hides the other mailboxes. */
+function MailboxListToggle({ open, onToggle }: { open: boolean; onToggle: () => void }) {
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      aria-controls="account-mailboxes"
+      aria-label={open ? "Hide other mailboxes" : "Show other mailboxes"}
+      onClick={onToggle}
+      className={cx(
+        panel,
+        "grid size-9 shrink-0 place-items-center rounded-full text-fg transition-[background-color,scale] duration-150 ease-smooth hover:bg-hover active:scale-90",
+      )}
+    >
+      <ChevronDown className={cx("size-5 transition-transform duration-250 ease-smooth", open && "rotate-180")} />
+    </button>
+  );
+}
+
+/** The mailboxes to switch to, each opening at the same settings page or at its inbox. */
+function OtherMailboxes({ mailboxes, open, onPick }: { mailboxes: Mailbox[]; open: boolean; onPick: () => void }) {
+  // On a mailbox's settings page, another mailbox opens at the same page; elsewhere, at its inbox.
+  const settingsPage = useRouterState({ select: (s) => s.matches[s.matches.length - 1]?.fullPath });
+  return (
+    <Collapse open={open} id="account-mailboxes">
+      {mailboxes.map((m) => (
+        <Link
+          key={m.id}
+          {...(isSettingsPage(settingsPage)
+            ? { to: settingsPage, params: { mailboxId: m.id } }
+            : { to: "/$mailboxId/$folder", params: { mailboxId: m.id, folder: "inbox" } })}
+          onClick={onPick}
+          className={cx(row, "mt-0.5 py-2.5")}
+        >
+          <Avatar name={m.display_name} size="sm" />
+          <span className="min-w-0 flex-1">
+            <span className="block truncate font-medium">{m.display_name}</span>
+            {m.addresses[0] && <span className="block truncate text-xs text-muted">{m.addresses[0]}</span>}
+          </span>
+          {m.status === "disabled" && <Badge>Disabled</Badge>}
+        </Link>
+      ))}
+    </Collapse>
+  );
+}
+
+/** The dark theme's switch. */
+function ThemeSwitch() {
+  const theme = useTheme();
+  const look = useLook(theme);
+  const dark = theme === "dark";
+  // Over a background, the theme is the mail panel's color: switching it keeps the background.
+  const toggleTheme = () => (look === theme ? chooseLook : chooseTextBackground)(dark ? "light" : "dark");
+  return (
+    <button type="button" role="switch" aria-checked={dark} onClick={toggleTheme} className={pill}>
+      <span className={iconBox}>
+        <Moon className="size-5" />
+      </span>
+      <span className="flex-1">Dark theme</span>
+      <span
+        aria-hidden
+        className={cx(
+          "relative h-5 w-9 shrink-0 rounded-full transition-colors duration-200 ease-smooth",
+          dark ? "bg-accent" : "bg-line-strong",
+        )}
+      >
+        <span
+          className={cx(
+            "absolute top-0.5 left-0.5 size-4 rounded-full bg-surface shadow-sm transition-transform duration-200 ease-smooth",
+            dark && "translate-x-4",
+          )}
+        />
+      </span>
+    </button>
   );
 }
 

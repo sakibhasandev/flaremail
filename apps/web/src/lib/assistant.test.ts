@@ -106,6 +106,29 @@ describe("messages", () => {
     expect(step!.state).toBe("running");
     expect(stepLabel(step!)).toBe("Searching for “rent”");
   });
+
+  it("reads each state of a streamed tool part, and dynamic tools by name", () => {
+    const streamed = {
+      id: "a4",
+      role: "assistant",
+      parts: [
+        { type: "step-start" },
+        { type: "dynamic-tool", toolName: "get_thread", toolCallId: "c1", state: "output-available", input: "not an object", output: { sources: [source("msg_a"), { id: 7 }] } },
+        { type: "dynamic-tool", toolCallId: "c2", state: "input-streaming" },
+        { type: "tool-get_message", toolCallId: "c3", state: "output-available", input: null, output: { sources: "none", error: "No message with that ID." } },
+        { type: "tool-list_messages", toolCallId: "c4", state: "output-denied", input: { folder: "sent" }, errorText: "Denied." },
+        { type: "tool-list_folders", toolCallId: "c5", state: "output-available", input: {}, output: null },
+        { type: "text", text: "Here it is." },
+      ],
+    } as unknown as UIMessage;
+    expect(stepsOf(streamed)).toEqual([
+      { key: "c1", tool: "get_thread", input: {}, sources: [source("msg_a")], state: "done" },
+      { key: "c2", tool: "", input: {}, sources: [], state: "running" },
+      { key: "c3", tool: "get_message", input: {}, sources: [], state: "failed", error: "No message with that ID." },
+      { key: "c4", tool: "list_messages", input: { folder: "sent" }, sources: [], state: "failed", error: "Denied." },
+      { key: "c5", tool: "list_folders", input: {}, sources: [], state: "done" },
+    ]);
+  });
 });
 
 describe("stepLabel", () => {
@@ -119,6 +142,24 @@ describe("stepLabel", () => {
     expect(step("get_message", { message_id: "msg_a" }, [source("msg_a")])).toBe("Read “Estimate for the bathroom”");
     expect(step("get_thread", { thread_id: "t" })).toBe("Read a conversation");
     expect(step("list_folders", {})).toBe("Looked at your folders");
+    expect(step("list_messages", { folder: "sent" })).toBe("Looked in Sent");
+    expect(step("get_thread", { thread_id: "t" }, [source("msg_a", "  Re: Estimate ")])).toBe("Read the conversation “Re: Estimate”");
+    expect(step("get_message", { message_id: "msg_a" }, [source("msg_a", " ")])).toBe("Read a message");
+    expect(step("search_messages", { query: 3 })).toBe("Searched for “”");
+  });
+
+  it("says what each step is doing while it runs", () => {
+    const running = (tool: string, input: Record<string, unknown> = {}) => stepLabel({ key: "k", tool, input, sources: [], state: "running" });
+    expect(running("search_messages", { query: " rent " })).toBe("Searching for “rent”");
+    expect(running("list_messages", { folder: "all" })).toBe("Looking in all mail");
+    expect(running("get_message")).toBe("Reading a message");
+    expect(running("get_thread")).toBe("Reading a conversation");
+    expect(running("list_folders")).toBe("Looking at your folders");
+    expect(running("summarize")).toBe("Working");
+  });
+
+  it("says only that a tool it does not know is done, whatever its name", () => {
+    for (const tool of ["summarize", "", "constructor", "toString", "__proto__", "hasOwnProperty"]) expect(step(tool, {})).toBe("Done");
   });
 });
 

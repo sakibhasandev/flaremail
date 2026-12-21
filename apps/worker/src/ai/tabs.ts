@@ -7,7 +7,7 @@ import { TAB_VERDICTS, type SmartTabsResult, type TabVerdict } from "@flaremail/
 import { isObject } from "./run";
 
 /** The probability a tab needs before a message is put in it. */
-export const TAB_AT_LEAST = 0.8;
+const TAB_AT_LEAST = 0.8;
 
 export const TAB_QUESTION = {
   type: "choice",

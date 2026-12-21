@@ -139,17 +139,7 @@ function ImportRow({ job, mailboxId }: { job: ImportJob; mailboxId: string }) {
     onError: (e) => toast.error(e),
   });
   const status = STATUS[job.status];
-  const details = [
-    job.status === "running" && job.total === 0
-      ? "Looking at the folders…"
-      : active
-        ? `${count(handled)} of ${count(job.total)} messages`
-        : `${count(job.imported)} imported`,
-    active && job.imported > 0 && `${count(job.imported)} imported`,
-    job.duplicates > 0 && `${count(job.duplicates)} already here`,
-    job.skipped > 0 && `${count(job.skipped)} skipped`,
-    job.finished_at ? `Finished ${relativeTime(job.finished_at)}` : `Started ${relativeTime(job.created_at)}`,
-  ].filter((d): d is string => typeof d === "string");
+  const details = importDetails(job, active, handled);
 
   return (
     <li className="flex flex-col gap-3 px-4 py-3">
@@ -193,34 +183,54 @@ function ImportRow({ job, mailboxId }: { job: ImportJob; mailboxId: string }) {
           )}
         </p>
       )}
-      {job.folders.length > 0 && (
-        <details className="text-[13px]">
-          <summary className="cursor-pointer text-muted select-none">
-            {job.folders.length === 1 ? "1 folder" : `${job.folders.length} folders`}
-          </summary>
-          <table className="mt-2 w-full">
-            <thead>
-              <tr className="text-left text-xs text-muted">
-                <th className="py-1 pr-4 font-medium">From</th>
-                <th className="py-1 pr-4 font-medium">Into</th>
-                <th className="py-1 text-right font-medium">Messages</th>
-              </tr>
-            </thead>
-            <tbody>
-              {job.folders.map((f) => (
-                <tr key={f.source} className="border-t border-line">
-                  <td className="py-1 pr-4 break-all">{f.source}</td>
-                  <td className="py-1 pr-4 break-all">{f.target}</td>
-                  <td className="py-1 text-right whitespace-nowrap tabular-nums">
-                    {f.done === f.total ? count(f.total) : `${count(f.done)} of ${count(f.total)}`}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
-        </details>
-      )}
+      {job.folders.length > 0 && <ImportFolders folders={job.folders} />}
     </li>
+  );
+}
+
+/** The line under an import's account: how far it got, what it found already here or skipped, and when it started or finished. */
+function importDetails(job: ImportJob, active: boolean, handled: number): string[] {
+  return [
+    job.status === "running" && job.total === 0
+      ? "Looking at the folders…"
+      : active
+        ? `${count(handled)} of ${count(job.total)} messages`
+        : `${count(job.imported)} imported`,
+    active && job.imported > 0 && `${count(job.imported)} imported`,
+    job.duplicates > 0 && `${count(job.duplicates)} already here`,
+    job.skipped > 0 && `${count(job.skipped)} skipped`,
+    job.finished_at ? `Finished ${relativeTime(job.finished_at)}` : `Started ${relativeTime(job.created_at)}`,
+  ].filter((d): d is string => typeof d === "string");
+}
+
+/** An import's folders, each with where it goes and how many of its messages are copied, folded away until opened. */
+function ImportFolders({ folders }: { folders: ImportJob["folders"] }) {
+  return (
+    <details className="text-[13px]">
+      <summary className="cursor-pointer text-muted select-none">
+        {folders.length === 1 ? "1 folder" : `${folders.length} folders`}
+      </summary>
+      <table className="mt-2 w-full">
+        <thead>
+          <tr className="text-left text-xs text-muted">
+            <th className="py-1 pr-4 font-medium">From</th>
+            <th className="py-1 pr-4 font-medium">Into</th>
+            <th className="py-1 text-right font-medium">Messages</th>
+          </tr>
+        </thead>
+        <tbody>
+          {folders.map((f) => (
+            <tr key={f.source} className="border-t border-line">
+              <td className="py-1 pr-4 break-all">{f.source}</td>
+              <td className="py-1 pr-4 break-all">{f.target}</td>
+              <td className="py-1 text-right whitespace-nowrap tabular-nums">
+                {f.done === f.total ? count(f.total) : `${count(f.done)} of ${count(f.total)}`}
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </details>
   );
 }
 
@@ -408,6 +418,7 @@ function ConnectDialog({ open, onClose, mailboxId }: { open: boolean; onClose: (
 // ---------------------------------------------------------------- from a file
 
 type Where = "inbox" | "archive" | "sent" | "named";
+type FileImportState = "idle" | "running" | "done" | "stopped" | "failed";
 
 function baseName(fileName: string): string {
   return fileName.replace(/\.(mbox|mbx|eml)$/i, "").trim();
@@ -418,7 +429,7 @@ function FileImport({ mailboxId }: { mailboxId: string }) {
   const [where, setWhere] = useState<Where>("inbox");
   const [folderName, setFolderName] = useState("");
   const [progress, setProgress] = useState<FileImportProgress | null>(null);
-  const [state, setState] = useState<"idle" | "running" | "done" | "stopped" | "failed">("idle");
+  const [state, setState] = useState<FileImportState>("idle");
   const [error, setError] = useState<unknown>(null);
   const [dragging, setDragging] = useState(false);
   const abort = useRef<AbortController | null>(null);
@@ -473,7 +484,6 @@ function FileImport({ mailboxId }: { mailboxId: string }) {
 
   const running = state === "running";
   const total = files.reduce((n, f) => n + f.size, 0);
-  const percent = progress && progress.bytesTotal > 0 ? Math.round((progress.bytesRead / progress.bytesTotal) * 100) : 0;
 
   return (
     <Section
@@ -551,55 +561,80 @@ function FileImport({ mailboxId }: { mailboxId: string }) {
                 )}
               </div>
 
-              {progress && (
-                <div className="flex flex-col gap-2">
-                  {running && <ProgressBar value={percent} label="Importing files" />}
-                  <p className="text-[13px] text-muted">
-                    {[
-                      running && progress.fileCount > 1 && `File ${progress.fileIndex + 1} of ${progress.fileCount}`,
-                      running && `${formatBytes(progress.bytesRead)} of ${formatBytes(progress.bytesTotal)} read`,
-                      `${count(progress.imported)} imported`,
-                      progress.duplicates > 0 && `${count(progress.duplicates)} already here`,
-                      progress.skipped > 0 && `${count(progress.skipped)} skipped`,
-                      progress.resumed > 0 && `${count(progress.resumed)} done in an earlier try`,
-                    ]
-                      .filter(Boolean)
-                      .join(" · ")}
-                  </p>
-                </div>
-              )}
+              {progress && <FileProgress progress={progress} running={running} />}
               {state === "done" && <Notice tone="ok">Import finished.</Notice>}
               {state === "stopped" && (
                 <Notice>Stopped. Choose the same file again to continue where it stopped.</Notice>
               )}
               {state === "failed" && <ErrorBox error={error} title="The import stopped" />}
 
-              <div className="flex flex-wrap items-center justify-between gap-3">
-                <p className="text-xs text-muted">
-                  {running
-                    ? "Keep this page open while the files upload."
-                    : "Your browser reads the file and uploads it message by message. Keep this page open until it finishes."}
-                </p>
-                {running ? (
-                  <Button variant="danger" onClick={() => abort.current?.abort()}>
-                    Stop
-                  </Button>
-                ) : (
-                  state !== "done" && (
-                    <Button
-                      variant="primary"
-                      disabled={where === "named" && folderName.trim() === ""}
-                      onClick={() => void run()}
-                    >
-                      {state === "stopped" || state === "failed" ? "Continue import" : "Start import"}
-                    </Button>
-                  )
-                )}
-              </div>
+              <FileImportFooter
+                state={state}
+                startDisabled={where === "named" && folderName.trim() === ""}
+                onStop={() => abort.current?.abort()}
+                onStart={() => void run()}
+              />
             </>
           )}
         </div>
       </Card>
     </Section>
+  );
+}
+
+/** A file import's progress: a bar while it runs, and what it has read and imported. */
+function FileProgress({ progress, running }: { progress: FileImportProgress; running: boolean }) {
+  const percent = progress.bytesTotal > 0 ? Math.round((progress.bytesRead / progress.bytesTotal) * 100) : 0;
+  return (
+    <div className="flex flex-col gap-2">
+      {running && <ProgressBar value={percent} label="Importing files" />}
+      <p className="text-[13px] text-muted">
+        {[
+          running && progress.fileCount > 1 && `File ${progress.fileIndex + 1} of ${progress.fileCount}`,
+          running && `${formatBytes(progress.bytesRead)} of ${formatBytes(progress.bytesTotal)} read`,
+          `${count(progress.imported)} imported`,
+          progress.duplicates > 0 && `${count(progress.duplicates)} already here`,
+          progress.skipped > 0 && `${count(progress.skipped)} skipped`,
+          progress.resumed > 0 && `${count(progress.resumed)} done in an earlier try`,
+        ]
+          .filter(Boolean)
+          .join(" · ")}
+      </p>
+    </div>
+  );
+}
+
+/** Under a file import: what to expect, and Stop while it runs, or Start (Continue after it stopped) until it is done. */
+function FileImportFooter({
+  state,
+  startDisabled,
+  onStop,
+  onStart,
+}: {
+  state: FileImportState;
+  startDisabled: boolean;
+  onStop: () => void;
+  onStart: () => void;
+}) {
+  const running = state === "running";
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-3">
+      <p className="text-xs text-muted">
+        {running
+          ? "Keep this page open while the files upload."
+          : "Your browser reads the file and uploads it message by message. Keep this page open until it finishes."}
+      </p>
+      {running ? (
+        <Button variant="danger" onClick={onStop}>
+          Stop
+        </Button>
+      ) : (
+        state !== "done" && (
+          <Button variant="primary" disabled={startDisabled} onClick={onStart}>
+            {state === "stopped" || state === "failed" ? "Continue import" : "Start import"}
+          </Button>
+        )
+      )}
+    </div>
   );
 }

@@ -3,7 +3,7 @@
 import type { WebhookEvent } from "@flaremail/api";
 import { mailboxStub, type AppEnv } from "../env";
 import { arrivalAnswers } from "../ai/arrival";
-import { resolveRecipient } from "../directory/directory";
+import { resolveRecipient, type MailboxRow, type Recipient } from "../directory/directory";
 import { aiSettings } from "../ai/settings";
 import { db } from "../directory/db";
 import { deliveryAddress } from "../lib/address";
@@ -27,7 +27,7 @@ import { getHeader, type ParsedMessage } from "./mime";
  * included. Without one, a device that sends the same alert again sends a
  * new message that differs from the last only in those fields.
  */
-export async function deliveryKey(raw: Uint8Array, parsed: ParsedMessage): Promise<string> {
+async function deliveryKey(raw: Uint8Array, parsed: ParsedMessage): Promise<string> {
   const field = (name: string) => getHeader(parsed.fields, name)?.trim() ?? "";
   if (!field("message-id")) return `sha:${await sha256Hex(raw)}`;
   const body = await sha256Hex(raw.subarray(parsed.bodyStart));
@@ -35,22 +35,27 @@ export async function deliveryKey(raw: Uint8Array, parsed: ParsedMessage): Promi
   return `msg:${await sha256Hex(id)}`;
 }
 
-export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv): Promise<void> {
-  const rcpt = deliveryAddress(message.to);
-  if (!rcpt) {
-    message.setReject("Bad recipient address");
-    return;
-  }
+/** The active mailboxes that mail to `to` goes to, or why Email Routing should refuse it. */
+async function findTargets(
+  env: AppEnv,
+  to: string,
+): Promise<{ rcpt: { local: string; domain: string }; recipient: Recipient; targets: MailboxRow[] } | { reject: string }> {
+  const rcpt = deliveryAddress(to);
+  if (!rcpt) return { reject: "Bad recipient address" };
   const recipient = await resolveRecipient(db(env), rcpt.local, rcpt.domain);
-  if (!recipient || recipient.mailboxes.length === 0) {
-    message.setReject("No such user here");
-    return;
-  }
+  if (!recipient || recipient.mailboxes.length === 0) return { reject: "No such user here" };
   const targets = recipient.mailboxes.filter((m) => m.status === "active");
-  if (targets.length === 0) {
-    message.setReject("Mailbox disabled");
+  if (targets.length === 0) return { reject: "Mailbox disabled" };
+  return { rcpt, recipient, targets };
+}
+
+export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv): Promise<void> {
+  const found = await findTargets(env, message.to);
+  if ("reject" in found) {
+    message.setReject(found.reject);
     return;
   }
+  const { rcpt, recipient, targets } = found;
 
   // The stream can be read only once.
   const raw = new Uint8Array(await new Response(message.raw).arrayBuffer());
@@ -82,6 +87,7 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
     // with a temporary failure, so the sending server retries later. An R2
     // object without an index row is removed by the daily sweep.
     const key = await putRaw(env, mailbox.id, raw);
+    const answer = answers.get(mailbox.id);
     const result = await mailboxStub(env, mailbox.id).deliver({
       r2_key: key,
       size: raw.length,
@@ -92,9 +98,9 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
       sender,
       junk,
       quota_bytes: mailbox.quota_bytes,
-      spam: answers.get(mailbox.id)?.spam,
-      tab: answers.get(mailbox.id)?.tab,
-      details: answers.get(mailbox.id)?.details,
+      spam: answer?.spam,
+      tab: answer?.tab,
+      details: answer?.details,
     });
     if (result.status !== "stored") await env.MESSAGES.delete(key);
     if (result.status === "full") full++;
@@ -121,12 +127,16 @@ export async function handleEmail(message: ForwardableEmailMessage, env: AppEnv)
     message.setReject("Mailbox full");
     return;
   }
-  if (events.length) {
-    try {
-      await env.EVENTS.sendBatch(events.map((body) => ({ body })));
-    } catch (err) {
-      // The message is stored; a lost webhook must not make the sender retry.
-      console.error("Could not queue message.received events", err);
-    }
+  await queueEvents(env, events);
+}
+
+/** Queues the message.received events for webhooks. */
+async function queueEvents(env: AppEnv, events: EventsMessage[]): Promise<void> {
+  if (!events.length) return;
+  try {
+    await env.EVENTS.sendBatch(events.map((body) => ({ body })));
+  } catch (err) {
+    // The message is stored; a lost webhook must not make the sender retry.
+    console.error("Could not queue message.received events", err);
   }
 }

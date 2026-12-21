@@ -16,7 +16,7 @@ import { db } from "../directory/db";
 import { getSettings, putSetting } from "../directory/directory";
 
 /** Where the proxy says which version it runs (apps/proxy/cmd/flaremail-proxy). */
-export const VERSION_PATH = "/flaremail-proxy/version";
+const VERSION_PATH = "/flaremail-proxy/version";
 
 /** A version as the proxy reports it: this deployment's are 12 hex digits, a build by hand says "dev". */
 const VERSION = /^[0-9a-z][0-9a-z._-]{0,63}$/i;
@@ -41,7 +41,7 @@ export async function latestProxyVersion(env: AppEnv): Promise<string | null> {
   return latest;
 }
 
-export interface RunningProxy {
+interface RunningProxy {
   version: string | null;
   error: string | null;
   /** Whether a flaremail proxy answered, even one too old to say its version. */
@@ -49,7 +49,7 @@ export interface RunningProxy {
 }
 
 /** The version the proxy at `hostname` says it runs. */
-export async function runningProxyVersion(hostname: string): Promise<RunningProxy> {
+async function runningProxyVersion(hostname: string): Promise<RunningProxy> {
   let res: Response;
   try {
     res = await fetch(`http://${hostname}${VERSION_PATH}`, { redirect: "manual", signal: AbortSignal.timeout(8_000) });

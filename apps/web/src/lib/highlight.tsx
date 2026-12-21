@@ -14,7 +14,7 @@ import { createContext, useContext, useMemo, type ReactNode } from "react";
 export type Part = "sender" | "recipients" | "subject" | "body";
 
 /** For each part, what to mark in it, if anything. */
-export type Highlighter = Partial<Record<Part, RegExp>>;
+type Highlighter = Partial<Record<Part, RegExp>>;
 
 const PARTS: Part[] = ["sender", "recipients", "subject", "body"];
 const FIELDS: Record<string, Part> = { from: "sender", to: "recipients", cc: "recipients", subject: "subject", body: "body" };
@@ -27,28 +27,39 @@ const BETWEEN = "[^\\p{L}\\p{N}_]+";
 export const fold = (s: string) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 const escape = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
+/** What a word or phrase marks: a word the whole word it starts, a phrase its words in order. */
+function patternsOf(text: string, phrase: boolean): string[] {
+  const words = fold(text)
+    .split(new RegExp(BETWEEN, "u"))
+    .filter(Boolean)
+    .map(escape);
+  if (words.length === 0) return [];
+  return phrase ? [`(?<!${WORD})${words.join(BETWEEN)}(?!${WORD})`] : words.map((w) => `(?<!${WORD})${w}${WORD}*`);
+}
+
+/**
+ * One term of a query, `word`, `"a phrase"` or `field:word`: the parts it looks in, and
+ * what it marks there. Null when it marks nothing, as a term that narrows the search.
+ */
+function termOf(m: RegExpMatchArray): { parts: Part[]; patterns: string[] } | null {
+  const field = m[1]?.toLowerCase();
+  if (field && NARROWING.has(field)) return null;
+  const part = field ? FIELDS[field] : undefined;
+  const phrase = m[2];
+  const value = phrase ?? m[3] ?? "";
+  // A field the search does not know is searched for as text, in every part.
+  const text = field && !part ? `${field}:${value}` : value;
+  const patterns = patternsOf(text, phrase !== undefined);
+  return patterns.length ? { parts: part ? [part] : PARTS, patterns } : null;
+}
+
 /** What a search query marks in each part of a message, or null when it marks nothing. */
 export function highlighter(q: string | undefined): Highlighter | null {
   if (!q?.trim()) return null;
   const byPart: Record<Part, string[]> = { sender: [], recipients: [], subject: [], body: [] };
   for (const m of q.matchAll(/(?:(\w+):)?(?:"([^"]*)"|(\S+))/g)) {
-    const field = m[1]?.toLowerCase();
-    if (field && NARROWING.has(field)) continue;
-    const part = field ? FIELDS[field] : undefined;
-    const phrase = m[2];
-    let text = phrase ?? m[3] ?? "";
-    if (field && !part) text = `${field}:${text}`;
-    const words = fold(text)
-      .split(new RegExp(BETWEEN, "u"))
-      .filter(Boolean)
-      .map(escape);
-    if (words.length === 0) continue;
-    // A word marks the whole word it starts; a phrase marks its words in order.
-    const patterns =
-      phrase !== undefined
-        ? [`(?<!${WORD})${words.join(BETWEEN)}(?!${WORD})`]
-        : words.map((w) => `(?<!${WORD})${w}${WORD}*`);
-    for (const p of part ? [part] : PARTS) byPart[p].push(...patterns);
+    const term = termOf(m);
+    if (term) for (const p of term.parts) byPart[p].push(...term.patterns);
   }
   const out: Highlighter = {};
   for (const p of PARTS) if (byPart[p].length) out[p] = new RegExp(byPart[p].join("|"), "gu");
@@ -103,53 +114,81 @@ export function useHighlight(part: Part): RegExp | undefined {
   return useContext(HighlightContext)?.[part];
 }
 
+/** A piece of text: one `findMatches` found, which is marked, or the text around them. */
+interface Piece {
+  text: string;
+  start: number;
+  marked: boolean;
+}
+
+/** `text` cut at the [start, end) ranges `findMatches` gives, in order. */
+function piecesOf(text: string, ranges: [number, number][]): Piece[] {
+  const out: Piece[] = [];
+  let at = 0;
+  for (const [start, end] of ranges) {
+    if (start > at) out.push({ text: text.slice(at, start), start: at, marked: false });
+    out.push({ text: text.slice(start, end), start, marked: true });
+    at = end;
+  }
+  if (at < text.length) out.push({ text: text.slice(at), start: at, marked: false });
+  return out;
+}
+
 /** Text from one part of a message, with what the current search found in it marked. */
 export function Marked({ text, part }: { text: string; part: Part }) {
   const re = useHighlight(part);
   const ranges = useMemo(() => (re && text ? findMatches(text, re) : []), [text, re]);
   if (ranges.length === 0) return <>{text}</>;
-  const out: ReactNode[] = [];
-  let at = 0;
-  for (const [start, end] of ranges) {
-    if (start > at) out.push(text.slice(at, start));
-    out.push(
-      <mark key={start} className="search-hit">
-        {text.slice(start, end)}
-      </mark>,
-    );
-    at = end;
-  }
-  if (at < text.length) out.push(text.slice(at));
-  return <>{out}</>;
+  return (
+    <>
+      {piecesOf(text, ranges).map((p) =>
+        p.marked ? (
+          <mark key={p.start} className="search-hit">
+            {p.text}
+          </mark>
+        ) : (
+          p.text
+        ),
+      )}
+    </>
+  );
 }
 
-/** Marks what `re` finds in the text of sanitized HTML. The marks are <mark class="search-hit">. */
-export function markHtml(html: string, re: RegExp): string {
-  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
+/** The text nodes in a document's body that show as text: not those of <style>, <title> and the like. */
+function shownTextNodes(doc: Document): Text[] {
   const walker = doc.createTreeWalker(doc.body, NodeFilter.SHOW_TEXT, {
     acceptNode: (node) =>
       node.parentElement?.closest("style, title, textarea, noscript") ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT,
   });
   const nodes: Text[] = [];
   for (let n = walker.nextNode(); n; n = walker.nextNode()) nodes.push(n as Text);
+  return nodes;
+}
+
+/** A search hit, as markHtml marks it. */
+function markElement(doc: Document, text: string): HTMLElement {
+  const mark = doc.createElement("mark");
+  mark.className = "search-hit";
+  mark.textContent = text;
+  return mark;
+}
+
+/** `text` as a fragment, cut at `ranges`, with the pieces they cover marked. */
+function markedFragment(doc: Document, text: string, ranges: [number, number][]): DocumentFragment {
+  const parts = doc.createDocumentFragment();
+  for (const p of piecesOf(text, ranges)) parts.append(p.marked ? markElement(doc, p.text) : p.text);
+  return parts;
+}
+
+/** Marks what `re` finds in the text of sanitized HTML. The marks are <mark class="search-hit">. */
+export function markHtml(html: string, re: RegExp): string {
+  const doc = new DOMParser().parseFromString(`<body>${html}</body>`, "text/html");
   let marked = false;
-  for (const node of nodes) {
-    const text = node.data;
-    const ranges = findMatches(text, re);
+  for (const node of shownTextNodes(doc)) {
+    const ranges = findMatches(node.data, re);
     if (ranges.length === 0) continue;
     marked = true;
-    const parts = doc.createDocumentFragment();
-    let at = 0;
-    for (const [start, end] of ranges) {
-      if (start > at) parts.append(text.slice(at, start));
-      const mark = doc.createElement("mark");
-      mark.className = "search-hit";
-      mark.textContent = text.slice(start, end);
-      parts.append(mark);
-      at = end;
-    }
-    if (at < text.length) parts.append(text.slice(at));
-    node.replaceWith(parts);
+    node.replaceWith(markedFragment(doc, node.data, ranges));
   }
   return marked ? doc.body.innerHTML : html;
 }

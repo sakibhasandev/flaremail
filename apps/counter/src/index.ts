@@ -58,40 +58,47 @@ async function readVersion(request: Request): Promise<string | null> {
   }
 }
 
+/** PUT and DELETE on one install: its send, and turning counting off. */
+async function installRequest(request: Request, env: Env, id: string, now: number): Promise<Response> {
+  if (!UUID.test(id)) return error(400, "The ID must be a random (version 4) UUID, in lowercase.");
+  if (request.method === "PUT") return saveInstall(request, env, id, now);
+  if (request.method === "DELETE") {
+    await env.DB.prepare("DELETE FROM installs WHERE id = ?1").bind(id).run();
+    return new Response(null, { status: 204 });
+  }
+  return error(405, "Use PUT or DELETE.");
+}
+
+/** Stores a deployment's send: its version, and when it was first and last heard from. */
+async function saveInstall(request: Request, env: Env, id: string, now: number): Promise<Response> {
+  const version = await readVersion(request);
+  if (!version) return error(400, 'Send {"version": "1.2.0"}.');
+  await env.DB.prepare(
+    `INSERT INTO installs (id, version, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)
+     ON CONFLICT (id) DO UPDATE SET version = excluded.version, last_seen = excluded.last_seen`,
+  )
+    .bind(id, version, now)
+    .run();
+  return new Response(null, { status: 204 });
+}
+
+/** GET /v1/count and /v1/badge. */
+async function countRequest(request: Request, env: Env, pathname: string, now: number): Promise<Response> {
+  if (request.method !== "GET" && request.method !== "HEAD") return error(405, "Use GET.");
+  const c = await count(env, now);
+  if (pathname === "/v1/count") return json(c, 200, PUBLIC);
+  // https://shields.io/badges/endpoint-badge. Installs send once a day, so shields.io may keep it an hour.
+  return json({ schemaVersion: 1, label: "installs", message: String(c.active), color: "f38020", cacheSeconds: 3600 }, 200, PUBLIC);
+}
+
 export default {
   async fetch(request, env): Promise<Response> {
     const url = new URL(request.url);
     const now = Date.now();
 
     const install = /^\/v1\/installs\/([^/]+)$/.exec(url.pathname);
-    if (install) {
-      const id = install[1]!;
-      if (!UUID.test(id)) return error(400, "The ID must be a random (version 4) UUID, in lowercase.");
-      if (request.method === "PUT") {
-        const version = await readVersion(request);
-        if (!version) return error(400, 'Send {"version": "1.2.0"}.');
-        await env.DB.prepare(
-          `INSERT INTO installs (id, version, first_seen, last_seen) VALUES (?1, ?2, ?3, ?3)
-           ON CONFLICT (id) DO UPDATE SET version = excluded.version, last_seen = excluded.last_seen`,
-        )
-          .bind(id, version, now)
-          .run();
-        return new Response(null, { status: 204 });
-      }
-      if (request.method === "DELETE") {
-        await env.DB.prepare("DELETE FROM installs WHERE id = ?1").bind(id).run();
-        return new Response(null, { status: 204 });
-      }
-      return error(405, "Use PUT or DELETE.");
-    }
-
-    if (url.pathname === "/v1/count" || url.pathname === "/v1/badge") {
-      if (request.method !== "GET" && request.method !== "HEAD") return error(405, "Use GET.");
-      const c = await count(env, now);
-      if (url.pathname === "/v1/count") return json(c, 200, PUBLIC);
-      // https://shields.io/badges/endpoint-badge. Installs send once a day, so shields.io may keep it an hour.
-      return json({ schemaVersion: 1, label: "installs", message: String(c.active), color: "f38020", cacheSeconds: 3600 }, 200, PUBLIC);
-    }
+    if (install) return installRequest(request, env, install[1]!, now);
+    if (url.pathname === "/v1/count" || url.pathname === "/v1/badge") return countRequest(request, env, url.pathname, now);
 
     if (url.pathname === "/" && request.method === "GET") {
       return new Response(

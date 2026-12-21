@@ -17,14 +17,14 @@
 // browser that proved it belongs to the person who deployed
 // (routes/onboarding.ts).
 
-import { Hono } from "hono";
+import { Hono, type Next } from "hono";
 import { MCP_PATH, type ApiErrorBody } from "@flaremail/api";
 import { accessIdentity } from "../auth/access";
 import { accessAuth, bearerAuth } from "../auth/context";
 import { hasSetupSession } from "../auth/setup-session";
 import { getConfig, type Config } from "../config";
 import { ApiError, forbidden, toApiError } from "../lib/errors";
-import type { HonoEnv } from "./util";
+import type { Ctx, HonoEnv } from "./util";
 import { accountRoutes } from "./routes/account";
 import { assistantRoutes } from "./routes/assistant";
 import { adminRoutes } from "./routes/admin";
@@ -183,57 +183,62 @@ app.onError((err) => {
 
 app.notFound(() => errorResponse(new ApiError(404, "not_found", "No such endpoint.")));
 
-app.use("*", async (c, next) => {
-  const url = new URL(c.req.url);
-  const config = await getConfig(c.env);
-  const web = isWebHost(config, url.hostname);
-  c.set("web", web);
-  const call = async (request: Request): Promise<Response> => app.fetch(request, c.env, c.executionCtx);
-  c.set("call", call);
-  const isApi = url.pathname === "/v1" || url.pathname.startsWith("/v1/");
+/** Paths of the API, which every hostname serves. */
+function isApiPath(pathname: string): boolean {
+  return pathname === "/v1" || pathname.startsWith("/v1/");
+}
+
+/**
+ * Refuses a change, or a WebSocket upgrade, that does not come from the page itself: a cookie
+ * is sent with cross-site requests.
+ */
+function requireSameOrigin(c: Ctx, url: URL): void {
   const upgrade = c.req.header("Upgrade")?.toLowerCase() === "websocket";
-  const sameOrigin = () => {
-    // A cookie is sent with cross-site requests, so changes and WebSocket
-    // upgrades must come from the page itself.
-    if ((!SAFE_METHODS.has(c.req.method) || upgrade) && c.req.header("Origin") !== url.origin) {
-      throw forbidden("Cross-site request refused.");
-    }
-  };
-
-  if (web) {
-    // Refuse anything without a valid Access token, including static files.
-    const identity = await accessIdentity(config, c.env.DEV_AUTH_EMAIL, c.req.raw);
-    sameOrigin();
-    if (url.pathname === MCP_PATH) {
-      return errorResponse(new ApiError(404, "not_found", "AI agents connect at /mcp on the API hostname, not on the web inbox's."));
-    }
-    if (!isApi) return serveAsset(c.env, url, c.req.raw);
-    if (url.pathname === "/v1/sessions") throw forbidden("Sessions are for the API hostname.");
-    if (url.pathname.startsWith("/v1/onboarding/")) throw forbidden("Setup happens on the Worker's workers.dev address.");
-    c.set("auth", await accessAuth(c.env, identity.email));
-    return next();
+  if ((!SAFE_METHODS.has(c.req.method) || upgrade) && c.req.header("Origin") !== url.origin) {
+    throw forbidden("Cross-site request refused.");
   }
+}
 
+/** The web hostname: the web inbox and the API, for the person Cloudflare Access signed in. */
+async function webHostRequest(c: Ctx, next: Next, config: Config, url: URL): Promise<Response | void> {
+  // Refuse anything without a valid Access token, including static files.
+  const identity = await accessIdentity(config, c.env.DEV_AUTH_EMAIL, c.req.raw);
+  requireSameOrigin(c, url);
+  if (url.pathname === MCP_PATH) {
+    return errorResponse(new ApiError(404, "not_found", "AI agents connect at /mcp on the API hostname, not on the web inbox's."));
+  }
+  if (!isApiPath(url.pathname)) return serveAsset(c.env, url, c.req.raw);
+  if (url.pathname === "/v1/sessions") throw forbidden("Sessions are for the API hostname.");
+  if (url.pathname.startsWith("/v1/onboarding/")) throw forbidden("Setup happens on the Worker's workers.dev address.");
+  c.set("auth", await accessAuth(c.env, identity.email));
+  return next();
+}
+
+/** What an API hostname serves outside the API: the proxy's files, the API reference, onboarding until setup is over, and the brand. */
+async function apiHostFile(c: Ctx, config: Config, url: URL): Promise<Response> {
+  const file = (await proxyFile(c.env, config, url, c.req.method)) ?? (await docsFile(c.env, url, c.req.raw));
+  if (file) return file;
+  if (!config.setupComplete) {
+    if (url.pathname === "/") return c.redirect("/onboarding", 302);
+    return serveAsset(c.env, url, c.req.raw);
+  }
+  if (url.pathname === "/") return c.json({ name: "flaremail", api: "/v1", docs: "/docs/" });
+  if (BRAND_FILES.has(url.pathname) && SAFE_METHODS.has(c.req.method)) return serveAsset(c.env, url, c.req.raw);
+  return errorResponse(new ApiError(404, "not_found", "No such endpoint."));
+}
+
+/** Every other hostname: the API for bearer credentials, the MCP server, and the few routes that need no credential. */
+async function apiHostRequest(c: Ctx, next: Next, config: Config, url: URL): Promise<Response | void> {
   if (url.pathname === MCP_PATH) return handleMcp(c.req.raw, c.env, c.get("call"));
-  if (!isApi) {
-    const file = (await proxyFile(c.env, config, url, c.req.method)) ?? (await docsFile(c.env, url, c.req.raw));
-    if (file) return file;
-    if (!config.setupComplete) {
-      if (url.pathname === "/") return c.redirect("/onboarding", 302);
-      return serveAsset(c.env, url, c.req.raw);
-    }
-    if (url.pathname === "/") return c.json({ name: "flaremail", api: "/v1", docs: "/docs/" });
-    if (BRAND_FILES.has(url.pathname) && SAFE_METHODS.has(c.req.method)) return serveAsset(c.env, url, c.req.raw);
-    return errorResponse(new ApiError(404, "not_found", "No such endpoint."));
-  }
+  if (!isApiPath(url.pathname)) return apiHostFile(c, config, url);
   // The proxy exchanges an app password for a token here, so this one route takes no credential.
   if (url.pathname === "/v1/sessions" && c.req.method === "POST") return next();
   if (isOpenOnboardingRoute(c.req.method, url.pathname)) {
-    sameOrigin();
+    requireSameOrigin(c, url);
     return next();
   }
   if (!config.setupComplete && (await hasSetupSession(c.env, c.req.header("Cookie")))) {
-    sameOrigin();
+    requireSameOrigin(c, url);
     c.set("auth", { kind: "setup" });
     return next();
   }
@@ -245,6 +250,16 @@ app.use("*", async (c, next) => {
   }
   c.set("auth", auth);
   return next();
+}
+
+app.use("*", async (c, next) => {
+  const url = new URL(c.req.url);
+  const config = await getConfig(c.env);
+  const web = isWebHost(config, url.hostname);
+  c.set("web", web);
+  const call = async (request: Request): Promise<Response> => app.fetch(request, c.env, c.executionCtx);
+  c.set("call", call);
+  return web ? webHostRequest(c, next, config, url) : apiHostRequest(c, next, config, url);
 });
 
 app.route("/v1", accountRoutes);

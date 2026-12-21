@@ -5,7 +5,7 @@
 // so typing never moves the caret. Pastes are cleaned to the formatting the
 // toolbar can make, and the HTML is cleaned again before it is sent.
 
-import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type KeyboardEvent, type Ref } from "react";
 import { createPortal } from "react-dom";
 import { Toggle } from "@base-ui/react/toggle";
 import { Toolbar } from "@base-ui/react/toolbar";
@@ -32,7 +32,7 @@ const isMac = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigat
 const mod = isMac ? "⌘" : "Ctrl+";
 
 /** A web or email address as a link target, or null. */
-export function linkTarget(input: string): string | null {
+function linkTarget(input: string): string | null {
   const v = input.trim();
   if (!v || /\s/.test(v)) return null;
   if (/^(https?:\/\/|mailto:)/i.test(v)) return v;
@@ -49,6 +49,23 @@ const STYLE_MENUS: { label: string; icon: IconComponent; command: string; option
   // Alignment has no value: each choice is its own command.
   { label: "Alignment", icon: AlignLeft, command: "", options: [["Left", "justifyLeft"], ["Center", "justifyCenter"], ["Right", "justifyRight"]] },
 ];
+
+type Shortcut = "link" | "quote" | "removeFormat" | "insertOrderedList" | "insertUnorderedList";
+
+/** Which of the editor's shortcuts a key press is, if any: Ctrl or ⌘ with K or \, or with Shift and 7, 8 or 9. */
+function shortcutOf(e: KeyboardEvent<HTMLElement>): Shortcut | undefined {
+  if (!(e.metaKey || e.ctrlKey) || e.altKey) return undefined;
+  const k = e.key.toLowerCase();
+  if (!e.shiftKey) {
+    if (k === "k") return "link";
+    if (k === "\\") return "removeFormat";
+    return undefined;
+  }
+  if (e.code === "Digit7" || k === "&") return "insertOrderedList";
+  if (e.code === "Digit8" || k === "*") return "insertUnorderedList";
+  if (e.code === "Digit9" || k === "(") return "quote";
+  return undefined;
+}
 
 export function RichTextEditor({
   ref,
@@ -295,19 +312,12 @@ export function RichTextEditor({
         className="rich-text min-h-24 grow px-4 py-3 text-sm leading-relaxed wrap-break-word focus:outline-none"
         onInput={emit}
         onKeyDown={(e) => {
-          if (!(e.metaKey || e.ctrlKey) || e.altKey) return;
-          const k = e.key.toLowerCase();
-          const shift = e.shiftKey;
-          let run: (() => void) | undefined;
-          if (k === "k" && !shift) run = openLink;
-          else if (k === "\\" && !shift) run = () => exec("removeFormat");
-          else if (shift && (e.code === "Digit7" || k === "&")) run = () => exec("insertOrderedList");
-          else if (shift && (e.code === "Digit8" || k === "*")) run = () => exec("insertUnorderedList");
-          else if (shift && (e.code === "Digit9" || k === "(")) run = toggleQuote;
-          if (run) {
-            e.preventDefault();
-            run();
-          }
+          const shortcut = shortcutOf(e);
+          if (!shortcut) return;
+          e.preventDefault();
+          if (shortcut === "link") openLink();
+          else if (shortcut === "quote") toggleQuote();
+          else exec(shortcut);
         }}
         onPaste={(e) => {
           const data = e.clipboardData;

@@ -13,7 +13,7 @@ import { db } from "../directory/db";
 import { ApiError, badRequest, notConfigured } from "../lib/errors";
 import { accountId, cf, CloudflareApiError, findZone, withWorkerName, workerName, type Zone } from "./api";
 
-export const ACCESS_APP_NAME = "flaremail";
+const ACCESS_APP_NAME = "flaremail";
 const POLICY_NAME = "flaremail people";
 const SESSION = "24h";
 
@@ -37,7 +37,7 @@ export function isPermissionError(err: unknown): boolean {
 
 // ---------------------------------------------------------------- Zero Trust organization
 
-export interface ZeroTrustOrg {
+interface ZeroTrustOrg {
   team_domain: string;
   name: string;
 }
@@ -81,7 +81,7 @@ export async function createZeroTrustOrg(env: AppEnv, account: string, name: str
  * team signs people in only with a Cloudflare account of the owner's account, which the people
  * the owner adds do not have.
  */
-export async function ensureOneTimePin(env: AppEnv, account: string): Promise<boolean> {
+async function ensureOneTimePin(env: AppEnv, account: string): Promise<boolean> {
   const idps = await cf<{ id: string; type: string }[]>(env, "GET", `/accounts/${account}/access/identity_providers`);
   if (idps.some((p) => p.type === "onetimepin")) return false;
   await cf(env, "POST", `/accounts/${account}/access/identity_providers`, {
@@ -226,7 +226,7 @@ function appBody(hostname: string, policyId: string) {
   };
 }
 
-export interface AccessOutcome {
+interface AccessOutcome {
   team_domain: string;
   aud: string;
   /** One-time PIN was turned on, or could not be (with why). */

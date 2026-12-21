@@ -107,6 +107,65 @@ ess/logout")`)).toBe("");
 
   it("drops an unterminated reference with everything after it", () => {
     expect(clean("color: red; background: url(/cdn-cgi/access/logout; color: blue")).toBe("color: red;");
+    expect(clean(`a { b: image-set("/logout" 1x }`)).toBe("a {");
+    expect(clean(`a { b: url('\n/logout') }`)).toBe("a {");
+  });
+
+  it("reads function names in any case, and every function that loads a URL", () => {
+    expect(clean("a { background: URL(/logout) } b { color: red }")).toBe("a {} b { color: red }");
+    expect(clean("a { background: Url( '/logout' ) }")).toBe("a {}");
+    expect(clean(`a { background: src("/logout") }`)).toBe("a {}");
+    expect(clean(`a { b: image("/logout") }`)).toBe("a {}");
+    expect(clean(`a { b: -webkit-cross-fade("/logout", "/b", 50%) }`)).toBe("a {}");
+    expect(cleanCss(`b { mask: cross-fade(url(https://cdn.example.net/a.png), "/logout" 50%) }`, PAGE)).toEqual({ css: "b {}", remote: true });
+    expect(cleanCss("a { b: url(https://cdn.example.net/x) url(/y) }", PAGE)).toEqual({ css: "a {}", remote: true });
+  });
+
+  it("drops other schemes and this site's host however a URL is written", () => {
+    expect(clean(`a { background: url("javascript:alert(1)") } b { color: red }`)).toBe("a {} b { color: red }");
+    expect(clean("a { b: url(\\2f logout) }")).toBe("a {}");
+    expect(clean(`a { b: image-set( "\\2f logout" 1x) }`)).toBe("a {}");
+    expect(clean("a { b: \\75 rl(/logout) } c { d: e }")).toBe("a {} c { d: e }");
+    expect(clean("a { b: url(https://mail.example.com./x) } c { b: url(//mail.example.com/x) }")).toBe("a {} c {}");
+    expect(clean(`a { background: url("/a\\"b") } b { color: red }`)).toBe("a {} b { color: red }");
+    expect(clean("a { b: url(/x\\) ) } c { d: e }")).toBe("a {} c { d: e }");
+    expect(clean(`a { b: image-set('/lo\\\ngout' 1x) }`)).toBe("a {}");
+  });
+
+  it("drops a URL function's opaque arguments, such as attr(), env() and if()", () => {
+    expect(clean("a { background: image-set(attr(data-x) 1x) }")).toBe("a {}");
+    expect(clean("a { background: image-set(env(x) 1x) }")).toBe("a {}");
+    expect(clean(`a { background: image-set(if(media(print): "/a"; else: "/b") 1x) }`)).toBe("a {;}");
+    // Outside a function that loads URLs, they load nothing.
+    expect(clean("a { b: image-set(var(--x) 1x) } c { d: var(--y) }")).toBe("a {} c { d: var(--y) }");
+  });
+
+  it("closes a function only at its own parenthesis", () => {
+    expect(clean(`a { background: image-set("/a" ] 1x) } b { color: red }`)).toBe("a {} b { color: red }");
+    expect(clean(`a { background: image-set({ "/a" } 1x) } b { color: red }`)).toBe("a {} b { color: red }");
+    expect(clean(`a { background: image-set([ "/a" ] 1x) } b { color: red }`)).toBe("a {} b { color: red }");
+    expect(clean(`a { b: image-set("x" 1x), url(/y) }`)).toBe("a {}");
+  });
+
+  it("does not read a reference where the browser would not", () => {
+    // In a comment, in a string or selector of its own, or with a comment before the "(".
+    expect(clean("a { color: red } /* url(/logout) */ b { color: blue }")).toBe("a { color: red } /* url(/logout) */ b { color: blue }");
+    expect(clean("a { color: red } /* url(/logout)")).toBe("a { color: red } /* url(/logout)");
+    expect(clean(`a { b: "x(" } c { d: url(/y) }`)).toBe(`a { b: "x(" } c {}`);
+    expect(clean(`a[href="url(/x)"] { color: red }`)).toBe(`a[href="url(/x)"] { color: red }`);
+    expect(clean("a { background: url/**/(/logout) }")).toBe("a { background: url/**/(/logout) }");
+    expect(clean("a { b: image(/logout) } c { b: --x(/logout) }")).toBe("a { b: image(/logout) } c { b: --x(/logout) }");
+  });
+
+  it("drops an @import of this site, and only the rule that refers to it in a block", () => {
+    expect(clean("@import url(/v1/me); a { color: red }")).toBe("; a { color: red }");
+    expect(cleanCss(`@import url("https://cdn.example.net/x.css"); a { color: red }`, PAGE)).toEqual({
+      css: `@import url("https://cdn.example.net/x.css"); a { color: red }`,
+      remote: true,
+    });
+    expect(clean("@media (min-width: 1px) { a { b: url(/y) } c { d: e } }")).toBe("@media (min-width: 1px) { a {} c { d: e } }");
+    expect(clean("} a { b: url(/x) } }")).toBe("} a {} }");
+    expect(clean("a { b: url(/x) ; c: d } } e { f: url(/g) }")).toBe("a {; c: d } } e {}");
   });
 
   it("is quick on pathological input", () => {

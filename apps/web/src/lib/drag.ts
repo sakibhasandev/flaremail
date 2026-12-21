@@ -6,9 +6,9 @@ import { useState, type DragEvent } from "react";
 import type { Folder } from "@flaremail/api";
 
 /** Marks a drag as flaremail's own messages, so other things dropped on the sidebar are ignored. */
-export const MESSAGE_DRAG_TYPE = "application/x-flaremail-messages";
+const MESSAGE_DRAG_TYPE = "application/x-flaremail-messages";
 
-export interface MessageDrag {
+interface MessageDrag {
   mailboxId: string;
   /** What the chip under the pointer says, such as "Move 3 messages". */
   label: string;

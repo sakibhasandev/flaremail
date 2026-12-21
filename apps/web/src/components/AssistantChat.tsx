@@ -12,7 +12,6 @@ import { Link } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery, type QueryClient } from "@tanstack/react-query";
 import { MAX_ASSISTANT_QUESTION, type AssistantConversationDetail, type AssistantRequest, type AssistantSource, type Folder } from "@flaremail/api";
 import { AlertTriangle, ArrowUp, ChevronDown, Folder as FolderIcon, History, MailOpen, PenSquare, Search, Sparkles, StopCircle, Trash2 } from "./icons";
-import { ASSISTANT_TITLE } from "./AssistantPanel";
 import { SidePanelHeader } from "./SidePanel";
 import { Button, cx, ErrorBox, IconButton, Loading, PlainButton, Spinner, useConfirm, useToast } from "./ui";
 import { api, sessionEnded, withQuery } from "../lib/api";
@@ -74,10 +73,13 @@ const chatFetch: typeof fetch = async (input, init) => {
 };
 
 export default function AssistantChat({
+  title,
   mailboxId,
   onClose,
   onOpenMessage,
 }: {
+  /** The panel's title, for the header above the conversation. */
+  title: string;
   mailboxId: string;
   onClose: () => void;
   /** A message cited in an answer was opened. */
@@ -97,7 +99,7 @@ export default function AssistantChat({
         title={
           <>
             <Sparkles className="size-5 shrink-0 text-accent" aria-hidden />
-            {view === "history" ? "Your conversations" : ASSISTANT_TITLE}
+            {view === "history" ? "Your conversations" : title}
           </>
         }
         actions={
@@ -279,17 +281,8 @@ function Answer({
   const steps = stepsOf(message);
   const text = textOf(message);
   const blocks = parseAnswer(text, streaming);
-  // The messages it cites, numbered in the order it first cites them.
-  const cited: AssistantSource[] = [];
-  const numbers = new Map<string, number>();
-  for (const inline of blocks.flatMap((b) => (b.kind === "list" ? b.items : b.lines)).flat()) {
-    if (inline.kind !== "cite" || numbers.has(inline.id)) continue;
-    const source = known.get(inline.id);
-    if (!source) continue;
-    cited.push(source);
-    numbers.set(inline.id, cited.length);
-  }
-  const link = (source: AssistantSource, children: ReactNode, className: string, label?: string) => {
+  const { cited, numbers } = citations(blocks, known);
+  const link: SourceLink = (source, children, className, label) => {
     const folder = folders?.find((f) => f.id === source.folder_id);
     return (
       <Link
@@ -349,29 +342,51 @@ function Answer({
         !streaming && <p className="text-sm text-muted">{stopped ? "Stopped before it answered." : "No answer was written. Try asking again."}</p>
       )}
       {stopped && text && <p className="text-xs text-muted">Stopped</p>}
-      {cited.length > 0 && !streaming && (
-        <ol className="mt-1 flex flex-col gap-1">
-          {cited.map((s, i) => (
-            <li key={s.id}>
-              {link(
-                s,
-                <>
-                  <span className="mt-0.5 grid size-[18px] shrink-0 place-items-center rounded-full bg-subtle text-[11px] font-medium text-muted">{i + 1}</span>
-                  <span className="min-w-0 flex-1">
-                    <span className="block truncate text-fg">{s.subject || "(no subject)"}</span>
-                    <span className="block truncate text-xs text-muted">
-                      {[senderName(s.from), s.date ? listDate(s.date) : ""].filter(Boolean).join(" · ")}
-                    </span>
-                  </span>
-                </>,
-                "flex items-start gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-hover",
-              )}
-            </li>
-          ))}
-        </ol>
-      )}
+      {cited.length > 0 && !streaming && <Sources sources={cited} link={link} />}
       {!streaming && text && <p className="text-xs text-muted">Written by AI from your mail. It can be wrong, so check the messages it links to.</p>}
     </div>
+  );
+}
+
+/** Renders a link that opens a message an answer cites. */
+type SourceLink = (source: AssistantSource, children: ReactNode, className: string, label?: string) => ReactNode;
+
+/** The messages an answer cites, numbered in the order it first cites them. */
+function citations(blocks: Block[], known: Map<string, AssistantSource>) {
+  const cited: AssistantSource[] = [];
+  const numbers = new Map<string, number>();
+  for (const inline of blocks.flatMap((b) => (b.kind === "list" ? b.items : b.lines)).flat()) {
+    if (inline.kind !== "cite" || numbers.has(inline.id)) continue;
+    const source = known.get(inline.id);
+    if (!source) continue;
+    cited.push(source);
+    numbers.set(inline.id, cited.length);
+  }
+  return { cited, numbers };
+}
+
+/** The list of cited messages under a finished answer, by number. */
+function Sources({ sources, link }: { sources: AssistantSource[]; link: SourceLink }) {
+  return (
+    <ol className="mt-1 flex flex-col gap-1">
+      {sources.map((s, i) => (
+        <li key={s.id}>
+          {link(
+            s,
+            <>
+              <span className="mt-0.5 grid size-[18px] shrink-0 place-items-center rounded-full bg-subtle text-[11px] font-medium text-muted">{i + 1}</span>
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-fg">{s.subject || "(no subject)"}</span>
+                <span className="block truncate text-xs text-muted">
+                  {[senderName(s.from), s.date ? listDate(s.date) : ""].filter(Boolean).join(" · ")}
+                </span>
+              </span>
+            </>,
+            "flex items-start gap-2 rounded-lg px-2 py-1.5 text-sm transition-colors hover:bg-hover",
+          )}
+        </li>
+      ))}
+    </ol>
   );
 }
 

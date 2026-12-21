@@ -57,17 +57,23 @@ const rule = (id: string, to: string, action: Rule["actions"][number], over: Par
   ...over,
 });
 
-stubCloudflare(calls, (method, path, body) => {
-  if (method === "GET" && path.includes("/dns_records")) return ok([]);
-  if (method === "GET" && path.startsWith("/zones/zone_1/email/routing/rules?")) {
-    return ok(path.includes("page=1&") ? rules : []);
-  }
-  if (method === "DELETE" && path.startsWith("/zones/zone_1/email/routing/rules/")) {
-    const id = path.split("/").at(-1);
-    if (id === "rule_locked") return cfError(403, { code: 10000, message: "Authentication error" });
-    rules = rules.filter((r) => r.id !== id);
-    return ok({ id });
-  }
+/** The zone has no DNS records. */
+function dnsRecords(method: string, path: string): Response | undefined {
+  return method === "GET" && path.includes("/dns_records") ? ok([]) : undefined;
+}
+
+/** The zone's routing rules: listed from `rules`, and deleted from it, but for one the token may not delete. */
+function routingRules(method: string, path: string): Response | undefined {
+  if (method === "GET" && path.startsWith("/zones/zone_1/email/routing/rules?")) return ok(path.includes("page=1&") ? rules : []);
+  if (method !== "DELETE" || !path.startsWith("/zones/zone_1/email/routing/rules/")) return undefined;
+  const id = path.split("/").at(-1);
+  if (id === "rule_locked") return cfError(403, { code: 10000, message: "Authentication error" });
+  rules = rules.filter((r) => r.id !== id);
+  return ok({ id });
+}
+
+/** Turning Email Routing on, and the catch-all rule, refused as Cloudflare refuses them. */
+function routing(method: string, path: string, body: unknown): Response | undefined {
   if (method === "POST" && path === "/zones/zone_1/email/routing/dns") {
     // As Cloudflare answers: `name` may only name a subdomain.
     const name = (body as { name?: string } | undefined)?.name;
@@ -82,38 +88,65 @@ stubCloudflare(calls, (method, path, body) => {
     if (worker === "flaremail") return ok({});
     return cfError(400, { code: 2020, message: "Invalid rule operation" });
   }
-  if (method === "GET" && path === "/accounts/acc_1/workers/scripts/flaremail/settings") return ok({ bindings: [] });
-  if (method === "GET" && path.startsWith("/accounts/acc_1/workers/scripts/")) {
-    return cfError(404, { code: 10007, message: "This Worker does not exist on your account." });
-  }
+  return undefined;
+}
+
+/** The account's Workers: only "flaremail". */
+function workers(method: string, path: string): Response | undefined {
+  if (method !== "GET") return undefined;
+  if (path === "/accounts/acc_1/workers/scripts/flaremail/settings") return ok({ bindings: [] });
+  if (path.startsWith("/accounts/acc_1/workers/scripts/")) return cfError(404, { code: 10007, message: "This Worker does not exist on your account." });
+  return undefined;
+}
+
+/** Email Sending for the domain, and its settings. */
+function sending(method: string, path: string): Response | undefined {
   if (method === "POST" && path === "/zones/zone_1/email/sending/subdomains") return ok({ id: "sub_1" });
   if (method === "PATCH" && path === "/zones/zone_1/email/sending/subdomains/sub_1") return ok({});
-  if (method === "GET" && path.startsWith("/accounts/acc_1/queues?name=")) {
-    return ok([{ queue_id: "q_events", queue_name: "flaremail-email-events" }]);
-  }
-  if (method === "GET" && path === "/accounts/acc_1/queues/q_other") return ok({ queue_id: "q_other" });
-  if (method === "GET" && path.startsWith("/accounts/acc_1/queues/")) {
-    return cfError(404, { code: 11000, message: "Queue does not exist" });
-  }
-  if (path.startsWith("/accounts/acc_1/event_subscriptions/subscriptions")) {
-    if (method === "GET") return ok(path.includes("page=1&") ? subscriptions : []);
-    if (method === "POST") {
-      // As Cloudflare answers: one subscription per domain.
-      const domain = (body as { source: { domain: string } }).source.domain;
-      if (subscriptions.some((s) => s.source.domain === domain)) {
-        return cfError(400, { message: "We currently do not support multiple subscriptions on the same resource." });
-      }
-      return ok({ id: "sub_new" });
-    }
-    const id = path.split("/").at(-1);
-    if (method === "DELETE") {
-      subscriptions = subscriptions.filter((s) => s.id !== id);
-      return ok(null);
-    }
-    if (method === "PATCH") return ok({});
-  }
   return undefined;
-});
+}
+
+/** The account's queues: the events queue and q_other. Any other is gone. */
+function queues(method: string, path: string): Response | undefined {
+  if (method !== "GET") return undefined;
+  if (path.startsWith("/accounts/acc_1/queues?name=")) return ok([{ queue_id: "q_events", queue_name: "flaremail-email-events" }]);
+  if (path === "/accounts/acc_1/queues/q_other") return ok({ queue_id: "q_other" });
+  if (path.startsWith("/accounts/acc_1/queues/")) return cfError(404, { code: 11000, message: "Queue does not exist" });
+  return undefined;
+}
+
+/** Event subscriptions, kept in `subscriptions`, one per domain as Cloudflare allows. */
+function eventSubscriptions(method: string, path: string, body: unknown): Response | undefined {
+  if (!path.startsWith("/accounts/acc_1/event_subscriptions/subscriptions")) return undefined;
+  if (method === "GET") return ok(path.includes("page=1&") ? subscriptions : []);
+  if (method === "POST") {
+    // As Cloudflare answers: one subscription per domain.
+    const domain = (body as { source: { domain: string } }).source.domain;
+    if (subscriptions.some((s) => s.source.domain === domain)) {
+      return cfError(400, { message: "We currently do not support multiple subscriptions on the same resource." });
+    }
+    return ok({ id: "sub_new" });
+  }
+  const id = path.split("/").at(-1);
+  if (method === "DELETE") {
+    subscriptions = subscriptions.filter((s) => s.id !== id);
+    return ok(null);
+  }
+  if (method === "PATCH") return ok({});
+  return undefined;
+}
+
+stubCloudflare(
+  calls,
+  (method, path, body) =>
+    dnsRecords(method, path) ??
+    routingRules(method, path) ??
+    routing(method, path, body) ??
+    workers(method, path) ??
+    sending(method, path) ??
+    queues(method, path) ??
+    eventSubscriptions(method, path, body),
+);
 
 const domain = (name: string): DomainRow => ({
   id: `dom_${name}`,

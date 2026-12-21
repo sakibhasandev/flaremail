@@ -43,7 +43,7 @@ export function formatBytes(n: number): string {
 }
 
 /** The share of a quota used, as "32%", or "Less than 1%" for a sliver. */
-export function formatShare(used: number, quota: number): string {
+function formatShare(used: number, quota: number): string {
   const share = Math.min(1, used / quota);
   return share > 0 && share < 0.01 ? "Less than 1%" : `${Math.round(share * 100)}%`;
 }
@@ -70,8 +70,38 @@ export function formatAddressList(list: EmailAddress[]): string {
 
 const ADDRESS_RE = /^[^\s@<>(),;:"]+@[^\s@<>(),;:"]+\.[^\s@<>(),;:"]+$/;
 
-export function isValidAddress(s: string): boolean {
+function isValidAddress(s: string): boolean {
   return ADDRESS_RE.test(s);
+}
+
+const SEPARATORS = new Set([",", ";", "\n"]);
+
+/** Splits a recipient field on the separators that are not inside quotes or angle brackets. */
+function splitRecipients(input: string): string[] {
+  const parts: string[] = [];
+  let cur = "";
+  let quoted = false;
+  let angle = false;
+  for (const ch of input) {
+    if (ch === '"') quoted = !quoted;
+    else if (ch === "<" && !quoted) angle = true;
+    else if (ch === ">" && !quoted) angle = false;
+    if (SEPARATORS.has(ch) && !quoted && !angle) {
+      parts.push(cur);
+      cur = "";
+    } else cur += ch;
+  }
+  parts.push(cur);
+  return parts;
+}
+
+/** One recipient, as `address` or `Name <address>`, or null when its address is not valid. */
+function parseRecipient(part: string): EmailAddress | null {
+  const m = /^(.*)<([^>]+)>\s*$/.exec(part);
+  if (!m) return isValidAddress(part) ? { name: null, address: part } : null;
+  const address = m[2]!.trim();
+  const name = m[1]!.trim().replace(/^"(.*)"$/, "$1").replace(/\\(.)/g, "$1") || null;
+  return isValidAddress(address) ? { name, address } : null;
 }
 
 /**
@@ -81,31 +111,11 @@ export function isValidAddress(s: string): boolean {
 export function parseAddressInput(input: string): { addresses: EmailAddress[]; invalid: string[] } {
   const addresses: EmailAddress[] = [];
   const invalid: string[] = [];
-  // Split on separators that are not inside quotes or angle brackets.
-  const parts: string[] = [];
-  let cur = "";
-  let quoted = false;
-  let angle = false;
-  for (const ch of input) {
-    if (ch === '"') quoted = !quoted;
-    else if (ch === "<" && !quoted) angle = true;
-    else if (ch === ">" && !quoted) angle = false;
-    if ((ch === "," || ch === ";" || ch === "\n") && !quoted && !angle) {
-      parts.push(cur);
-      cur = "";
-    } else cur += ch;
-  }
-  parts.push(cur);
-  for (const raw of parts) {
+  for (const raw of splitRecipients(input)) {
     const part = raw.trim();
     if (!part) continue;
-    const m = /^(.*)<([^>]+)>\s*$/.exec(part);
-    if (m) {
-      const address = m[2]!.trim();
-      const name = m[1]!.trim().replace(/^"(.*)"$/, "$1").replace(/\\(.)/g, "$1") || null;
-      if (isValidAddress(address)) addresses.push({ name, address });
-      else invalid.push(part);
-    } else if (isValidAddress(part)) addresses.push({ name: null, address: part });
+    const address = parseRecipient(part);
+    if (address) addresses.push(address);
     else invalid.push(part);
   }
   return { addresses, invalid };
@@ -113,7 +123,7 @@ export function parseAddressInput(input: string): { addresses: EmailAddress[]; i
 
 // ---------------------------------------------------------------- folders
 
-export const ROLE_ORDER: FolderRole[] = ["inbox", "drafts", "sent", "archive", "junk", "trash"];
+const ROLE_ORDER: FolderRole[] = ["inbox", "drafts", "sent", "archive", "junk", "trash"];
 
 const ROLE_LABELS: Record<FolderRole, string> = {
   inbox: "Inbox",

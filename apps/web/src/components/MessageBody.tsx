@@ -62,14 +62,84 @@ function foldQuote(html: string): { html: string; folded: boolean } {
   return { html: doc.body.innerHTML, folded: true };
 }
 
+interface SanitizeOptions {
+  allowRemote: boolean;
+  noImages?: boolean;
+  cidUrl: (cid: string) => string | null;
+  foldQuote?: boolean;
+}
+
+/** Attributes that load what their URL names into the message. */
+const URL_ATTRIBUTES = ["src", "background", "poster"];
+
+/** Links open outside the frame. `target` is kept on nothing else. */
+function openOutside(el: Element) {
+  if (el.tagName === "A" || el.tagName === "AREA") {
+    el.setAttribute("target", "_blank");
+    el.setAttribute("rel", "noopener noreferrer");
+  }
+}
+
+/**
+ * Keeps, points elsewhere or removes one URL attribute, and says whether removing it hid an image:
+ * `cid:` URLs load the message's own attachment, URLs on this site are removed, and remote ones are
+ * removed until the reader allows them. With `noImages`, every one is removed.
+ */
+function checkUrl(el: Element, attr: string, opts: SanitizeOptions, page: string): boolean {
+  const value = el.getAttribute(attr);
+  if (!value) return false;
+  const kind = urlKind(value, page);
+  if (opts.noImages) {
+    // Not even ones in the message itself or written into it as data.
+    el.removeAttribute(attr);
+    return true;
+  }
+  if (kind === "cid") {
+    const url = opts.cidUrl(value.trim().slice(4));
+    if (url) el.setAttribute(attr, url);
+    else el.removeAttribute(attr);
+    return false;
+  }
+  if (kind === "local") {
+    el.removeAttribute(attr);
+    return false;
+  }
+  if (kind === "remote" && !opts.allowRemote) {
+    el.removeAttribute(attr);
+    return true;
+  }
+  return false;
+}
+
+/** Cleans an element's style attribute, and says whether it refers to anything remote. */
+function cleanStyleAttribute(el: Element, page: string): boolean {
+  const style = el.getAttribute("style");
+  if (!style) return false;
+  const clean = cleanCss(style, page);
+  if (clean.css !== style) el.setAttribute("style", clean.css);
+  return clean.remote;
+}
+
+/** Cleans a <style> block, and says whether it refers to anything remote. */
+function cleanStyleBlock(el: Element, page: string): boolean {
+  if (el.tagName !== "STYLE" || !el.textContent) return false;
+  const clean = cleanCss(el.textContent, page);
+  if (clean.css !== el.textContent) el.textContent = clean.css;
+  return clean.remote;
+}
+
+/** srcset can name remote images too; drops it rather than parse it, and says whether that hid images the reader has not allowed. */
+function dropSrcset(el: Element, opts: SanitizeOptions): boolean {
+  if (!el.hasAttribute("srcset")) return false;
+  el.removeAttribute("srcset");
+  return !opts.allowRemote || Boolean(opts.noImages);
+}
+
 /**
  * Sanitizes a body in steps, pausing (`yield`) after each part that parses the whole of it,
  * so a large body can be prepared a step at a time (see `prepareLater`).
  */
-function* sanitizeSteps(
-  html: string,
-  opts: { allowRemote: boolean; noImages?: boolean; cidUrl: (cid: string) => string | null; foldQuote?: boolean },
-): Generator<void, Sanitized> {
+function* sanitizeSteps(html: string, opts: SanitizeOptions): Generator<void, Sanitized> {
   let blocked = 0;
   let remoteCss = false;
   // A srcdoc frame reads relative URLs against the page that holds it.
@@ -77,49 +147,14 @@ function* sanitizeSteps(
   const purify = DOMPurify();
   purify.addHook("afterSanitizeAttributes", (node) => {
     const el = node as Element;
-    // Links open outside the frame. `target` is kept on nothing else.
-    if (el.tagName === "A" || el.tagName === "AREA") {
-      el.setAttribute("target", "_blank");
-      el.setAttribute("rel", "noopener noreferrer");
-    }
-    for (const attr of ["src", "background", "poster"]) {
-      const value = el.getAttribute(attr);
-      if (!value) continue;
-      const kind = urlKind(value, page);
-      if (opts.noImages) {
-        // Not even ones in the message itself or written into it as data.
-        el.removeAttribute(attr);
-        blocked++;
-      } else if (kind === "cid") {
-        const url = opts.cidUrl(value.trim().slice(4));
-        if (url) el.setAttribute(attr, url);
-        else el.removeAttribute(attr);
-      } else if (kind === "local") {
-        el.removeAttribute(attr);
-      } else if (kind === "remote" && !opts.allowRemote) {
-        el.removeAttribute(attr);
-        blocked++;
-      }
-    }
+    openOutside(el);
+    for (const attr of URL_ATTRIBUTES) if (checkUrl(el, attr, opts, page)) blocked++;
     // <style> blocks and style attributes are kept, because mail layouts depend on them,
     // without what they would load from this site. The frame's CSP stops their remote
     // url()s until the reader allows them.
-    const style = el.getAttribute("style");
-    if (style) {
-      const clean = cleanCss(style, page);
-      if (clean.css !== style) el.setAttribute("style", clean.css);
-      if (clean.remote) remoteCss = true;
-    }
-    if (el.tagName === "STYLE" && el.textContent) {
-      const clean = cleanCss(el.textContent, page);
-      if (clean.css !== el.textContent) el.textContent = clean.css;
-      if (clean.remote) remoteCss = true;
-    }
-    // srcset can name remote images too; drop it rather than parse it.
-    if (el.hasAttribute("srcset")) {
-      if (!opts.allowRemote || opts.noImages) blocked++;
-      el.removeAttribute("srcset");
-    }
+    if (cleanStyleAttribute(el, page)) remoteCss = true;
+    if (cleanStyleBlock(el, page)) remoteCss = true;
+    if (dropSrcset(el, opts)) blocked++;
   });
   // Mail often keeps its <style> in <head>, which sanitizing the body alone would drop.
   const parsed = new DOMParser().parseFromString(html, "text/html");

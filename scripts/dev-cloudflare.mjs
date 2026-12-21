@@ -230,32 +230,47 @@ on("POST", "/accounts/:a/vectorize/v2/indexes/:name/query", (p, _q, b) => {
 
 // ---------------------------------------------------------------- server
 
+/** A request's body as text, and that read as JSON, or {} when it is not JSON. */
+async function readBody(req) {
+  let raw = "";
+  for await (const chunk of req) raw += chunk;
+  try {
+    return { raw, body: raw ? JSON.parse(raw) : {} };
+  } catch {
+    // Not JSON.
+    return { raw, body: {} };
+  }
+}
+
+/** The answer of the first route for the method that matches the path, or null when none does. */
+function answer(method, path, query, body, raw) {
+  for (const r of routes) {
+    const m = r.method === method ? r.re.exec(path) : null;
+    if (!m) continue;
+    const params = Object.fromEntries(r.names.map((n, i) => [n, decodeURIComponent(m[i + 1])]));
+    return r.handler(params, query, body, raw);
+  }
+  return null;
+}
+
+/** Logs a call that was answered: dim when it only read, red with the error when it failed. */
+function logAnswered(method, target, out) {
+  const shown = `${method.padEnd(6)} ${target}`;
+  console.log(out.status < 300 ? (method === "GET" ? color(2, shown) : shown) : color(31, `${shown}  → ${out.body.errors[0].message}`));
+}
+
 const server = createServer(async (req, res) => {
   const url = new URL(req.url, `http://${req.headers.host}`);
   const path = url.pathname.replace(/^\/client\/v4/, "").replace(/\/$/, "");
-  let raw = "";
-  for await (const chunk of req) raw += chunk;
-  let body = {};
-  try {
-    body = raw ? JSON.parse(raw) : {};
-  } catch {
-    // Not JSON.
-  }
-  let out = null;
-  if (!req.headers.authorization?.startsWith("Bearer ")) out = fail(400, 9106, "Missing Authorization header");
-  for (const r of out ? [] : routes) {
-    const m = r.method === req.method ? r.re.exec(path) : null;
-    if (!m) continue;
-    const params = Object.fromEntries(r.names.map((n, i) => [n, decodeURIComponent(m[i + 1])]));
-    out = r.handler(params, url.searchParams, body, raw);
-    break;
-  }
+  const { raw, body } = await readBody(req);
+  let out = req.headers.authorization?.startsWith("Bearer ")
+    ? answer(req.method, path, url.searchParams, body, raw)
+    : fail(400, 9106, "Missing Authorization header");
   if (!out) {
     out = fail(404, 7003, `The local stand-in for the Cloudflare API has no ${req.method} ${path}`);
     console.log(color(31, `${req.method} ${path}${url.search}  → not handled`));
   } else {
-    const shown = `${req.method.padEnd(6)} ${path}${url.search}`;
-    console.log(out.status < 300 ? (req.method === "GET" ? color(2, shown) : shown) : color(31, `${shown}  → ${out.body.errors[0].message}`));
+    logAnswered(req.method, `${path}${url.search}`, out);
   }
   res.writeHead(out.status, { "Content-Type": "application/json" });
   res.end(JSON.stringify(out.body));

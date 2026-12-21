@@ -63,53 +63,44 @@ async function purgeMailbox(env: AppEnv, mailboxId: string): Promise<boolean> {
   return list.truncated;
 }
 
+/** Does what a message asks. False when it should be tried again later. */
+async function run(env: AppEnv, body: EventsMessage, attempts: number): Promise<boolean> {
+  switch (body.kind) {
+    case "event": {
+      const hooks = await matchingWebhooks(db(env), body.event.type, body.event.mailbox_id, body.domain_ids);
+      if (hooks.length) {
+        await env.EVENTS.sendBatch(hooks.map((h) => ({ body: { kind: "deliver", webhook_id: h.id, event: body.event } as EventsMessage })));
+      }
+      return true;
+    }
+    case "deliver": {
+      // A webhook deleted since is not called.
+      const hook = await getWebhook(db(env), body.webhook_id);
+      return !hook || (await deliverWebhook(hook, body.event, attempts));
+    }
+    case "purge_mailbox":
+      if (await purgeMailbox(env, body.mailbox_id)) await env.EVENTS.send({ kind: "purge_mailbox", mailbox_id: body.mailbox_id });
+      return true;
+    case "spam_examples":
+    case "search_index": {
+      // Each job embeds part of the mailbox's mail; one with more to do queues the next part.
+      const done = await (body.kind === "spam_examples" ? embedSpamExamples : indexMailbox)(env, body.mailbox_id);
+      if (done === "more") await env.EVENTS.send({ kind: body.kind, mailbox_id: body.mailbox_id });
+      return done !== "failed";
+    }
+    case "drop_search_index":
+      await dropSearchIndex(env, body.index);
+      return true;
+    default:
+      return true;
+  }
+}
+
 export async function handleEventsBatch(batch: MessageBatch<EventsMessage>, env: AppEnv): Promise<void> {
   for (const msg of batch.messages) {
-    const body = msg.body;
     try {
-      if (body.kind === "event") {
-        const hooks = await matchingWebhooks(db(env), body.event.type, body.event.mailbox_id, body.domain_ids);
-        if (hooks.length) {
-          await env.EVENTS.sendBatch(
-            hooks.map((h) => ({ body: { kind: "deliver", webhook_id: h.id, event: body.event } as EventsMessage })),
-          );
-        }
-        msg.ack();
-      } else if (body.kind === "deliver") {
-        const hook = await getWebhook(db(env), body.webhook_id);
-        if (!hook) {
-          msg.ack();
-          continue;
-        }
-        if (await deliverWebhook(hook, body.event, msg.attempts)) msg.ack();
-        else msg.retry({ delaySeconds: retryDelay(msg.attempts) });
-      } else if (body.kind === "purge_mailbox") {
-        if (await purgeMailbox(env, body.mailbox_id)) {
-          await env.EVENTS.send({ kind: "purge_mailbox", mailbox_id: body.mailbox_id });
-        }
-        msg.ack();
-      } else if (body.kind === "spam_examples") {
-        const done = await embedSpamExamples(env, body.mailbox_id);
-        if (done === "failed") {
-          msg.retry({ delaySeconds: retryDelay(msg.attempts) });
-          continue;
-        }
-        if (done === "more") await env.EVENTS.send({ kind: "spam_examples", mailbox_id: body.mailbox_id });
-        msg.ack();
-      } else if (body.kind === "search_index") {
-        const done = await indexMailbox(env, body.mailbox_id);
-        if (done === "failed") {
-          msg.retry({ delaySeconds: retryDelay(msg.attempts) });
-          continue;
-        }
-        if (done === "more") await env.EVENTS.send({ kind: "search_index", mailbox_id: body.mailbox_id });
-        msg.ack();
-      } else if (body.kind === "drop_search_index") {
-        await dropSearchIndex(env, body.index);
-        msg.ack();
-      } else {
-        msg.ack();
-      }
+      if (await run(env, msg.body, msg.attempts)) msg.ack();
+      else msg.retry({ delaySeconds: retryDelay(msg.attempts) });
     } catch (err) {
       console.error("events queue message failed", err);
       msg.retry({ delaySeconds: retryDelay(msg.attempts) });

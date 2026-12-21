@@ -131,7 +131,7 @@ export const messagesQuery = (mb: string, params: ListParams) =>
  * What a folder page lists: search results, Starred, one inbox tab, or a folder.
  * `tabs` are the inbox tabs shown; Primary holds the categories without one.
  */
-export function listParams(folder: Folder, opts: { q?: string; sort?: SearchSort; category?: Category; tabs: Category[] }): ListParams {
+function listParams(folder: Folder, opts: { q?: string; sort?: SearchSort; category?: Category; tabs: Category[] }): ListParams {
   if (opts.q) return opts.sort === "relevance" ? { folder: "all", q: opts.q, sort: "relevance" } : { folder: "all", q: opts.q };
   if (folder.id === STARRED.id) return { folder: "all", group: "thread", is: "starred" };
   // Each draft opens on its own.

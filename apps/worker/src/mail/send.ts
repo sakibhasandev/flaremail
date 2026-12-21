@@ -13,36 +13,60 @@ import { base64Decode } from "../lib/crypto";
 import { ApiError, badRequest } from "../lib/errors";
 import { composeMessage, formatDate, newMessageId, type ComposeAttachment } from "./compose";
 import { deleteUnreferenced, indexMessage, putRaw } from "./ingest";
-import { decodeWords, findBodyStart, getHeader, getHeaders, parseAddressList, parseHeaderFields, parseMessageIds } from "./mime";
+import { decodeWords, findBodyStart, getHeader, getHeaders, parseAddressList, parseHeaderFields, parseMessageIds, type HeaderField } from "./mime";
 import { storeFailureNotice } from "./notice";
 
 // ---------------------------------------------------------------- errors
+
+/** Email Sending's error codes, in the order they are looked for, with the API error each becomes. */
+const SENDING_ERRORS: { codes: string[]; error: (text: string, code: string) => ApiError }[] = [
+  {
+    codes: ["E_RATE_LIMIT_EXCEEDED"],
+    error: () => new ApiError(429, "rate_limited", "Email Sending's rate limit was reached. Try again shortly."),
+  },
+  {
+    codes: ["E_DAILY_LIMIT_EXCEEDED"],
+    error: () => new ApiError(429, "cloudflare_limit_reached", "The account's daily sending quota is used up."),
+  },
+  {
+    codes: ["E_RECIPIENT_SUPPRESSED"],
+    error: (text) => new ApiError(422, "recipient_suppressed", "A recipient is on the suppression list.", { detail: text }),
+  },
+  {
+    codes: ["E_SENDER_NOT_VERIFIED", "E_SENDER_DOMAIN_NOT_AVAILABLE", "E_SENDER_DOMAIN_NOT_CONFIGURED", "E_EMAIL_SENDING_NOT_READY"],
+    error: (text) => new ApiError(422, "sender_not_allowed", `Email Sending is not ready for this sender: ${text}`),
+  },
+  {
+    codes: ["E_RECIPIENT_NOT_ALLOWED", "E_RECIPIENT_PLAN_RESTRICTED"],
+    error: (text) => new ApiError(422, "sender_not_allowed", `Email Sending does not allow this recipient: ${text}`),
+  },
+  {
+    codes: ["E_CONTENT_TOO_LARGE"],
+    error: () => new ApiError(413, "payload_too_large", "The message is larger than 25 MiB."),
+  },
+  {
+    codes: ["E_VALIDATION_ERROR", "E_FIELD_MISSING", "E_TOO_MANY"],
+    error: refusedError,
+  },
+];
+
+/** Email Sending refused the message as it was written. */
+function refusedError(text: string, code: string): ApiError {
+  return badRequest(`Email Sending refused the message: ${text}`, { code });
+}
 
 /** Maps an Email Sending error code to an API error. */
 export function sendingError(err: unknown): ApiError {
   if (err instanceof ApiError && !(err instanceof CloudflareApiError)) return err;
   const code = (err as { code?: string }).code ?? "";
   const text = err instanceof ApiError ? err.text : err instanceof Error ? err.message : String(err);
+  if (err instanceof TypeError && !code) return badRequest(`Email Sending refused the message: ${text}`);
+  // The REST API's errors carry the code in their text.
   const restText = err instanceof CloudflareApiError ? text : "";
   const is = (c: string) => code === c || restText.includes(c);
-  if (err instanceof TypeError && !code) return badRequest(`Email Sending refused the message: ${text}`);
-  if (is("E_RATE_LIMIT_EXCEEDED")) return new ApiError(429, "rate_limited", "Email Sending's rate limit was reached. Try again shortly.");
-  if (is("E_DAILY_LIMIT_EXCEEDED")) {
-    return new ApiError(429, "cloudflare_limit_reached", "The account's daily sending quota is used up.");
-  }
-  if (is("E_RECIPIENT_SUPPRESSED")) {
-    return new ApiError(422, "recipient_suppressed", "A recipient is on the suppression list.", { detail: text });
-  }
-  if (is("E_SENDER_NOT_VERIFIED") || is("E_SENDER_DOMAIN_NOT_AVAILABLE") || is("E_SENDER_DOMAIN_NOT_CONFIGURED") || is("E_EMAIL_SENDING_NOT_READY")) {
-    return new ApiError(422, "sender_not_allowed", `Email Sending is not ready for this sender: ${text}`);
-  }
-  if (is("E_RECIPIENT_NOT_ALLOWED") || is("E_RECIPIENT_PLAN_RESTRICTED")) {
-    return new ApiError(422, "sender_not_allowed", `Email Sending does not allow this recipient: ${text}`);
-  }
-  if (is("E_CONTENT_TOO_LARGE")) return new ApiError(413, "payload_too_large", "The message is larger than 25 MiB.");
-  if (code.startsWith("E_HEADER") || is("E_VALIDATION_ERROR") || is("E_FIELD_MISSING") || is("E_TOO_MANY")) {
-    return badRequest(`Email Sending refused the message: ${text}`, { code });
-  }
+  const known = SENDING_ERRORS.find((e) => e.codes.some(is));
+  if (known) return known.error(text, code);
+  if (code.startsWith("E_HEADER")) return refusedError(text, code);
   return new ApiError(502, "sending_failed", `Sending failed: ${text}`, code ? { code } : undefined);
 }
 
@@ -380,7 +404,7 @@ function utf8Text(bytes: Uint8Array): string | null {
   }
 }
 
-export interface PreparedRaw {
+interface PreparedRaw {
   /** What is sent: Bcc and refused headers removed, Date and Message-ID added if missing. */
   outgoing: Uint8Array;
   from: string;
@@ -395,6 +419,24 @@ export function prepareRaw(raw: Uint8Array): PreparedRaw {
   // Some readers end a line at a lone CR, which could hide a second field inside one line.
   if (/\r(?!\n)/.test(headerText)) throw badRequest("The message's header has a carriage return that does not end a line.");
   const fields = parseHeaderFields(headerText);
+  const from = checkedFrom(fields);
+  const kept = keptHeaderLines(headerText);
+  let messageId = parseMessageIds(getHeader(fields, "message-id"))[0] ?? null;
+  if (!messageId) {
+    messageId = newMessageId(splitAddress(from)?.domain ?? "localhost");
+    kept.push(`Message-ID: ${messageId}`);
+  }
+  if (!getHeader(fields, "date")) kept.push(`Date: ${formatDate(new Date())}`);
+  const head = encoder.encode(`${kept.join("\r\n")}\r\n\r\n`);
+  const body = raw.subarray(bodyStart);
+  const outgoing = new Uint8Array(head.length + body.length);
+  outgoing.set(head, 0);
+  outgoing.set(body, head.length);
+  return { outgoing, from, messageId, subject: getHeader(fields, "subject") ?? "" };
+}
+
+/** The message's From address. Refuses a header with two of a field that RFC 5322 allows once, or without exactly one From address. */
+function checkedFrom(fields: HeaderField[]): string {
   for (const name of SINGLE_FIELDS) {
     if (getHeaders(fields, name).length > 1) throw badRequest(`The message has more than one ${name} field.`);
   }
@@ -402,6 +444,11 @@ export function prepareRaw(raw: Uint8Array): PreparedRaw {
   if (fromList.length !== 1 || fromList[0]!.group || !fromList[0]!.address) {
     throw badRequest("The message needs exactly one From address.");
   }
+  return fromList[0]!.address;
+}
+
+/** The header's lines without the blank line that ends it, and without the fields keepHeader leaves out, folded lines included. */
+function keptHeaderLines(headerText: string): string[] {
   const lines = headerText.replace(/\r?\n\r?\n$/, "").split(/\r?\n/);
   const kept: string[] = [];
   let keeping = false;
@@ -415,18 +462,7 @@ export function prepareRaw(raw: Uint8Array): PreparedRaw {
     keeping = name !== "" && keepHeader(name);
     if (keeping) kept.push(line);
   }
-  let messageId = parseMessageIds(getHeader(fields, "message-id"))[0] ?? null;
-  if (!messageId) {
-    messageId = newMessageId(splitAddress(fromList[0]!.address)?.domain ?? "localhost");
-    kept.push(`Message-ID: ${messageId}`);
-  }
-  if (!getHeader(fields, "date")) kept.push(`Date: ${formatDate(new Date())}`);
-  const head = encoder.encode(`${kept.join("\r\n")}\r\n\r\n`);
-  const body = raw.subarray(bodyStart);
-  const outgoing = new Uint8Array(head.length + body.length);
-  outgoing.set(head, 0);
-  outgoing.set(body, head.length);
-  return { outgoing, from: fromList[0]!.address, messageId, subject: getHeader(fields, "subject") ?? "" };
+  return kept;
 }
 
 export async function sendRaw(

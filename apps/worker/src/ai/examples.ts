@@ -13,7 +13,7 @@ import { db } from "../directory/db";
 import { getMailbox } from "../directory/directory";
 import type { PendingSpamExample } from "../mailbox/types";
 import { EMBEDDER } from "./models";
-import { isObject, runModel } from "./run";
+import { embeddingVectors, runModel } from "./run";
 import { aiSettings } from "./settings";
 
 /** Examples embedded per call to the model, which takes up to 100; a mailbox with more queues another job. */
@@ -21,22 +21,13 @@ export const EXAMPLES_PER_JOB = 50;
 const EMBED_TIMEOUT_MS = 30_000;
 
 /** The text an example's embedding is made from. */
-export function exampleText(e: Pick<PendingSpamExample, "sender" | "subject" | "body">): string {
+function exampleText(e: Pick<PendingSpamExample, "sender" | "subject" | "body">): string {
   return `From: ${e.sender}\nSubject: ${e.subject}\n\n${e.body}`;
 }
 
 /** Reads the embedder's answer for `n` texts, or null when it is not that. */
 export function readEmbeddings(output: unknown, n: number): Float32Array[] | null {
-  const body = isObject(output) && isObject(output.result) ? output.result : output;
-  if (!isObject(body) || !Array.isArray(body.data) || body.data.length !== n) return null;
-  const vectors: Float32Array[] = [];
-  for (const row of body.data) {
-    if (!Array.isArray(row) || row.length !== EMBEDDER.dimensions || !row.every((x) => typeof x === "number" && Number.isFinite(x))) {
-      return null;
-    }
-    vectors.push(Float32Array.from(row));
-  }
-  return vectors;
+  return embeddingVectors(output, n, EMBEDDER.dimensions);
 }
 
 /**

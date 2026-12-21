@@ -8,7 +8,7 @@ import type { DomainRow } from "../directory/directory";
 import { ApiError } from "../lib/errors";
 import { accountId, cf, CloudflareApiError, findZone, hasApiToken, withWorkerName, workerName, type Zone } from "./api";
 
-export const EMAIL_EVENTS_QUEUE = "flaremail-email-events";
+const EMAIL_EVENTS_QUEUE = "flaremail-email-events";
 
 const SENDING_EVENTS = [
   "message.delivered",
@@ -26,7 +26,7 @@ interface DnsRecord {
   content: string;
 }
 
-export interface SetupOutcome {
+interface SetupOutcome {
   zone_id: string | null;
   zone_name: string | null;
   status: DomainRow["status"];
@@ -122,6 +122,27 @@ async function deleteRule(env: AppEnv, zoneId: string, ruleId: string): Promise<
   }
 }
 
+/** Deletes routing rules one at a time: the ones removed, and each one that could not be, with why. */
+async function deleteRules(env: AppEnv, zoneId: string, rules: RoutingRule[]): Promise<{ removed: RoutingRule[]; failed: string[] }> {
+  const removed: RoutingRule[] = [];
+  const failed: string[] = [];
+  for (const rule of rules) {
+    try {
+      await deleteRule(env, zoneId, rule.id);
+      removed.push(rule);
+    } catch (err) {
+      failed.push(`${describeRule(rule)} (${message(err)})`);
+    }
+  }
+  return { removed, failed };
+}
+
+/** Says that removed rules a Worker's wrangler config made come back when that Worker is deployed again. */
+function wranglerWarning(rules: RoutingRule[]): string {
+  const one = rules.length === 1;
+  return `A Worker's wrangler config made the removed routing ${one ? "rule" : "rules"} ${describeRules(rules)}. Deploying that Worker again brings ${one ? "it" : "them"} back: take ${one ? "it" : "them"} out of its config.`;
+}
+
 /** Deletes the domain's earlier routing rules, once its mail can reach the Worker without them. */
 async function removeEarlierRules(
   env: AppEnv,
@@ -137,22 +158,9 @@ async function removeEarlierRules(
     return { step, status: "failed", detail: `Could not list the zone's routing rules: ${message(err)}` };
   }
   if (!rules.length) return { step, status: "done", detail: "There were none." };
-  const removed: RoutingRule[] = [];
-  const failed: string[] = [];
-  for (const rule of rules) {
-    try {
-      await deleteRule(env, zoneId, rule.id);
-      removed.push(rule);
-    } catch (err) {
-      failed.push(`${describeRule(rule)} (${message(err)})`);
-    }
-  }
+  const { removed, failed } = await deleteRules(env, zoneId, rules);
   const fromWrangler = removed.filter((r) => r.source === "wrangler");
-  if (fromWrangler.length) {
-    warnings.push(
-      `A Worker's wrangler config made the removed routing ${fromWrangler.length === 1 ? "rule" : "rules"} ${describeRules(fromWrangler)}. Deploying that Worker again brings ${fromWrangler.length === 1 ? "it" : "them"} back: take ${fromWrangler.length === 1 ? "it" : "them"} out of its config.`,
-    );
-  }
+  if (fromWrangler.length) warnings.push(wranglerWarning(fromWrangler));
   const done = removed.length ? `Removed ${describeRules(removed)}.` : "";
   if (failed.length) {
     return {
@@ -209,6 +217,134 @@ export async function checkDomain(env: AppEnv, name: string): Promise<Omit<Domai
   return out;
 }
 
+/** What the first step found: the zone, and the domain's records that later steps warn about. */
+interface CheckedZone {
+  zone: Zone;
+  spf: DnsRecord[];
+  dmarcBefore: DnsRecord[];
+}
+
+/**
+ * 1. The domain must be in this account, on Cloudflare DNS, with no MX records pointing elsewhere.
+ * A call that fails fails the step, so the domain is kept and setup can run again. Notes the zone
+ * in `out` and the step in its setup; null when the step failed.
+ */
+async function checkZone(env: AppEnv, domain: DomainRow, out: SetupOutcome): Promise<CheckedZone | null> {
+  const failed = (detail: string) => {
+    out.setup.push({ step: "check_zone", status: "failed", detail });
+    return null;
+  };
+  let zone: Zone | null;
+  try {
+    zone = await findZone(env, domain.name);
+  } catch (err) {
+    return failed(message(err));
+  }
+  if (!zone) return failed("No zone in this account contains this domain.");
+  out.zone_id = zone.id;
+  out.zone_name = zone.name;
+  if (zone.status !== "active") return failed(`The zone ${zone.name} is ${zone.status}, not active.`);
+  let mx: DnsRecord[], txt: DnsRecord[], dmarcBefore: DnsRecord[];
+  try {
+    mx = await dnsRecords(env, zone.id, "MX", domain.name);
+    txt = await dnsRecords(env, zone.id, "TXT", domain.name);
+    dmarcBefore = await dnsRecords(env, zone.id, "TXT", `_dmarc.${domain.name}`);
+  } catch (err) {
+    return failed(message(err));
+  }
+  const foreign = mx.filter((r) => !/\.mx\.cloudflare\.net\.?$/i.test(r.content));
+  if (foreign.length) {
+    return failed(
+      `MX records point elsewhere (${foreign.map((r) => r.content).join(", ")}). Email Routing needs sole control of MX records: remove them first.`,
+    );
+  }
+  out.setup.push({ step: "check_zone", status: "done", detail: `Zone ${zone.name}` });
+  return { zone, spf: txt.filter((r) => /v=spf1/i.test(r.content)), dmarcBefore };
+}
+
+/**
+ * 2. Email Routing: Cloudflare adds and locks the MX, SPF and DKIM records. `name` is only for
+ * a subdomain: Cloudflare refuses the zone's own name there (2007, "must be a subdomain").
+ */
+async function enableRouting(env: AppEnv, zoneId: string, domainName: string, isSubdomain: boolean): Promise<DomainSetupStep> {
+  try {
+    await cf(env, "POST", `/zones/${zoneId}/email/routing/dns`, isSubdomain ? { name: domainName } : {});
+    return { step: "enable_routing", status: "done" };
+  } catch (err) {
+    if (alreadyDone(err)) return { step: "enable_routing", status: "done", detail: "Already enabled." };
+    return { step: "enable_routing", status: "failed", detail: message(err) };
+  }
+}
+
+/** 3. Routing: a catch-all rule to the Worker on an apex domain; one rule per address on a subdomain. */
+async function routingRule(env: AppEnv, zoneId: string, isSubdomain: boolean): Promise<DomainSetupStep> {
+  if (isSubdomain) {
+    return {
+      step: "routing_rule",
+      status: "skipped",
+      detail: "Subdomains cannot have a catch-all rule. flaremail creates a rule for each address.",
+    };
+  }
+  try {
+    const worker = await withWorkerName(env, async (worker) => {
+      await cf(env, "PUT", `/zones/${zoneId}/email/routing/rules/catch_all`, {
+        name: "flaremail",
+        enabled: true,
+        matchers: [{ type: "all" }],
+        actions: [{ type: "worker", value: [worker] }],
+      });
+      return worker;
+    });
+    return { step: "routing_rule", status: "done", detail: `Catch-all to the ${worker} Worker.` };
+  } catch (err) {
+    return { step: "routing_rule", status: "failed", detail: message(err) };
+  }
+}
+
+/**
+ * 5. Email Sending. Cloudflare adds bounce records, a DKIM key and, if there is none, a DMARC
+ * record. With the step, the domain's sending identifier: the one Cloudflare gives, or else
+ * `known`, the one from an earlier setup.
+ */
+async function enableSending(
+  env: AppEnv,
+  zoneId: string,
+  domainName: string,
+  known: string | null,
+): Promise<{ step: DomainSetupStep; subdomainId: string | null }> {
+  try {
+    const created = await cf<{ id?: string; tag?: string }>(env, "POST", `/zones/${zoneId}/email/sending/subdomains`, {
+      name: domainName,
+    });
+    return { step: { step: "enable_sending", status: "done" }, subdomainId: created.id ?? created.tag ?? null };
+  } catch (err) {
+    if (!alreadyDone(err)) return { step: { step: "enable_sending", status: "failed", detail: message(err) }, subdomainId: known };
+    // Without the list the identifier is unknown, and the settings step says so.
+    const list = await cf<{ id?: string; tag?: string; name: string }[]>(
+      env,
+      "GET",
+      `/zones/${zoneId}/email/sending/subdomains`,
+    ).catch(() => []);
+    const found = list.find((s) => s.name === domainName);
+    return { step: { step: "enable_sending", status: "done", detail: "Already enabled." }, subdomainId: found?.id ?? found?.tag ?? known };
+  }
+}
+
+/** 6. Settings: deliver to the other recipients when one is suppressed, and keep no message previews. */
+async function sendingSettings(env: AppEnv, zoneId: string, subdomainId: string | null): Promise<DomainSetupStep> {
+  if (!subdomainId) return { step: "sending_settings", status: "failed", detail: "Email Sending did not return the domain's identifier." };
+  try {
+    await cf(env, "PATCH", `/zones/${zoneId}/email/sending/subdomains/${subdomainId}`, {
+      drop_suppressed_recipients: true,
+      preview_enabled: false,
+    });
+    return { step: "sending_settings", status: "done" };
+  } catch (err) {
+    return { step: "sending_settings", status: "failed", detail: message(err) };
+  }
+}
+
+/** Sets a domain up, in the steps below. A step that later ones need stops setup when it fails, and setup can run again. */
 export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<SetupOutcome> {
   const steps: DomainSetupStep[] = [];
   const warnings: string[] = [];
@@ -221,143 +357,48 @@ export async function runDomainSetup(env: AppEnv, domain: DomainRow): Promise<Se
     sending_subdomain_id: domain.sending_subdomain_id,
   };
 
-  // 1. The domain must be in this account, on Cloudflare DNS, with no MX records pointing elsewhere.
-  // A call that fails fails the step, so the domain is kept and setup can run again.
-  const unchecked = (err: unknown) => {
-    steps.push({ step: "check_zone", status: "failed", detail: message(err) });
-    return out;
-  };
-  let zone: Zone | null;
-  try {
-    zone = await findZone(env, domain.name);
-  } catch (err) {
-    return unchecked(err);
-  }
-  if (!zone) {
-    steps.push({ step: "check_zone", status: "failed", detail: "No zone in this account contains this domain." });
-    return out;
-  }
-  out.zone_id = zone.id;
-  out.zone_name = zone.name;
-  if (zone.status !== "active") {
-    steps.push({ step: "check_zone", status: "failed", detail: `The zone ${zone.name} is ${zone.status}, not active.` });
-    return out;
-  }
-  let mx: DnsRecord[], txt: DnsRecord[], dmarcBefore: DnsRecord[];
-  try {
-    mx = await dnsRecords(env, zone.id, "MX", domain.name);
-    txt = await dnsRecords(env, zone.id, "TXT", domain.name);
-    dmarcBefore = await dnsRecords(env, zone.id, "TXT", `_dmarc.${domain.name}`);
-  } catch (err) {
-    return unchecked(err);
-  }
-  const foreign = mx.filter((r) => !/\.mx\.cloudflare\.net\.?$/i.test(r.content));
-  if (foreign.length) {
-    steps.push({
-      step: "check_zone",
-      status: "failed",
-      detail: `MX records point elsewhere (${foreign.map((r) => r.content).join(", ")}). Email Routing needs sole control of MX records: remove them first.`,
-    });
-    return out;
-  }
-  steps.push({ step: "check_zone", status: "done", detail: `Zone ${zone.name}` });
-  const spf = txt.filter((r) => /v=spf1/i.test(r.content));
+  // 1. The domain's zone, and its DNS records.
+  const checked = await checkZone(env, domain, out);
+  if (!checked) return out;
+  const { zone, spf, dmarcBefore } = checked;
 
-  // 2. Email Routing: Cloudflare adds and locks the MX, SPF and DKIM records. `name` is only for
-  // a subdomain: Cloudflare refuses the zone's own name there (2007, "must be a subdomain").
+  // 2. Email Routing. Cloudflare does not merge its SPF into one the domain already has.
   const isSubdomain = zone.name !== domain.name;
-  try {
-    await cf(env, "POST", `/zones/${zone.id}/email/routing/dns`, isSubdomain ? { name: domain.name } : {});
-    steps.push({ step: "enable_routing", status: "done" });
-  } catch (err) {
-    if (alreadyDone(err)) steps.push({ step: "enable_routing", status: "done", detail: "Already enabled." });
-    else {
-      steps.push({ step: "enable_routing", status: "failed", detail: message(err) });
-      return out;
-    }
-  }
+  const routing = await enableRouting(env, zone.id, domain.name, isSubdomain);
+  steps.push(routing);
+  if (routing.status === "failed") return out;
   if (spf.length && !spf.some((r) => /_spf\.mx\.cloudflare\.net/i.test(r.content))) {
     warnings.push(
       `${domain.name} already has an SPF record, and Cloudflare does not merge into it. Add "include:_spf.mx.cloudflare.net" to it by hand.`,
     );
   }
 
-  // 3. Routing: a catch-all rule to the Worker on an apex domain; one rule per address on a subdomain.
-  if (isSubdomain) {
-    steps.push({
-      step: "routing_rule",
-      status: "skipped",
-      detail: "Subdomains cannot have a catch-all rule. flaremail creates a rule for each address.",
-    });
-  } else {
-    try {
-      const worker = await withWorkerName(env, async (worker) => {
-        await cf(env, "PUT", `/zones/${zone.id}/email/routing/rules/catch_all`, {
-          name: "flaremail",
-          enabled: true,
-          matchers: [{ type: "all" }],
-          actions: [{ type: "worker", value: [worker] }],
-        });
-        return worker;
-      });
-      steps.push({ step: "routing_rule", status: "done", detail: `Catch-all to the ${worker} Worker.` });
-    } catch (err) {
-      steps.push({ step: "routing_rule", status: "failed", detail: message(err) });
-      return out;
-    }
-  }
+  // 3. The routing rule. Once it is there, the domain's mail reaches the Worker.
+  const rule = await routingRule(env, zone.id, isSubdomain);
+  steps.push(rule);
+  if (rule.status === "failed") return out;
   out.status = "active";
 
   // 4. Rules from before flaremail would still take their addresses' mail. They go only now that
   // the catch-all points at the Worker, so that mail is not left with nowhere to go.
   steps.push(await removeEarlierRules(env, zone.id, domain.name, warnings));
 
-  // 5. Email Sending. Cloudflare adds bounce records, a DKIM key and, if there is none, a DMARC record.
-  let subdomainId = domain.sending_subdomain_id;
-  try {
-    const created = await cf<{ id?: string; tag?: string }>(env, "POST", `/zones/${zone.id}/email/sending/subdomains`, {
-      name: domain.name,
-    });
-    subdomainId = created.id ?? created.tag ?? null;
-    steps.push({ step: "enable_sending", status: "done" });
-  } catch (err) {
-    if (alreadyDone(err)) {
-      // Without the list the identifier is unknown, and the settings step says so.
-      const list = await cf<{ id?: string; tag?: string; name: string }[]>(
-        env,
-        "GET",
-        `/zones/${zone.id}/email/sending/subdomains`,
-      ).catch(() => []);
-      const found = list.find((s) => s.name === domain.name);
-      subdomainId = found?.id ?? found?.tag ?? subdomainId;
-      steps.push({ step: "enable_sending", status: "done", detail: "Already enabled." });
-    } else {
-      steps.push({ step: "enable_sending", status: "failed", detail: message(err) });
-      warnings.push("Sending is not set up for this domain. Mail can be received but not sent from it.");
-      return out;
-    }
+  // 5. Email Sending, which adds a DMARC record when the domain had none.
+  const sending = await enableSending(env, zone.id, domain.name, domain.sending_subdomain_id);
+  steps.push(sending.step);
+  if (sending.step.status === "failed") {
+    warnings.push("Sending is not set up for this domain. Mail can be received but not sent from it.");
+    return out;
   }
-  out.sending_subdomain_id = subdomainId;
+  out.sending_subdomain_id = sending.subdomainId;
   if (dmarcBefore.length === 0) {
     warnings.push(
       "Cloudflare added a DMARC record with p=reject. If another service also sends mail for this domain, make sure its mail passes DMARC.",
     );
   }
 
-  // 6. Settings: deliver to the other recipients when one is suppressed, and keep no message previews.
-  if (subdomainId) {
-    try {
-      await cf(env, "PATCH", `/zones/${zone.id}/email/sending/subdomains/${subdomainId}`, {
-        drop_suppressed_recipients: true,
-        preview_enabled: false,
-      });
-      steps.push({ step: "sending_settings", status: "done" });
-    } catch (err) {
-      steps.push({ step: "sending_settings", status: "failed", detail: message(err) });
-    }
-  } else {
-    steps.push({ step: "sending_settings", status: "failed", detail: "Email Sending did not return the domain's identifier." });
-  }
+  // 6. Email Sending's settings for the domain.
+  steps.push(await sendingSettings(env, zone.id, sending.subdomainId));
 
   // 7. Delivery events go to a queue that the Worker consumes.
   steps.push(await subscribeToEvents(env, zone.id, domain.name));
@@ -397,6 +438,51 @@ async function queueExists(env: AppEnv, account: string, queueId: string): Promi
   }
 }
 
+/** The events queue's ID in the account. Throws when there is no such queue. */
+async function eventsQueueId(env: AppEnv, account: string): Promise<string> {
+  const queues = await cf<{ queue_id: string; queue_name: string }[]>(
+    env,
+    "GET",
+    `/accounts/${account}/queues?name=${EMAIL_EVENTS_QUEUE}`,
+  );
+  const queue = queues.find((q) => q.queue_name === EMAIL_EVENTS_QUEUE);
+  if (!queue) throw new Error(`The queue ${EMAIL_EVENTS_QUEUE} does not exist.`);
+  return queue.queue_id;
+}
+
+/** The account's subscription to the domain's Email Sending events, if it has one. */
+async function domainSubscription(env: AppEnv, account: string, zoneId: string, domainName: string): Promise<EventSubscription | undefined> {
+  return (await listEventSubscriptions(env, account)).find(
+    (s) =>
+      s.source?.type === "email.sending" &&
+      s.source.domain?.toLowerCase() === domainName.toLowerCase() &&
+      (!s.source.zone_id || s.source.zone_id === zoneId),
+  );
+}
+
+/** Keeps a subscription that reaches the queue, turned on and with every event. */
+async function keepSubscription(env: AppEnv, base: string, existing: EventSubscription): Promise<DomainSetupStep> {
+  const events = [...new Set([...(existing.events ?? []), ...SENDING_EVENTS])];
+  if (!existing.enabled || events.length !== (existing.events ?? []).length) {
+    await cf(env, "PATCH", `${base}/${existing.id}`, { enabled: true, events });
+    return { step: "event_subscription", status: "done", detail: "Already subscribed. Turned on its missing events." };
+  }
+  return { step: "event_subscription", status: "done", detail: "Already subscribed." };
+}
+
+/**
+ * Deletes a subscription that sends the domain's events to another queue, when it is flaremail's
+ * own or its queue is gone, and says what it replaces. Null when it belongs to something else.
+ */
+async function deleteOtherSubscription(env: AppEnv, account: string, base: string, existing: EventSubscription): Promise<string | null> {
+  const ours = /^flaremail/i.test(existing.name ?? "");
+  const target = existing.destination?.queue_id;
+  const gone = target ? (await queueExists(env, account, target)) === false : false;
+  if (!ours && !gone) return null;
+  await cf(env, "DELETE", `${base}/${existing.id}`);
+  return `Replaced the subscription "${existing.name}", which sent events to ${gone ? "a queue that no longer exists" : "another queue"}.`;
+}
+
 /**
  * Subscribes the events queue to the domain's Email Sending events. Cloudflare allows one
  * subscription per domain, so one that is already there is reused: kept if it reaches the
@@ -409,49 +495,27 @@ async function subscribeToEvents(env: AppEnv, zoneId: string, domainName: string
   try {
     const account = await accountId(env);
     if (!account) throw new Error("The account ID is unknown. Set CF_ACCOUNT_ID.");
-    const queues = await cf<{ queue_id: string; queue_name: string }[]>(
-      env,
-      "GET",
-      `/accounts/${account}/queues?name=${EMAIL_EVENTS_QUEUE}`,
-    );
-    const queue = queues.find((q) => q.queue_name === EMAIL_EVENTS_QUEUE);
-    if (!queue) throw new Error(`The queue ${EMAIL_EVENTS_QUEUE} does not exist.`);
+    const queueId = await eventsQueueId(env, account);
     const base = `/accounts/${account}/event_subscriptions/subscriptions`;
 
-    const existing = (await listEventSubscriptions(env, account)).find(
-      (s) =>
-        s.source?.type === "email.sending" &&
-        s.source.domain?.toLowerCase() === domainName.toLowerCase() &&
-        (!s.source.zone_id || s.source.zone_id === zoneId),
-    );
-    if (existing && existing.destination?.queue_id === queue.queue_id) {
-      const events = [...new Set([...(existing.events ?? []), ...SENDING_EVENTS])];
-      if (!existing.enabled || events.length !== (existing.events ?? []).length) {
-        await cf(env, "PATCH", `${base}/${existing.id}`, { enabled: true, events });
-        return { step, status: "done", detail: "Already subscribed. Turned on its missing events." };
-      }
-      return { step, status: "done", detail: "Already subscribed." };
-    }
+    const existing = await domainSubscription(env, account, zoneId, domainName);
+    if (existing && existing.destination?.queue_id === queueId) return await keepSubscription(env, base, existing);
     let replaced: string | null = null;
     if (existing) {
-      const ours = /^flaremail/i.test(existing.name ?? "");
-      const target = existing.destination?.queue_id;
-      const gone = target ? (await queueExists(env, account, target)) === false : false;
-      if (!ours && !gone) {
+      replaced = await deleteOtherSubscription(env, account, base, existing);
+      if (!replaced) {
         return {
           step,
           status: "manual",
           detail: `${domainName}'s delivery events already go to another queue, through the subscription "${existing.name}" (${existing.id}). Cloudflare allows one per domain. If flaremail should have them, delete that subscription in the dashboard under Queues → Subscriptions, then run setup again, or run: ${createCommand}`,
         };
       }
-      await cf(env, "DELETE", `${base}/${existing.id}`);
-      replaced = `Replaced the subscription "${existing.name}", which sent events to ${gone ? "a queue that no longer exists" : "another queue"}.`;
     }
     await cf(env, "POST", base, {
       name: `flaremail ${domainName}`,
       enabled: true,
       source: { type: "email.sending", zone_id: zoneId, domain: domainName },
-      destination: { type: "queues.queue", queue_id: queue.queue_id },
+      destination: { type: "queues.queue", queue_id: queueId },
       events: SENDING_EVENTS,
     });
     return replaced ? { step, status: "done", detail: replaced } : { step, status: "done" };

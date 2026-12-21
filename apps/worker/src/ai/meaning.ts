@@ -16,19 +16,19 @@ import { db } from "../directory/db";
 import { mailboxes } from "../directory/schema";
 import { createIndex, deleteIndex, deleteVectors, isMissingIndex, queryVectors, upsertVectors } from "../cloudflare/vectorize";
 import { mailboxStub, type AppEnv } from "../env";
-import type { SearchIndexItem } from "../mailbox/types";
+import type { SearchIndexItem, SearchIndexWork } from "../mailbox/types";
 import { parseSearchQuery } from "../mailbox/mailbox";
 import { eq } from "drizzle-orm";
 import { SEARCH_EMBEDDER } from "./models";
-import { isObject, runModel } from "./run";
+import { embeddingVectors, runModel } from "./run";
 import { aiSettings } from "./settings";
 
 /** Messages a job embeds: two calls to the model, one upsert. */
 export const INDEX_BATCH = 100;
 /** Texts per call to the model; 60 of 2,000 characters took 3.3 seconds on 2026-12-15. */
-export const EMBED_BATCH = 50;
+const EMBED_BATCH = 50;
 /** Deleted messages' vectors a job deletes. */
-export const DELETE_BATCH = 1000;
+const DELETE_BATCH = 1000;
 const EMBED_TIMEOUT_MS = 30_000;
 /** A search waits this long for its words' vector, and as long again for the index. */
 const QUERY_TIMEOUT_MS = 5_000;
@@ -44,7 +44,7 @@ const NEAREST = 100;
  * (0.655). To be checked on a real mailbox (docs/ai-features.md, section 6).
  */
 export const MEANING_FLOOR = 0.64;
-export const MEANING_SPREAD = 0.05;
+const MEANING_SPREAD = 0.05;
 
 /** What a message's vector is made from, in the form the model expects of a document. */
 export function documentText(m: Omit<SearchIndexItem, "id">): string {
@@ -58,19 +58,9 @@ export function queryText(words: string): string {
   return `task: search result | query: ${words}`;
 }
 
-/** Reads the model's answer for `n` texts: an OpenAI-style list of embeddings, or plain arrays. Null when it is not that. */
+/** Reads the search embedder's answer for `n` texts, or null when it is not that. */
 export function readVectors(output: unknown, n: number): Float32Array[] | null {
-  const body = isObject(output) && isObject(output.result) ? output.result : output;
-  if (!isObject(body) || !Array.isArray(body.data) || body.data.length !== n) return null;
-  const vectors: Float32Array[] = [];
-  for (const entry of body.data) {
-    const row: unknown = isObject(entry) ? entry.embedding : entry;
-    if (!Array.isArray(row) || row.length !== SEARCH_EMBEDDER.dimensions || !row.every((x) => typeof x === "number" && Number.isFinite(x))) {
-      return null;
-    }
-    vectors.push(Float32Array.from(row));
-  }
-  return vectors;
+  return embeddingVectors(output, n, SEARCH_EMBEDDER.dimensions);
 }
 
 async function embed(env: AppEnv, texts: string[], timeoutMs: number, signal?: AbortSignal): Promise<Float32Array[] | null> {
@@ -165,20 +155,7 @@ export async function indexMailbox(env: AppEnv, mailboxId: string): Promise<"don
     return "done";
   }
   try {
-    await deleteVectors(env, index, work.deletes);
-    if (work.items.length) {
-      const vectors: Float32Array[] = [];
-      for (let i = 0; i < work.items.length; i += EMBED_BATCH) {
-        const made = await embed(env, work.items.slice(i, i + EMBED_BATCH).map(documentText), EMBED_TIMEOUT_MS);
-        if (!made) return "failed";
-        vectors.push(...made);
-      }
-      await upsertVectors(
-        env,
-        index,
-        work.items.map((m, i) => ({ id: m.id, values: vectors[i]! })),
-      );
-    }
+    if (!(await updateIndex(env, index, work))) return "failed";
   } catch (err) {
     if (isMissingIndex(err)) return replaceLostIndex(env, mailboxId, index);
     console.warn(`Search index job failed: ${err instanceof Error ? err.message : String(err)}`);
@@ -186,6 +163,31 @@ export async function indexMailbox(env: AppEnv, mailboxId: string): Promise<"don
   }
   const more = await stub.searchIndexDone({ upto: work.upto, embedded: work.items.map((m) => m.id), deleted: work.deletes });
   return more ? "more" : "done";
+}
+
+/** Deletes the vectors of the work's deleted mail and adds its messages'. False when Workers AI failed; throws when Vectorize does. */
+async function updateIndex(env: AppEnv, index: string, work: SearchIndexWork): Promise<boolean> {
+  await deleteVectors(env, index, work.deletes);
+  if (!work.items.length) return true;
+  const vectors = await embedDocuments(env, work.items);
+  if (!vectors) return false;
+  await upsertVectors(
+    env,
+    index,
+    work.items.map((m, i) => ({ id: m.id, values: vectors[i]! })),
+  );
+  return true;
+}
+
+/** The vectors of messages, `EMBED_BATCH` to a call to the model. Null when a call fails. */
+async function embedDocuments(env: AppEnv, items: SearchIndexItem[]): Promise<Float32Array[] | null> {
+  const vectors: Float32Array[] = [];
+  for (let i = 0; i < items.length; i += EMBED_BATCH) {
+    const made = await embed(env, items.slice(i, i + EMBED_BATCH).map(documentText), EMBED_TIMEOUT_MS);
+    if (!made) return null;
+    vectors.push(...made);
+  }
+  return vectors;
 }
 
 /**

@@ -30,7 +30,7 @@ const chipClass = (active: boolean) =>
   );
 
 /** The order of search results, and changing it, where there is a choice. */
-export interface SortChoice {
+interface SortChoice {
   value: SearchSort;
   onChange: (sort: SearchSort) => void;
 }

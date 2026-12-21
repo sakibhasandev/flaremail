@@ -77,7 +77,7 @@ function bodyLink(link: string | null): UnsubscribeInfo | null {
 }
 
 /** What `POST …/unsubscribe` would do, in the order it tries: one-click, then email, then the page. */
-export function unsubscribeOption(info: UnsubscribeInfo | null): UnsubscribeOption | undefined {
+function unsubscribeOption(info: UnsubscribeInfo | null): UnsubscribeOption | undefined {
   if (!info) return undefined;
   if (info.one_click) return { method: "one_click" };
   if (info.mailto) return { method: "email" };

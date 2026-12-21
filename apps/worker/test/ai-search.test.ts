@@ -57,41 +57,56 @@ function cosine(a: number[], b: number[]): number {
   return dot / (Math.sqrt(x * y) || 1);
 }
 
-function vectorize(method: string, path: string, body: unknown): Response | undefined {
-  const m = /^\/accounts\/acc_1\/vectorize\/v2\/indexes(?:\/([^/?]+))?(?:\/(upsert|query|delete_by_ids))?(?:\?.*)?$/.exec(path);
-  if (!m) return undefined;
-  if (!mayUseVectorize) return cfError(403, { code: 10000, message: "Authentication error" });
-  if (vectorizeDown) return cfError(500, { code: 1, message: "Internal error" });
-  const [, name, action] = m;
-  if (!name) {
-    if (method === "GET") return ok([...indexes.keys()].map((n) => ({ name: n })));
-    const b = body as { name: string; config: unknown };
-    if (indexes.has(b.name)) return cfError(409, { code: 3002, message: "vectorize.index.duplicate_name" });
-    indexes.set(b.name, new Map());
-    return ok({ name: b.name, config: b.config });
-  }
-  const index = indexes.get(decodeURIComponent(name));
-  if (!index) return cfError(404, { code: 3000, message: "vectorize.index.not_found" });
-  if (method === "DELETE") {
-    indexes.delete(decodeURIComponent(name));
-    return ok(null);
-  }
-  if (action === "upsert") {
-    // One line reads as JSON already.
-    const lines = typeof body === "string" ? body.split("\n").map((l) => JSON.parse(l) as unknown) : [body];
-    for (const v of lines as { id: string; values: number[] }[]) index.set(v.id, v.values);
-    return ok({ mutationId: "m" });
-  }
-  if (action === "delete_by_ids") {
-    for (const id of (body as { ids: string[] }).ids) index.delete(id);
-    return ok({ mutationId: "m" });
-  }
+/** Lists the account's indexes, or makes one. */
+function indexList(method: string, body: unknown): Response {
+  if (method === "GET") return ok([...indexes.keys()].map((n) => ({ name: n })));
+  const b = body as { name: string; config: unknown };
+  if (indexes.has(b.name)) return cfError(409, { code: 3002, message: "vectorize.index.duplicate_name" });
+  indexes.set(b.name, new Map());
+  return ok({ name: b.name, config: b.config });
+}
+
+/** Stores vectors, sent as NDJSON. */
+function upsert(index: Map<string, number[]>, body: unknown): Response {
+  // One line reads as JSON already.
+  const lines = typeof body === "string" ? body.split("\n").map((l) => JSON.parse(l) as unknown) : [body];
+  for (const v of lines as { id: string; values: number[] }[]) index.set(v.id, v.values);
+  return ok({ mutationId: "m" });
+}
+
+/** The vectors nearest the one asked about, best first. */
+function query(index: Map<string, number[]>, body: unknown): Response {
   const q = body as { vector: number[]; topK: number };
   const matches = [...index.entries()]
     .map(([id, v]) => ({ id, score: cosine(v, q.vector) }))
     .sort((a, b) => b.score - a.score)
     .slice(0, q.topK);
   return ok({ count: matches.length, matches });
+}
+
+/** A call to one index: deleting it, or storing, deleting or querying its vectors. */
+function indexCall(method: string, name: string, action: string | undefined, body: unknown): Response {
+  const index = indexes.get(decodeURIComponent(name));
+  if (!index) return cfError(404, { code: 3000, message: "vectorize.index.not_found" });
+  if (method === "DELETE") {
+    indexes.delete(decodeURIComponent(name));
+    return ok(null);
+  }
+  if (action === "upsert") return upsert(index, body);
+  if (action === "delete_by_ids") {
+    for (const id of (body as { ids: string[] }).ids) index.delete(id);
+    return ok({ mutationId: "m" });
+  }
+  return query(index, body);
+}
+
+function vectorize(method: string, path: string, body: unknown): Response | undefined {
+  const m = /^\/accounts\/acc_1\/vectorize\/v2\/indexes(?:\/([^/?]+))?(?:\/(upsert|query|delete_by_ids))?(?:\?.*)?$/.exec(path);
+  if (!m) return undefined;
+  if (!mayUseVectorize) return cfError(403, { code: 10000, message: "Authentication error" });
+  if (vectorizeDown) return cfError(500, { code: 1, message: "Internal error" });
+  const [, name, action] = m;
+  return name ? indexCall(method, name, action, body) : indexList(method, body);
 }
 
 // ---------------------------------------------------------------- what the model is shown

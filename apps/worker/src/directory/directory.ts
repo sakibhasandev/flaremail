@@ -90,7 +90,7 @@ export async function getOrInitSetting(db: Db, key: string, make: () => string):
 
 // ---------------------------------------------------------------- domains
 
-export function toDomain(row: DomainRow, addressCount = 0): Domain {
+function toDomain(row: DomainRow, addressCount = 0): Domain {
   return {
     id: row.id,
     name: row.name,
@@ -171,7 +171,7 @@ export async function mailboxAddresses(db: Db, mailboxIds: string[]): Promise<Ma
   return map;
 }
 
-export function toMailbox(row: MailboxRow, addresses: string[]): Mailbox {
+function toMailbox(row: MailboxRow, addresses: string[]): Mailbox {
   return {
     id: row.id,
     display_name: row.display_name,

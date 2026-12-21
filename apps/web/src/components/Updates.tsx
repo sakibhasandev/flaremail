@@ -106,42 +106,11 @@ export function UpdatesSection() {
   if (status.isPending) body = <Loading label="Checking for updates…" />;
   else if (status.isError) body = <ErrorBox error={status.error} onRetry={() => status.refetch()} />;
   else {
-    const s = status.data;
     body = (
       <Card>
         <ul className="divide-y divide-line">
-          <li className="flex gap-4 px-4 py-3.5">
-            {s.update_available ? (
-              <AlertTriangle className="mt-px size-5 shrink-0 text-warn" aria-label="Update available" />
-            ) : s.latest ? (
-              <CheckCircle2 className="mt-px size-5 shrink-0 text-ok" aria-label="Up to date" />
-            ) : (
-              <Circle className="mt-px size-5 shrink-0 text-faint" aria-hidden />
-            )}
-            <div className="min-w-0 text-sm">
-              <p className="font-medium">flaremail {s.version}</p>
-              <p className="mt-0.5 text-muted">
-                {s.update_available && s.latest ? (
-                  <>
-                    Version {s.latest.version} came out {relativeTime(s.latest.published_at)}.{" "}
-                    <External href={s.latest.url}>What's new</External>
-                  </>
-                ) : s.latest ? (
-                  "This is the latest release."
-                ) : s.check_error ? (
-                  "flaremail could not find out which release is the latest."
-                ) : (
-                  "flaremail has no release yet."
-                )}
-              </p>
-              <p className="mt-1 text-xs text-faint">
-                {s.check_error
-                  ? `The last check, ${relativeTime(s.checked_at)}, failed: ${s.check_error} flaremail tries again within an hour.`
-                  : `Checked ${relativeTime(s.checked_at)} on GitHub. flaremail checks once a day.`}
-              </p>
-            </div>
-          </li>
-          <AutomaticUpdates s={s} />
+          <ReleaseRow s={status.data} />
+          <AutomaticUpdates s={status.data} />
         </ul>
       </Card>
     );
@@ -150,6 +119,43 @@ export function UpdatesSection() {
     <Section title="Updates" description="flaremail checks GitHub once a day for a new release, and says so here and at the top of Admin.">
       {body}
     </Section>
+  );
+}
+
+/** The version this deployment runs, whether a newer release is out, and when GitHub was last checked. */
+function ReleaseRow({ s }: { s: UpdateStatus }) {
+  return (
+    <li className="flex gap-4 px-4 py-3.5">
+      {s.update_available ? (
+        <AlertTriangle className="mt-px size-5 shrink-0 text-warn" aria-label="Update available" />
+      ) : s.latest ? (
+        <CheckCircle2 className="mt-px size-5 shrink-0 text-ok" aria-label="Up to date" />
+      ) : (
+        <Circle className="mt-px size-5 shrink-0 text-faint" aria-hidden />
+      )}
+      <div className="min-w-0 text-sm">
+        <p className="font-medium">flaremail {s.version}</p>
+        <p className="mt-0.5 text-muted">
+          {s.update_available && s.latest ? (
+            <>
+              Version {s.latest.version} came out {relativeTime(s.latest.published_at)}.{" "}
+              <External href={s.latest.url}>What's new</External>
+            </>
+          ) : s.latest ? (
+            "This is the latest release."
+          ) : s.check_error ? (
+            "flaremail could not find out which release is the latest."
+          ) : (
+            "flaremail has no release yet."
+          )}
+        </p>
+        <p className="mt-1 text-xs text-faint">
+          {s.check_error
+            ? `The last check, ${relativeTime(s.checked_at)}, failed: ${s.check_error} flaremail tries again within an hour.`
+            : `Checked ${relativeTime(s.checked_at)} on GitHub. flaremail checks once a day.`}
+        </p>
+      </div>
+    </li>
   );
 }
 

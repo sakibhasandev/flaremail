@@ -1,5 +1,5 @@
-import { describe, expect, it } from "vitest";
-import { popupHasKeys } from "./hotkeys";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { popupHasKeys, runHotkey } from "./hotkeys";
 
 // Just enough of the DOM for popupHasKeys: elements with attributes and a parent,
 // matched by selectors such as `[role="dialog"]` or `[hidden]`.
@@ -79,5 +79,56 @@ describe("popupHasKeys", () => {
     add({ role: "listbox" }, add({ hidden: "" }, body));
     add({ role: "listbox" }, add({ inert: "" }, body));
     expect(blocked(body)).toBe(false);
+  });
+});
+
+describe("runHotkey", () => {
+  // An element that keys can be pressed on: an `Element`, with a tag and an inside of a popup or not.
+  class Target {
+    isContentEditable = false;
+    constructor(
+      readonly tagName = "DIV",
+      private readonly inPopup = false,
+    ) {}
+    closest() {
+      return this.inPopup ? this : null;
+    }
+  }
+  const noPopups = { querySelectorAll: () => [] } as unknown as ParentNode;
+
+  function press(key: string, init: { target?: unknown; metaKey?: boolean; ctrlKey?: boolean; altKey?: boolean } = {}, doc = noPopups) {
+    const archive = vi.fn();
+    const e = { key, target: null, preventDefault: vi.fn(), ...init } as unknown as KeyboardEvent;
+    runHotkey(e, { e: archive }, doc);
+    return { ran: archive.mock.calls.length > 0, prevented: (e.preventDefault as ReturnType<typeof vi.fn>).mock.calls.length > 0 };
+  }
+
+  beforeEach(() => vi.stubGlobal("Element", Target));
+  afterEach(() => vi.unstubAllGlobals());
+
+  it("runs the key's shortcut instead of what the browser would do", () => {
+    expect(press("e", { target: new Target() })).toEqual({ ran: true, prevented: true });
+    // A key pressed with nothing focused comes from the page itself.
+    expect(press("e")).toEqual({ ran: true, prevented: true });
+  });
+
+  it("leaves a key without a shortcut to the browser", () => {
+    expect(press("x", { target: new Target() })).toEqual({ ran: false, prevented: false });
+  });
+
+  it("ignores keys pressed with Command, Control or Alt", () => {
+    for (const modifier of ["metaKey", "ctrlKey", "altKey"]) expect(press("e", { [modifier]: true }).ran).toBe(false);
+  });
+
+  it("ignores keys typed into a field or editable text", () => {
+    for (const tag of ["INPUT", "TEXTAREA", "SELECT"]) expect(press("e", { target: new Target(tag) }).ran).toBe(false);
+    const editor = Object.assign(new Target(), { isContentEditable: true });
+    expect(press("e", { target: editor }).ran).toBe(false);
+  });
+
+  it("leaves keys to a popup that has focus, or to an open menu", () => {
+    expect(press("e", { target: new Target("BUTTON", true) }).ran).toBe(false);
+    const menuOpen = { querySelectorAll: () => [new Target()] } as unknown as ParentNode;
+    expect(press("e", {}, menuOpen).ran).toBe(false);
   });
 });

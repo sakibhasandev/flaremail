@@ -27,7 +27,7 @@ export function githubRepo(remote: string): string | null {
   return m ? `${m[1]}/${m[2]}` : null;
 }
 
-export function githubCopy(): { repo: string; branch: string | null } | null {
+function githubCopy(): { repo: string; branch: string | null } | null {
   const remote = git("remote", "get-url", "origin");
   const repo = remote && githubRepo(remote);
   if (!repo || repo.toLowerCase() === UPSTREAM) return null;

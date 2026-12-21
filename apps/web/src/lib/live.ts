@@ -6,13 +6,34 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { LiveEvent } from "@flaremail/api";
 import { keys } from "./queries";
 
-export type LiveStatus = "connecting" | "live" | "offline";
+type LiveStatus = "connecting" | "live" | "offline";
 
 /** The open mailbox's live update status, for screens inside the mail layout. */
 export const LiveStatusContext = createContext<LiveStatus>("connecting");
 
 const PING_MS = 30_000;
 const MAX_BACKOFF_MS = 30_000;
+
+/**
+ * What a message from the mailbox object means: the mailbox's modseq to remember, and
+ * whether its mail changed since `lastModseq`. Pongs and anything unreadable change nothing.
+ */
+export function readEvent(data: unknown, lastModseq: number | null): { modseq: number | null; changed: boolean } {
+  const ignored = { modseq: lastModseq, changed: false };
+  if (typeof data !== "string" || data === "pong") return ignored;
+  let msg: LiveEvent;
+  try {
+    msg = JSON.parse(data) as LiveEvent;
+  } catch {
+    return ignored;
+  }
+  if (msg.type === "hello") {
+    // After a reconnect, anything may have changed while we were away.
+    return { modseq: msg.modseq, changed: lastModseq !== null && msg.modseq !== lastModseq };
+  }
+  if (msg.type === "changed") return { modseq: msg.modseq, changed: true };
+  return ignored;
+}
 
 export function useLiveUpdates(mailboxId: string): LiveStatus {
   const queryClient = useQueryClient();
@@ -48,21 +69,9 @@ export function useLiveUpdates(mailboxId: string): LiveStatus {
         ping = setInterval(() => ws?.readyState === WebSocket.OPEN && ws.send("ping"), PING_MS);
       };
       ws.onmessage = (ev) => {
-        if (typeof ev.data !== "string" || ev.data === "pong") return;
-        let msg: LiveEvent;
-        try {
-          msg = JSON.parse(ev.data) as LiveEvent;
-        } catch {
-          return;
-        }
-        if (msg.type === "hello") {
-          // After a reconnect, anything may have changed while we were away.
-          if (lastModseq !== null && msg.modseq !== lastModseq) invalidate();
-          lastModseq = msg.modseq;
-        } else if (msg.type === "changed") {
-          lastModseq = msg.modseq;
-          invalidate();
-        }
+        const next = readEvent(ev.data, lastModseq);
+        lastModseq = next.modseq;
+        if (next.changed) invalidate();
       };
       ws.onclose = () => {
         clearInterval(ping);

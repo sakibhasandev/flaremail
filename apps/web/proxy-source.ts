@@ -55,11 +55,11 @@ function header(name: string, size: number): Uint8Array {
  * updater on the owner's server works it out the same way from the file it downloads
  * (`gzip -dc | sha256sum`), so it needs no other file, and it changes only when the source does.
  */
-export function proxyVersion(tar: Uint8Array): string {
+function proxyVersion(tar: Uint8Array): string {
   return createHash("sha256").update(tar).digest("hex").slice(0, 12);
 }
 
-export function packProxySource(): { archive: Uint8Array; version: string } {
+function packProxySource(): { archive: Uint8Array; version: string } {
   const parts: Uint8Array[] = [];
   for (const name of INCLUDE.flatMap(walk)) {
     const data = readFileSync(join(PROXY, name));

@@ -39,24 +39,24 @@ async function call(
 
 const calls: CloudflareCall[] = [];
 
-stubCloudflare(calls, (method, path) => {
-  if (method === "GET" && path.startsWith("/zones?per_page=")) return ok([EXAMPLE_ZONE]);
-  if (method === "GET" && path.includes("/dns_records?type=MX")) return ok([{ type: "MX", name: "example.com", content: "mx.other.test" }]);
-  if (method === "GET" && path.includes("/dns_records")) return ok([]);
-  if (method === "GET" && path === `/accounts/${ACCOUNT}/workers/scripts/flaremail-demo/settings`) return ok({ bindings: [] });
-  if (method === "GET" && path.startsWith(`/accounts/${ACCOUNT}/workers/domains`)) return ok([]);
-  if (method === "PUT" && path === `/accounts/${ACCOUNT}/workers/domains`) return ok({ id: "wd_1" });
-  if (method === "GET" && path.startsWith(`/accounts/${ACCOUNT}/queues`)) return ok([]);
-  if (method === "GET" && path === `/accounts/${ACCOUNT}/access/organizations`) {
-    return ok({ auth_domain: "acme.cloudflareaccess.com", name: "acme" });
-  }
-  if (method === "POST" && path === `/accounts/${ACCOUNT}/access/policies`) return ok({ id: "pol_1" });
-  if (method === "PUT" && path === `/accounts/${ACCOUNT}/access/policies/pol_1`) return ok({ id: "pol_1" });
-  if (method === "POST" && path === `/accounts/${ACCOUNT}/access/apps`) return ok({ id: "app_1", aud: "aud-123" });
-  if (method === "GET" && path === `/accounts/${ACCOUNT}/access/identity_providers`) return ok([]);
-  if (method === "POST" && path === `/accounts/${ACCOUNT}/access/identity_providers`) return ok({ id: "idp_1" });
-  return undefined;
-});
+// Method, a test of the path, and the answer. The first route that matches answers.
+const routes: [string, (path: string) => boolean, () => Response][] = [
+  ["GET", (p) => p.startsWith("/zones?per_page="), () => ok([EXAMPLE_ZONE])],
+  ["GET", (p) => p.includes("/dns_records?type=MX"), () => ok([{ type: "MX", name: "example.com", content: "mx.other.test" }])],
+  ["GET", (p) => p.includes("/dns_records"), () => ok([])],
+  ["GET", (p) => p === `/accounts/${ACCOUNT}/workers/scripts/flaremail-demo/settings`, () => ok({ bindings: [] })],
+  ["GET", (p) => p.startsWith(`/accounts/${ACCOUNT}/workers/domains`), () => ok([])],
+  ["PUT", (p) => p === `/accounts/${ACCOUNT}/workers/domains`, () => ok({ id: "wd_1" })],
+  ["GET", (p) => p.startsWith(`/accounts/${ACCOUNT}/queues`), () => ok([])],
+  ["GET", (p) => p === `/accounts/${ACCOUNT}/access/organizations`, () => ok({ auth_domain: "acme.cloudflareaccess.com", name: "acme" })],
+  ["POST", (p) => p === `/accounts/${ACCOUNT}/access/policies`, () => ok({ id: "pol_1" })],
+  ["PUT", (p) => p === `/accounts/${ACCOUNT}/access/policies/pol_1`, () => ok({ id: "pol_1" })],
+  ["POST", (p) => p === `/accounts/${ACCOUNT}/access/apps`, () => ok({ id: "app_1", aud: "aud-123" })],
+  ["GET", (p) => p === `/accounts/${ACCOUNT}/access/identity_providers`, () => ok([])],
+  ["POST", (p) => p === `/accounts/${ACCOUNT}/access/identity_providers`, () => ok({ id: "idp_1" })],
+];
+
+stubCloudflare(calls, (method, path) => routes.find(([m, matches]) => m === method && matches(path))?.[2]());
 
 // ---------------------------------------------------------------- tests
 

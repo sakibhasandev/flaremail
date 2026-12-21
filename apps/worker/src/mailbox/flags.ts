@@ -3,7 +3,7 @@
 import type { FlagChange } from "@flaremail/api";
 import { badRequest } from "../lib/errors";
 
-export const SYSTEM_FLAG_COLUMNS = {
+const SYSTEM_FLAG_COLUMNS = {
   "\\seen": ["\\Seen", "seen"],
   "\\answered": ["\\Answered", "answered"],
   "\\flagged": ["\\Flagged", "flagged"],
@@ -11,7 +11,7 @@ export const SYSTEM_FLAG_COLUMNS = {
   "\\draft": ["\\Draft", "draft"],
 } as const;
 
-export interface FlagColumns {
+interface FlagColumns {
   seen: number;
   answered: number;
   flagged: number;
@@ -24,7 +24,7 @@ const KEYWORD = /^[^\s(){%*"\\\]\x00-\x1f\x7f]{1,64}$/;
 const MAX_KEYWORDS = 64;
 
 /** Normalizes a flag: system flags get their canonical case; invalid flags are refused. */
-export function normalizeFlag(flag: string): string {
+function normalizeFlag(flag: string): string {
   const lower = flag.toLowerCase();
   if (lower in SYSTEM_FLAG_COLUMNS) return SYSTEM_FLAG_COLUMNS[lower as keyof typeof SYSTEM_FLAG_COLUMNS][0];
   if (flag.startsWith("\\")) throw badRequest(`Unknown system flag ${flag}.`);

@@ -243,7 +243,7 @@ const GROUPS: { kind: LookOption["kind"]; title: string }[] = [
   { kind: "color", title: "Solid colors" },
 ];
 
-export interface LookValue {
+interface LookValue {
   look: Look;
   /** The text background, while `look` is a background. */
   pane: Theme;

@@ -14,7 +14,7 @@ import { decodeFolderName, type ListedFolder } from "./imap";
 export type { ImportFolder };
 
 /** Where a source folder's mail goes. `gmail_labels`: decided per message from its labels. */
-export type ImportTarget = ImportFolder | { gmail_labels: true };
+type ImportTarget = ImportFolder | { gmail_labels: true };
 
 export interface PlannedFolder {
   /** The name as the server sent it, used in commands. */
@@ -73,33 +73,58 @@ export function roleByName(name: string): FolderRole | null {
   return null;
 }
 
+/** A planned folder with its place in the import order. */
+type OrderedFolder = PlannedFolder & { order: number };
+
+/** The role a folder's SPECIAL-USE attribute gives it, if any. */
+function specialUse(f: ListedFolder): FolderRole | null {
+  return f.attributes.map((a) => SPECIAL_USE[a]).find(Boolean) ?? null;
+}
+
+/** Junk and Trash, which are imported only when asked. */
+function isTrashOrJunk(role: FolderRole | null): role is "junk" | "trash" {
+  return role === "junk" || role === "trash";
+}
+
+/**
+ * Plans a Gmail folder. All Mail holds every message except Spam and Trash,
+ * with its labels; the label folders would only repeat it.
+ */
+function planGmailFolder(f: ListedFolder, includeTrashAndJunk: boolean): OrderedFolder | null {
+  if (f.attributes.includes("\\all")) return { name: f.name, display: f.display, target: { gmail_labels: true }, order: 0 };
+  const special = specialUse(f);
+  if (isTrashOrJunk(special) && includeTrashAndJunk) {
+    return { name: f.name, display: f.display, target: { role: special }, order: ROLE_ORDER[special]! };
+  }
+  return null;
+}
+
+/** A folder's role on servers other than Gmail: INBOX, then its special use, then its name. */
+function folderRole(f: ListedFolder, clean: string | null): FolderRole | null {
+  if (f.name.toUpperCase() === "INBOX") return "inbox";
+  return specialUse(f) ?? (clean ? roleByName(clean) : null);
+}
+
+/** Plans a folder on a server other than Gmail: a role folder, or one of the person's own. */
+function planOtherFolder(f: ListedFolder, includeTrashAndJunk: boolean): OrderedFolder | null {
+  // Virtual folders that show messages from other folders again.
+  if (f.attributes.includes("\\all") || f.attributes.includes("\\flagged")) return null;
+  const clean = cleanFolderName(f.display, f.delimiter);
+  const role = folderRole(f, clean);
+  if (isTrashOrJunk(role) && !includeTrashAndJunk) return null;
+  if (role) return { name: f.name, display: f.display, target: { role }, order: ROLE_ORDER[role]! };
+  if (clean) return { name: f.name, display: f.display, target: { name: clean }, order: ROLE_ORDER.name! };
+  return null;
+}
+
 /** Decides which source folders to import and where each one's mail goes. */
 export function planFolders(listed: ListedFolder[], opts: { gmail: boolean; includeTrashAndJunk: boolean }): PlannedFolder[] {
-  const planned: (PlannedFolder & { order: number })[] = [];
-  const selectable = listed.filter((f) => !f.attributes.includes("\\noselect") && !f.attributes.includes("\\nonexistent"));
-  for (const f of selectable) {
-    const special = f.attributes.map((a) => SPECIAL_USE[a]).find(Boolean) ?? null;
-    if (opts.gmail) {
-      // All Mail holds every message except Spam and Trash, with its labels.
-      // The label folders would only repeat it.
-      if (f.attributes.includes("\\all")) {
-        planned.push({ name: f.name, display: f.display, target: { gmail_labels: true }, order: 0 });
-      } else if ((special === "junk" || special === "trash") && opts.includeTrashAndJunk) {
-        planned.push({ name: f.name, display: f.display, target: { role: special }, order: ROLE_ORDER[special]! });
-      }
-      continue;
-    }
-    // Virtual folders that show messages from other folders again.
-    if (f.attributes.includes("\\all") || f.attributes.includes("\\flagged")) continue;
-    const clean = cleanFolderName(f.display, f.delimiter);
-    const role: FolderRole | null =
-      f.name.toUpperCase() === "INBOX" ? "inbox" : (special ?? (clean ? roleByName(clean) : null));
-    if ((role === "junk" || role === "trash") && !opts.includeTrashAndJunk) continue;
-    if (role) {
-      planned.push({ name: f.name, display: f.display, target: { role }, order: ROLE_ORDER[role]! });
-    } else if (clean) {
-      planned.push({ name: f.name, display: f.display, target: { name: clean }, order: ROLE_ORDER.name! });
-    }
+  const plan = opts.gmail ? planGmailFolder : planOtherFolder;
+  const planned: OrderedFolder[] = [];
+  for (const f of listed) {
+    if (f.attributes.includes("\\noselect") || f.attributes.includes("\\nonexistent")) continue;
+    const p = plan(f, opts.includeTrashAndJunk);
+    if (p) planned.push(p);
   }
   planned.sort((a, b) => a.order - b.order || a.display.localeCompare(b.display));
   return planned.map(({ order: _order, ...p }) => p);
@@ -143,8 +168,17 @@ function isCategoryLabel(label: string): boolean {
   return /^(category |\\?category)/i.test(label) || /^\^smart/i.test(label);
 }
 
-/** Picks the one folder a Gmail message goes to from its labels. */
-export function gmailFolder(labels: string[]): ImportFolder {
+/** The system labels that choose a role folder, in the order they win. */
+const GMAIL_ROLES: [kind: string, role: FolderRole][] = [
+  ["spam", "junk"],
+  ["trash", "trash"],
+  ["draft", "drafts"],
+  ["sent", "sent"],
+  ["inbox", "inbox"],
+];
+
+/** Sorts a message's labels into the kinds of system label it has and its first label of the person's own, as a folder name. */
+function sortGmailLabels(labels: string[]): { kinds: Set<string>; own: string | null } {
   const kinds = new Set<string>();
   let own: string | null = null;
   for (const raw of labels) {
@@ -157,11 +191,14 @@ export function gmailFolder(labels: string[]): ImportFolder {
       own = cleanFolderName(label, "/");
     }
   }
-  if (kinds.has("spam")) return { role: "junk" };
-  if (kinds.has("trash")) return { role: "trash" };
-  if (kinds.has("draft")) return { role: "drafts" };
-  if (kinds.has("sent")) return { role: "sent" };
-  if (kinds.has("inbox")) return { role: "inbox" };
+  return { kinds, own };
+}
+
+/** Picks the one folder a Gmail message goes to from its labels. */
+export function gmailFolder(labels: string[]): ImportFolder {
+  const { kinds, own } = sortGmailLabels(labels);
+  const system = GMAIL_ROLES.find(([kind]) => kinds.has(kind));
+  if (system) return { role: system[1] };
   if (own) {
     const role = roleByName(own);
     return role ? { role } : { name: own };

@@ -159,6 +159,70 @@ function renderChildren(el: Element): string {
   return out.s;
 }
 
+/** Preformatted text as it is, on lines of its own. */
+function renderPre(el: Element, out: TextOut): void {
+  out.lineStart();
+  out.raw(el.textContent ?? "");
+  out.lineStart();
+}
+
+/** A link's text, then its address in angle brackets when the text does not already say it. */
+function renderLink(el: Element, out: TextOut): void {
+  const inner = renderChildren(el);
+  const href = el.getAttribute("href") ?? "";
+  out.text(inner);
+  const plainHref = href.replace(/^mailto:/i, "");
+  if (/^(https?|mailto):/i.test(href) && inner.trim() && inner.trim() !== plainHref && inner.trim() !== href) out.text(` <${href}>`);
+}
+
+/** A quote, with ">" before each of its lines, as mail apps quote. */
+function renderQuote(el: Element, out: TextOut): void {
+  const inner = tidy(renderChildren(el));
+  out.lineStart();
+  out.raw(inner.split("\n").map((l) => (l.startsWith(">") ? `>${l}` : l ? `> ${l}` : ">")).join("\n"));
+  out.lineStart();
+}
+
+/** A list item after its number in an <ol>, or a dash, with its other lines indented under its first. */
+function renderListItem(el: Element, out: TextOut): void {
+  const parent = el.parentElement;
+  const marker = parent?.tagName === "OL" ? `${[...parent.children].filter((c) => c.tagName === "LI").indexOf(el) + 1}. ` : "- ";
+  const lines = tidy(renderChildren(el)).split("\n");
+  out.lineStart();
+  out.raw(lines.map((l, i) => (i === 0 ? marker + l : " ".repeat(marker.length) + l)).join("\n"));
+  out.lineStart();
+}
+
+/** A table cell, with a space after it so the next one's text does not run into it. */
+function renderCell(el: Element, out: TextOut): void {
+  for (const child of el.childNodes) renderNode(child, out);
+  if (!out.s.endsWith("\n") && !out.s.endsWith(" ")) out.raw(" ");
+}
+
+/** Before and after an element: a blank line for a paragraph or heading, a line break for another block. */
+function breakAround(tag: string, out: TextOut): void {
+  if (SPACED_BLOCKS.has(tag)) out.blankLine();
+  else if (BLOCKS.has(tag)) out.lineStart();
+}
+
+/** Any other element: its content, set apart from the text around it if it is a block. */
+function renderElement(el: Element, out: TextOut): void {
+  breakAround(el.tagName, out);
+  for (const child of el.childNodes) renderNode(child, out);
+  breakAround(el.tagName, out);
+}
+
+/** The elements written in a way of their own. */
+const RENDERERS = new Map<string, (el: Element, out: TextOut) => void>([
+  ["BR", (_, out) => out.raw("\n")],
+  ["PRE", renderPre],
+  ["A", renderLink],
+  ["BLOCKQUOTE", renderQuote],
+  ["LI", renderListItem],
+  ["TD", renderCell],
+  ["TH", renderCell],
+]);
+
 function renderNode(node: Node, out: TextOut): void {
   if (node.nodeType === 3) {
     out.text((node.textContent ?? "").replace(/\s+/g, " "));
@@ -166,48 +230,8 @@ function renderNode(node: Node, out: TextOut): void {
   }
   if (node.nodeType !== 1) return;
   const el = node as Element;
-  const tag = el.tagName;
-  if (SKIPPED.has(tag)) return;
-  if (tag === "BR") return out.raw("\n");
-  if (tag === "PRE") {
-    out.lineStart();
-    out.raw(el.textContent ?? "");
-    return out.lineStart();
-  }
-  if (tag === "A") {
-    const inner = renderChildren(el);
-    const href = el.getAttribute("href") ?? "";
-    out.text(inner);
-    const plainHref = href.replace(/^mailto:/i, "");
-    if (/^(https?|mailto):/i.test(href) && inner.trim() && inner.trim() !== plainHref && inner.trim() !== href) out.text(` <${href}>`);
-    return;
-  }
-  if (tag === "BLOCKQUOTE") {
-    const inner = tidy(renderChildren(el));
-    out.lineStart();
-    out.raw(inner.split("\n").map((l) => (l.startsWith(">") ? `>${l}` : l ? `> ${l}` : ">")).join("\n"));
-    return out.lineStart();
-  }
-  if (tag === "LI") {
-    const parent = el.parentElement;
-    const marker = parent?.tagName === "OL" ? `${[...parent.children].filter((c) => c.tagName === "LI").indexOf(el) + 1}. ` : "- ";
-    const lines = tidy(renderChildren(el)).split("\n");
-    out.lineStart();
-    out.raw(lines.map((l, i) => (i === 0 ? marker + l : " ".repeat(marker.length) + l)).join("\n"));
-    return out.lineStart();
-  }
-  if (tag === "TD" || tag === "TH") {
-    for (const child of el.childNodes) renderNode(child, out);
-    if (!out.s.endsWith("\n") && !out.s.endsWith(" ")) out.raw(" ");
-    return;
-  }
-  const spaced = SPACED_BLOCKS.has(tag);
-  const block = spaced || BLOCKS.has(tag);
-  if (spaced) out.blankLine();
-  else if (block) out.lineStart();
-  for (const child of el.childNodes) renderNode(child, out);
-  if (spaced) out.blankLine();
-  else if (block) out.lineStart();
+  if (SKIPPED.has(el.tagName)) return;
+  (RENDERERS.get(el.tagName) ?? renderElement)(el, out);
 }
 
 function tidy(s: string): string {

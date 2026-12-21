@@ -16,7 +16,7 @@ import {
   type ParsedMessage,
 } from "./mime";
 
-export interface Indexed {
+interface Indexed {
   parsed: ParsedMessage;
   index: IndexFields;
   search: SearchFields;
@@ -61,7 +61,7 @@ export async function indexMessage(raw: Uint8Array, opts: { links?: boolean } = 
   return { parsed, index, search, links: text.links };
 }
 
-export function newObjectKey(mailboxId: string): string {
+function newObjectKey(mailboxId: string): string {
   return `mailboxes/${mailboxId}/${randomId("obj", 24)}`;
 }
 

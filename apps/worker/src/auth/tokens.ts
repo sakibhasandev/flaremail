@@ -6,10 +6,10 @@ import { base64UrlDecode, base64UrlEncode, hmacSha256, randomToken, timingSafeEq
 import type { Db } from "../directory/db";
 import { getOrInitSetting } from "../directory/directory";
 
-export const PROXY_TOKEN_PREFIX = "fmp_";
-export const PROXY_TOKEN_TTL = 10 * 60 * 1000;
+const PROXY_TOKEN_PREFIX = "fmp_";
+const PROXY_TOKEN_TTL = 10 * 60 * 1000;
 
-export interface ProxyTokenClaims {
+interface ProxyTokenClaims {
   /** Mailbox ID. */
   m: string;
   /** App password ID. */

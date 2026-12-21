@@ -554,21 +554,8 @@ function FolderDialog({
       done();
     },
   });
-  // The server's rules for a name, said in the dialog's words: its own messages speak of folders.
   const clean = name.trim();
-  const problem = !clean
-    ? undefined
-    : folders.some((f) => f.name.toLowerCase() === clean.toLowerCase() && f.id !== folder?.id)
-      ? "A label with this name already exists."
-      : /^inbox(\/|$)/i.test(clean)
-        ? "Inbox is taken. Choose another name."
-        : /[\x00-\x1f\x7f*%]/.test(clean)
-          ? "Label names can't contain * or %."
-          : clean.startsWith("/") || clean.endsWith("/") || clean.includes("//")
-            ? "Use / only between two names, such as Projects/2026."
-            : folder && clean.startsWith(`${folder.name}/`)
-              ? "A label can't go inside itself."
-              : undefined;
+  const problem = labelNameProblem(clean, folders, folder);
   const hasLabelsInside = !!folder && folders.some((f) => f.name.startsWith(`${folder.name}/`));
   return (
     <Dialog
@@ -629,4 +616,15 @@ function FolderDialog({
       {deleteBlocked && <ErrorBox error={new Error("Delete or move the labels inside this one first.")} />}
     </Dialog>
   );
+}
+
+/** The server's rules for a label name, said in the dialog's words: its own messages speak of folders. */
+function labelNameProblem(clean: string, folders: Folder[], folder?: Folder | null): string | undefined {
+  if (!clean) return undefined;
+  if (folders.some((f) => f.name.toLowerCase() === clean.toLowerCase() && f.id !== folder?.id)) return "A label with this name already exists.";
+  if (/^inbox(\/|$)/i.test(clean)) return "Inbox is taken. Choose another name.";
+  if (/[\x00-\x1f\x7f*%]/.test(clean)) return "Label names can't contain * or %.";
+  if (clean.startsWith("/") || clean.endsWith("/") || clean.includes("//")) return "Use / only between two names, such as Projects/2026.";
+  if (folder && clean.startsWith(`${folder.name}/`)) return "A label can't go inside itself.";
+  return undefined;
 }

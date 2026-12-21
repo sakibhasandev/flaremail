@@ -42,7 +42,7 @@ export function linkHosts(html: string | null | undefined, text: string): string
   return [...hosts];
 }
 
-export interface ExtractedText {
+interface ExtractedText {
   body: string;
   snippet: string;
   /** With `links`: the hosts its links go to, at most 20. */
@@ -72,7 +72,7 @@ function toAddresses(list: Address[] | Address | undefined): EmailAddress[] {
   return out;
 }
 
-export interface ParsedContent {
+interface ParsedContent {
   headers: { name: string; value: string }[];
   text: string | null;
   html: string | null;

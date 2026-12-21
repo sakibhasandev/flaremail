@@ -77,6 +77,13 @@ function scopeIdParam(value: unknown): string | null {
   return value;
 }
 
+/** A request's scope_id. A domain may be named by its name too, and is kept by its ID. */
+async function requestScopeId(env: AppEnv, scopeType: ScopeType, value: unknown): Promise<string | null> {
+  const scopeId = scopeIdParam(value);
+  if (scopeType === "domain" && scopeId) return (await getDomain(db(env), scopeId))?.id ?? scopeId;
+  return scopeId;
+}
+
 /**
  * An AI agent's key opens one mailbox and can always read it, since every tool reads mail.
  * Only an admin of the mailbox makes one: its mail leaves the account for the agent's service.
@@ -159,8 +166,7 @@ credentialRoutes.post("/api-keys", async (c) => {
   }
   const kind: ApiKeyKind = body.kind ?? "api";
   if (!API_KEY_KINDS.includes(kind)) throw badRequest("kind must be api or mcp.");
-  let scopeId = scopeIdParam(body.scope_id);
-  if (body.scope_type === "domain" && scopeId) scopeId = (await getDomain(db(c.env), scopeId))?.id ?? scopeId;
+  const scopeId = await requestScopeId(c.env, body.scope_type, body.scope_id);
   await checkScope(c.env, auth, body.scope_type, scopeId);
   if (kind === "mcp") await checkAgentKey(c.env, auth, body.scope_type, scopeId!, permissions);
   const key = `${API_KEY_PREFIX}${randomToken(32)}`;
@@ -221,6 +227,36 @@ function requireWebhookManager(auth: AuthContext): void {
   if (auth.kind === "api_key" && !auth.permissions.has("manage")) throw forbidden("This API key lacks the manage permission.");
 }
 
+/** A webhook's URL: https, or http to this machine for trying webhooks out. */
+function webhookUrl(value: unknown): string {
+  const url = requireString(value, "url", 2000);
+  let parsed: URL;
+  try {
+    parsed = new URL(url);
+  } catch {
+    throw badRequest("url is not a valid URL.");
+  }
+  const local = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
+  if (parsed.protocol !== "https:" && !(local && parsed.protocol === "http:")) throw badRequest("Webhook URLs must use https.");
+  return url;
+}
+
+/** The events a webhook is sent, each once. */
+function webhookEvents(value: unknown): WebhookEventType[] {
+  const events = [...new Set(Array.isArray(value) ? value : [])] as WebhookEventType[];
+  if (events.length === 0 || !events.every((e) => WEBHOOK_EVENT_TYPES.includes(e))) {
+    throw badRequest(`events must be a non-empty list of: ${WEBHOOK_EVENT_TYPES.join(", ")}.`);
+  }
+  return events;
+}
+
+/** An API key registers webhooks only within its own scope. */
+function requireKeyScope(auth: AuthContext, scopeType: ScopeType, scopeId: string | null): void {
+  if (auth.kind !== "api_key") return;
+  const inScope = auth.key.scope_type === "deployment" || (auth.key.scope_type === scopeType && auth.key.scope_id === scopeId);
+  if (!inScope) throw forbidden("API keys can register webhooks only within their own scope.");
+}
+
 credentialRoutes.get("/webhooks", async (c) => {
   const auth = c.get("auth");
   requireWebhookManager(auth);
@@ -232,32 +268,14 @@ credentialRoutes.post("/webhooks", async (c) => {
   const auth = c.get("auth");
   requireWebhookManager(auth);
   const body = await readJson<CreateWebhookRequest>(c);
-  const url = requireString(body.url, "url", 2000);
-  let parsed: URL;
-  try {
-    parsed = new URL(url);
-  } catch {
-    throw badRequest("url is not a valid URL.");
-  }
-  const local = parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1";
-  if (parsed.protocol !== "https:" && !(local && parsed.protocol === "http:")) throw badRequest("Webhook URLs must use https.");
-  const events = [...new Set(Array.isArray(body.events) ? body.events : [])] as WebhookEventType[];
-  if (events.length === 0 || !events.every((e) => WEBHOOK_EVENT_TYPES.includes(e))) {
-    throw badRequest(`events must be a non-empty list of: ${WEBHOOK_EVENT_TYPES.join(", ")}.`);
-  }
+  const url = webhookUrl(body.url);
+  const events = webhookEvents(body.events);
   // Message events carry each message's sender, recipients and subject: reading them is reading mail.
   if (auth.kind === "api_key" && events.some((e) => e.startsWith("message.")) && !auth.permissions.has("read")) {
     throw forbidden("Message events carry senders, recipients and subjects: this API key needs the read permission too.");
   }
-  let scopeId = scopeIdParam(body.scope_id);
-  if (body.scope_type === "domain" && scopeId) scopeId = (await getDomain(db(c.env), scopeId))?.id ?? scopeId;
-  if (auth.kind === "api_key") {
-    // An API key registers webhooks only within its own scope.
-    const inScope =
-      auth.key.scope_type === "deployment" ||
-      (auth.key.scope_type === body.scope_type && auth.key.scope_id === scopeId);
-    if (!inScope) throw forbidden("API keys can register webhooks only within their own scope.");
-  }
+  const scopeId = await requestScopeId(c.env, body.scope_type, body.scope_id);
+  requireKeyScope(auth, body.scope_type, scopeId);
   // For an API key too: a deployment-wide key can name any scope, which must exist.
   await checkScope(c.env, auth, body.scope_type, scopeId);
   const secret = `whsec_${randomToken(32)}`;

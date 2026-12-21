@@ -7,7 +7,7 @@ import type { MailboxAiSettings } from "@flaremail/api";
 import { Inbox, MessagesSquare, Passcode, PenLine, Search, ShieldAlert, Sparkles } from "./icons";
 import { cx, Switch } from "./ui";
 
-export interface AiFeature {
+interface AiFeature {
   key: keyof MailboxAiSettings;
   title: string;
   icon: ComponentType<{ className?: string }>;
@@ -15,7 +15,7 @@ export interface AiFeature {
   summary: string;
 }
 
-export const AI_FEATURES: AiFeature[] = [
+const AI_FEATURES: AiFeature[] = [
   {
     key: "spam_filter",
     title: "Spam and phishing filter",

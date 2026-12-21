@@ -65,17 +65,20 @@ async function signingKey(team: string, kid: string): Promise<CryptoKey | null> 
 
 const decoder = new TextDecoder();
 
-export interface AccessIdentity {
+interface AccessIdentity {
   email: string;
 }
 
-export async function verifyAccessToken(token: string, teamDomain: string, audience: string): Promise<AccessIdentity> {
-  const team = normalizeTeamDomain(teamDomain);
+type TokenHeader = { alg?: unknown; kid?: unknown };
+type TokenPayload = { iss?: unknown; aud?: unknown; exp?: unknown; nbf?: unknown; email?: unknown };
+
+/** Decodes a token's three base64url parts, the first two of which must be JSON objects. */
+function decodeToken(token: string): { header: TokenHeader; payload: TokenPayload; signature: Uint8Array; signed: string } {
   const parts = token.split(".");
   if (parts.length !== 3) throw unauthorized("Malformed Access token.");
   const [h, p, s] = parts as [string, string, string];
-  let header: { alg?: unknown; kid?: unknown };
-  let payload: { iss?: unknown; aud?: unknown; exp?: unknown; nbf?: unknown; email?: unknown };
+  let header: TokenHeader;
+  let payload: TokenPayload;
   let signature: Uint8Array;
   try {
     header = JSON.parse(decoder.decode(base64UrlDecode(h)));
@@ -87,13 +90,11 @@ export async function verifyAccessToken(token: string, teamDomain: string, audie
   // Valid JSON such as `null` or `1` is not a token either.
   const isObject = (v: unknown) => typeof v === "object" && v !== null && !Array.isArray(v);
   if (!isObject(header) || !isObject(payload)) throw unauthorized("Malformed Access token.");
-  if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) {
-    throw unauthorized("Unexpected Access token algorithm.");
-  }
-  const key = await signingKey(team, header.kid);
-  if (!key) throw unauthorized("Unknown Access signing key.");
-  const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, signature, new TextEncoder().encode(`${h}.${p}`));
-  if (!valid) throw unauthorized("Invalid Access token signature.");
+  return { header, payload, signature, signed: `${h}.${p}` };
+}
+
+/** Checks a signed token's claims: the team's issuer, this application's audience, the time, and an email address. */
+function checkClaims(payload: TokenPayload, team: string, audience: string): AccessIdentity {
   const now = Math.floor(Date.now() / 1000);
   if (payload.iss !== `https://${team}`) throw unauthorized("Access token issuer does not match.");
   const auds = Array.isArray(payload.aud) ? payload.aud : [payload.aud];
@@ -102,6 +103,19 @@ export async function verifyAccessToken(token: string, teamDomain: string, audie
   if (typeof payload.nbf === "number" && payload.nbf > now + CLOCK_SKEW) throw unauthorized("Access token not yet valid.");
   if (typeof payload.email !== "string" || !payload.email) throw unauthorized("The Access identity has no email address.");
   return { email: payload.email.toLowerCase() };
+}
+
+export async function verifyAccessToken(token: string, teamDomain: string, audience: string): Promise<AccessIdentity> {
+  const team = normalizeTeamDomain(teamDomain);
+  const { header, payload, signature, signed } = decodeToken(token);
+  if (header.alg !== "RS256" || typeof header.kid !== "string" || !header.kid) {
+    throw unauthorized("Unexpected Access token algorithm.");
+  }
+  const key = await signingKey(team, header.kid);
+  if (!key) throw unauthorized("Unknown Access signing key.");
+  const valid = await crypto.subtle.verify("RSASSA-PKCS1-v1_5", key, signature, new TextEncoder().encode(signed));
+  if (!valid) throw unauthorized("Invalid Access token signature.");
+  return checkClaims(payload, team, audience);
 }
 
 /** Reads and verifies the Access identity of a request to the web hostname. */

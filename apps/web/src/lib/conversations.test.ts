@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { MessageSummary } from "@flaremail/api";
-import { lookAtOpen, readOnOpen, rowIdsInFolder } from "./conversations";
+import { listCounts, lookAtOpen, readOnOpen, rowIdsInFolder } from "./conversations";
 
 const INBOX = 1;
 const SENT = 2;
@@ -88,5 +88,16 @@ describe("lookAtOpen", () => {
   it("starts again for another message", () => {
     const opened = lookAtOpen({ ids: new Set() }, read("m1"), [unread("m2")], fresh);
     expect(lookAtOpen(opened.looked, unread("m2"), [], fresh).read).toEqual(["m2"]);
+  });
+});
+
+describe("listCounts", () => {
+  it("counts conversations where the server does", () => {
+    expect(listCounts({ total: 9, unseen: 4, threads: { total: 5, unseen: 2 } })).toEqual({ total: 5, unseen: 2 });
+  });
+
+  it("falls back to the message counts, or none before they load", () => {
+    expect(listCounts({ total: 9, unseen: 4 })).toEqual({ total: 9, unseen: 4 });
+    expect(listCounts(undefined)).toEqual({ total: 0, unseen: 0 });
   });
 });

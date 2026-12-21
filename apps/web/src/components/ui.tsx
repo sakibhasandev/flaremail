@@ -238,7 +238,7 @@ export function Field({
   );
 }
 
-export interface SelectItem<T extends string> {
+interface SelectItem<T extends string> {
   value: T;
   label: ReactNode;
 }
@@ -364,7 +364,7 @@ export function Switch({ className, ...rest }: Omit<BaseSwitch.Root.Props, "clas
   );
 }
 
-export interface CheckboxOption<T extends string> {
+interface CheckboxOption<T extends string> {
   value: T;
   label: ReactNode;
   hint?: ReactNode;
@@ -597,7 +597,7 @@ export function Dialog({
   );
 }
 
-export interface ConfirmOptions {
+interface ConfirmOptions {
   title: string;
   description?: ReactNode;
   /** The confirming button's text. */
@@ -1013,27 +1013,4 @@ export function Collapse({ open, id, className, children }: { open: boolean; id?
       </Collapsible.Panel>
     </Collapsible.Root>
   );
-}
-
-export function Table({ head, children }: { head: ReactNode[]; children: ReactNode }) {
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full text-sm">
-        <thead>
-          <tr className="border-b border-line text-left text-xs font-medium tracking-wide text-muted uppercase">
-            {head.map((h, i) => (
-              <th key={i} className="px-4 py-2.5 font-medium">
-                {h}
-              </th>
-            ))}
-          </tr>
-        </thead>
-        <tbody className="divide-y divide-line">{children}</tbody>
-      </table>
-    </div>
-  );
-}
-
-export function Td({ children, className }: { children?: ReactNode; className?: string }) {
-  return <td className={cx("px-4 py-3 align-top", className)}>{children}</td>;
 }

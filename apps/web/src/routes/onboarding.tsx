@@ -8,10 +8,10 @@
 // chosen background, and each page on a solid pane beside it, so the Theme
 // page shows the inbox as it will look.
 
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ComponentType, type ReactNode } from "react";
 import { createFileRoute, redirect, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import type { DeploymentDefaults, OnboardingSetup, OnboardingStatus } from "@flaremail/api";
+import type { DeploymentDefaults, OnboardingSetup, OnboardingStatus, ProxySettings } from "@flaremail/api";
 import {
   AlertTriangle,
   ArrowLeft,
@@ -46,6 +46,7 @@ import {
   SignInStep,
   signInReady,
   StepHeader,
+  type StepProps,
   suggestMailServer,
   suggestTeam,
   ThemeStep,
@@ -252,6 +253,63 @@ function themeName(d: DeploymentDefaults): string {
   return d.theme === "dark" ? "Dark" : "Light";
 }
 
+/** Each step's page, but Set up's, which is `SetUp`. */
+const STEP_PAGES: Partial<Record<StepId, ComponentType<StepProps>>> = {
+  domain: DomainStep,
+  you: YouStep,
+  people: PeopleStep,
+  defaults: DefaultsStep,
+  theme: ThemeStep,
+  "sign-in": SignInStep,
+  "mail-apps": MailAppsStep,
+};
+
+/** What was chosen on each step, under its name in the list. */
+function chosenOn(plan: Plan, setup: OnboardingSetup, proxy: ProxySettings | undefined): Partial<Record<StepId, string | null>> {
+  return {
+    domain: plan.domain,
+    you: plan.ownerLocal && plan.domain ? `${plan.ownerLocal}@${plan.domain}` : null,
+    people: plan.people.length === 0 ? "Just you" : plan.people.length === 1 ? "1 person" : `${plan.people.length} people`,
+    theme: themeName(plan.defaults),
+    "sign-in": setup.sign_in.from_vars ? setup.sign_in.web_hostname : plan.webHostname,
+    "mail-apps": proxy ? (proxy.hostname ?? "Later") : null,
+  };
+}
+
+/** Whether a step's main button skips it: People with nobody added, and Mail apps without a mail server. */
+function skipsStep(stepId: StepId, plan: Plan, proxy: ProxySettings | undefined): boolean {
+  return (stepId === "people" && plan.people.length === 0) || (stepId === "mail-apps" && !proxy?.hostname);
+}
+
+/** Which way the step at `index` is sliding in, while it does: the next from the right, the one before from the left (index.css). */
+function useStepEntering(index: number): "forward" | "back" | undefined {
+  const [entering, setEntering] = useState<{ index: number; direction: "forward" | "back" } | null>({ index, direction: "forward" });
+  const [lastIndex, setLastIndex] = useState(index);
+  if (lastIndex !== index) {
+    setLastIndex(index);
+    setEntering({ index, direction: index > lastIndex ? "forward" : "back" });
+  }
+  useEffect(() => {
+    if (!entering) return;
+    const timer = setTimeout(() => setEntering(null), 450);
+    return () => clearTimeout(timer);
+  }, [entering]);
+  return entering?.direction;
+}
+
+/** The pane the steps show in. A new step starts at its top, with its title focused for screen readers. */
+function useStepFocus(stepId: StepId) {
+  const pane = useRef<HTMLDivElement>(null);
+  const shown = useRef(stepId);
+  useEffect(() => {
+    if (shown.current === stepId) return;
+    shown.current = stepId;
+    pane.current?.scrollTo({ top: 0 });
+    pane.current?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
+  }, [stepId]);
+  return pane;
+}
+
 function Wizard({ setup, onFinished }: { setup: OnboardingSetup; onFinished: (url: string) => void }) {
   const { step: stepParam } = Route.useSearch();
   const navigate = useNavigate({ from: Route.fullPath });
@@ -282,28 +340,8 @@ function Wizard({ setup, onFinished }: { setup: OnboardingSetup; onFinished: (ur
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // A step slides in from the side it is on: the next from the right, the one before from the left (index.css).
-  const [entering, setEntering] = useState<{ index: number; direction: "forward" | "back" } | null>({ index, direction: "forward" });
-  const [lastIndex, setLastIndex] = useState(index);
-  if (lastIndex !== index) {
-    setLastIndex(index);
-    setEntering({ index, direction: index > lastIndex ? "forward" : "back" });
-  }
-  useEffect(() => {
-    if (!entering) return;
-    const timer = setTimeout(() => setEntering(null), 450);
-    return () => clearTimeout(timer);
-  }, [entering]);
-
-  // A new step starts at its top, with its title focused for screen readers.
-  const pane = useRef<HTMLDivElement>(null);
-  const shown = useRef(step.id);
-  useEffect(() => {
-    if (shown.current === step.id) return;
-    shown.current = step.id;
-    pane.current?.scrollTo({ top: 0 });
-    pane.current?.querySelector<HTMLElement>("h1")?.focus({ preventScroll: true });
-  }, [step.id]);
+  const entering = useStepEntering(index);
+  const pane = useStepFocus(step.id);
 
   // Each step's own check, for whether Continue is allowed and how the step list marks it.
   const domainCheck = useQuery(domainCheckQuery(plan.domain.trim().toLowerCase()));
@@ -341,18 +379,11 @@ function Wizard({ setup, onFinished }: { setup: OnboardingSetup; onFinished: (ur
     if (i === plan.reached) return "next";
     return ready[STEPS[i]!.id] ? "done" : "attention";
   };
-  // What was chosen on each step, under its name in the list.
-  const chosen: Partial<Record<StepId, string | null>> = {
-    domain: plan.domain,
-    you: plan.ownerLocal && plan.domain ? `${plan.ownerLocal}@${plan.domain}` : null,
-    people: plan.people.length === 0 ? "Just you" : plan.people.length === 1 ? "1 person" : `${plan.people.length} people`,
-    theme: themeName(plan.defaults),
-    "sign-in": setup.sign_in.from_vars ? setup.sign_in.web_hostname : plan.webHostname,
-    "mail-apps": mailServer.data ? (mailServer.data.hostname ?? "Later") : null,
-  };
+  const chosen = chosenOn(plan, setup, mailServer.data);
 
   const props = { plan, update, setup };
-  const skip = (step.id === "people" && plan.people.length === 0) || (step.id === "mail-apps" && !mailServer.data?.hostname);
+  const Page = STEP_PAGES[step.id];
+  const skip = skipsStep(step.id, plan, mailServer.data);
   return (
     <div className="app-backdrop flex h-full">
       <aside className="app-chrome hidden w-72 shrink-0 flex-col md:flex">
@@ -399,19 +430,13 @@ function Wizard({ setup, onFinished }: { setup: OnboardingSetup; onFinished: (ur
         <div className="app-pane flex min-h-0 flex-1 md:overflow-hidden md:rounded-2xl md:bg-surface">
           <div ref={pane} className="pane-solid scroll-pane flex-1 bg-surface">
             <div
-              data-entering={entering?.direction}
+              data-entering={entering}
               className="step-enter mx-auto flex min-h-full w-full max-w-2xl flex-col px-4 pt-6 sm:px-8 sm:pt-12"
             >
               <p className="mb-2 hidden text-[13px] font-medium text-accent md:block">
                 Step {index + 1} of {STEPS.length}
               </p>
-              {step.id === "domain" && <DomainStep {...props} />}
-              {step.id === "you" && <YouStep {...props} />}
-              {step.id === "people" && <PeopleStep {...props} />}
-              {step.id === "defaults" && <DefaultsStep {...props} />}
-              {step.id === "theme" && <ThemeStep {...props} />}
-              {step.id === "sign-in" && <SignInStep {...props} />}
-              {step.id === "mail-apps" && <MailAppsStep {...props} />}
+              {Page && <Page {...props} />}
               {step.id === "setup" ? (
                 <SetUp
                   plan={plan}
@@ -475,30 +500,42 @@ function StepLink({
           current ? "bg-selected" : mark === "locked" ? "cursor-default" : "hover:bg-hover",
         )}
       >
-        <span
-          className={cx(
-            "grid size-6 shrink-0 place-items-center rounded-full text-xs font-medium transition-[color,background-color,border-color] duration-200 ease-smooth",
-            mark === "done" && "bg-accent text-accent-fg",
-            current && "border-2 border-accent bg-bg text-accent",
-            mark === "attention" && "border border-warn bg-bg text-warn",
-            mark === "next" && "border border-line-strong bg-bg",
-            mark === "locked" && "border border-line-strong/60 bg-bg text-faint",
-          )}
-        >
-          {mark === "done" ? (
-            <Check className="size-3.5 animate-pop-in" aria-label="Done" />
-          ) : mark === "attention" ? (
-            <AlertTriangle className="size-3.5 animate-pop-in" aria-label="Needs a look" />
-          ) : (
-            number
-          )}
-        </span>
+        <StepCircle mark={mark} number={number} />
         <span className="flex min-w-0 flex-1 flex-col pt-0.5">
           <span className={cx("leading-5", current && "font-medium", mark === "locked" && "text-faint")}>{title}</span>
           {sub && <span className={cx("animate-drop-in truncate text-xs leading-4", mark === "attention" ? "text-warn" : "text-muted")}>{sub}</span>}
         </span>
       </button>
     </li>
+  );
+}
+
+/** The circle's colours for each mark. */
+const CIRCLE_CLASSES: Record<Mark, string> = {
+  done: "bg-accent text-accent-fg",
+  current: "border-2 border-accent bg-bg text-accent",
+  attention: "border border-warn bg-bg text-warn",
+  next: "border border-line-strong bg-bg",
+  locked: "border border-line-strong/60 bg-bg text-faint",
+};
+
+/** A step's circle in the sidebar: a check once done, a warning when it needs a look, otherwise its number. */
+function StepCircle({ mark, number }: { mark: Mark; number: number }) {
+  return (
+    <span
+      className={cx(
+        "grid size-6 shrink-0 place-items-center rounded-full text-xs font-medium transition-[color,background-color,border-color] duration-200 ease-smooth",
+        CIRCLE_CLASSES[mark],
+      )}
+    >
+      {mark === "done" ? (
+        <Check className="size-3.5 animate-pop-in" aria-label="Done" />
+      ) : mark === "attention" ? (
+        <AlertTriangle className="size-3.5 animate-pop-in" aria-label="Needs a look" />
+      ) : (
+        number
+      )}
+    </span>
   );
 }
 

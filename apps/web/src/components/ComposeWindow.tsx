@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ComposeSearch } from "../lib/composeWindow";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { FileText, Paperclip, Maximize2, Minimize2, Minus, Type, Link2, ImagePlus, Smile, PenLine, Sparkles, Trash2, X } from "./icons";
-import type { AppendResult, AssistAction, AssistResult, Mailbox, SaveDraftRequest, SendRequest, SendResult } from "@flaremail/api";
+import type { AppendResult, AssistAction, AssistResult, Mailbox, MessageDetail, SaveDraftRequest, SendRequest, SendResult } from "@flaremail/api";
 import { MAX_RECIPIENTS } from "@flaremail/api";
 import { api, errorMessage } from "../lib/api";
 import { aiSettingsQuery, keys, mbPath, meQuery, messageQuery } from "../lib/queries";
@@ -34,8 +34,7 @@ export function ComposeWindow({ mailboxId, search, leave }: { mailboxId: string;
   const { data: me } = useSuspenseQuery(meQuery);
   const mailbox = me.mailboxes.find((m) => m.id === mailboxId)!;
   const sourceId = search.reply ?? search.forward ?? search.draft;
-  // A suggested reply starts the form again with its text.
-  const formKey = `${sourceId ?? "new"}:${search.reply ? "r" : search.forward ? "f" : search.draft ? "d" : "n"}${search.reply && search.text ? `:${search.text}` : ""}`;
+  const formKey = formKeyOf(search, sourceId);
   // The form starts once per source and mode. Saving a reopened draft replaces it and
   // deletes the old one, so later reads of the source fail or are stale and must not
   // reset the form; the source is not read again once the form has started.
@@ -52,19 +51,7 @@ export function ComposeWindow({ mailboxId, search, leave }: { mailboxId: string;
       return;
     }
     let cancelled = false;
-    const build = async (): Promise<ComposeState> => {
-      if (sourceId === undefined) {
-        const s = emptyState(mailbox);
-        if (search.to) s.to = search.to;
-        return s;
-      }
-      const m = source.data!;
-      const base = `${mbPath(mailboxId)}/messages/${m.id}`;
-      if (search.reply !== undefined) return replyState(m, mailbox, Boolean(search.all), search.text);
-      if (search.forward !== undefined) return forwardState(m, mailbox, await fetchAttachments(base, m.attachments));
-      return draftState(m, mailbox, await fetchAttachments(base, m.attachments));
-    };
-    build().then(
+    startState(mailboxId, mailbox, search, sourceId === undefined ? undefined : source.data!).then(
       (state) => !cancelled && setBuilt({ key: formKey, state }),
       (error: unknown) => !cancelled && setFailed({ key: formKey, error }),
     );
@@ -95,9 +82,36 @@ export function ComposeWindow({ mailboxId, search, leave }: { mailboxId: string;
       leave={leave}
       draftId={search.draft}
       startsWithText={search.reply !== undefined && Boolean(search.text)}
-      title={search.reply !== undefined ? "Reply" : search.forward !== undefined ? "Forward" : search.draft !== undefined ? "Draft" : "New message"}
+      title={composeTitle(search)}
     />
   );
+}
+
+/** Stands for the form's source and mode. A suggested reply starts the form again with its text. */
+function formKeyOf(search: ComposeSearch, sourceId: string | undefined) {
+  const mode = search.reply ? "r" : search.forward ? "f" : search.draft ? "d" : "n";
+  return `${sourceId ?? "new"}:${mode}${search.reply && search.text ? `:${search.text}` : ""}`;
+}
+
+/** The form's first state: a new message, or one built from the message replied to, forwarded or reopened as a draft. */
+async function startState(mailboxId: string, mailbox: Mailbox, search: ComposeSearch, m: MessageDetail | undefined): Promise<ComposeState> {
+  if (m === undefined) {
+    const s = emptyState(mailbox);
+    if (search.to) s.to = search.to;
+    return s;
+  }
+  const base = `${mbPath(mailboxId)}/messages/${m.id}`;
+  if (search.reply !== undefined) return replyState(m, mailbox, Boolean(search.all), search.text);
+  if (search.forward !== undefined) return forwardState(m, mailbox, await fetchAttachments(base, m.attachments));
+  return draftState(m, mailbox, await fetchAttachments(base, m.attachments));
+}
+
+/** The window's title, for what the form was opened to write. */
+function composeTitle(search: ComposeSearch) {
+  if (search.reply !== undefined) return "Reply";
+  if (search.forward !== undefined) return "Forward";
+  if (search.draft !== undefined) return "Draft";
+  return "New message";
 }
 
 /** The parts of a draft or send request that come from the form. */
@@ -149,7 +163,7 @@ function ComposeForm({
   const [showBcc, setShowBcc] = useState(Boolean(initial.bcc));
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [draftStatus, setDraftStatus] = useState<"idle" | "saving" | "saved" | "error">(initialDraftId ? "saved" : "idle");
+  const [draftStatus, setDraftStatus] = useState<DraftStatus>(initialDraftId ? "saved" : "idle");
   const draftId = useRef<string | undefined>(initialDraftId);
   const dirty = useRef(false);
   const saving = useRef<Promise<void> | null>(null);
@@ -163,7 +177,7 @@ function ComposeForm({
   const toast = useToast();
   const confirm = useConfirm();
   // Docked and minimized, the window sits over the page without blocking it; expanded, it is modal.
-  const [mode, setMode] = useState<"dock" | "expanded" | "min">("dock");
+  const [mode, setMode] = useState<WindowMode>("dock");
   const emojiPopup = useRef<HTMLDivElement>(null);
   const [formatting, setFormatting] = useState(true);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
@@ -414,19 +428,15 @@ function ComposeForm({
       }}
     >
       <PopupTheme.Provider value="theme-light">
-      <div data-compose-header className="flex h-10 shrink-0 items-center gap-0.5 bg-subtle px-3">
-        <Dialog.Title render={<h1 />} className="min-w-0 flex-1 truncate pl-1 font-semibold">
-          {mode === "min" ? <PlainButton className="w-full truncate text-left" onClick={() => setMode("dock")}>{state.subject || title}</PlainButton> : title}
-        </Dialog.Title>
-        <span className="text-xs text-muted" aria-live="polite">
-          {draftStatus === "saving" ? "Saving draft…" : draftStatus === "saved" ? "Draft saved" : draftStatus === "error" ? "Draft not saved" : ""}
-        </span>
-        <IconButton label={mode === "min" ? "Restore" : "Minimize"} onClick={() => setMode(mode === "min" ? "dock" : "min")}><Minus className="size-4" /></IconButton>
-        <IconButton label={mode === "expanded" ? "Dock" : "Expand"} onClick={() => setMode(mode === "expanded" ? "dock" : "expanded")}>{mode === "expanded" ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}</IconButton>
-        <IconButton label="Close" disabled={sending} onClick={() => void saveDraft().then(() => { if (!dirty.current) leave(); else setMode("dock"); })}>
-          <X className="size-4" />
-        </IconButton>
-      </div>
+      <ComposeHeader
+        title={title}
+        subject={state.subject}
+        draftStatus={draftStatus}
+        mode={mode}
+        setMode={setMode}
+        sending={sending}
+        onClose={() => void saveDraft().then(() => { if (!dirty.current) leave(); else setMode("dock"); })}
+      />
       <div className="scroll-pane flex min-h-0 flex-1 flex-col">
         {mailbox.addresses.length > 1 && <div className={row}>
           <span className={label}>From</span>
@@ -451,40 +461,17 @@ function ComposeForm({
         </div>
         <RichTextEditor imagePreview={quoteImage} toolbar={formatting ? toolbar : null} ref={editorRef} initialHtml={initial.html} onChange={(html) => set("html", html)} onFiles={(files) => void addFiles(files)} />
         {state.quote && (
-          <Collapsible.Root open={showQuote} onOpenChange={setShowQuote} className="px-4 pb-3">
-            <div className="flex items-center gap-2">
-              <Tip label={showQuote ? "Hide quoted text" : "Show quoted text"}>
-                <Collapsible.Trigger
-                  className="rounded bg-subtle px-2 py-0.5 text-xs font-medium text-muted hover:bg-hover"
-                  aria-label={showQuote ? "Hide quoted text" : "Show quoted text"}
-                >
-                  •••
-                </Collapsible.Trigger>
-              </Tip>
-              {showQuote && (
-                <PlainButton className="text-xs text-muted hover:text-fg" onClick={() => set("quote", null)}>
-                  {initial.forwarded ? "Remove forwarded message" : "Remove quoted text"}
-                </PlainButton>
-              )}
-            </div>
-            <Collapsible.Panel className="mt-2 rounded-md border border-line p-2">
-              <HtmlBody html={state.quote} allowRemote={false} cidUrl={quoteImage} foldQuote={false} />
-            </Collapsible.Panel>
-          </Collapsible.Root>
+          <QuotedText
+            quote={state.quote}
+            forwarded={Boolean(initial.forwarded)}
+            open={showQuote}
+            setOpen={setShowQuote}
+            image={quoteImage}
+            onRemove={() => set("quote", null)}
+          />
         )}
         {state.attachments.some((a) => !isShownInline(a)) && (
-          <div className="flex flex-wrap gap-2 px-4 pb-3">
-            {state.attachments.filter((a) => !isShownInline(a)).map((a) => (
-              <span key={a.key} className="flex items-center gap-2 rounded-md border border-line py-1 pr-1 pl-2 text-[13px]">
-                <FileText className="size-4 text-muted" />
-                <span className="max-w-48 truncate">{a.filename}</span>
-                <span className="text-xs text-muted">{formatBytes(a.size)}</span>
-                <IconButton label={`Remove ${a.filename}`} className="size-6" onClick={() => removeAttachment(a)}>
-                  <X className="size-3.5" />
-                </IconButton>
-              </span>
-            ))}
-          </div>
+          <AttachmentList attachments={state.attachments.filter((a) => !isShownInline(a))} onRemove={removeAttachment} />
         )}
       </div>
       {error && (
@@ -548,22 +535,7 @@ function ComposeForm({
         <input type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden ref={photoRef} onChange={(e) => { if (e.target.files) void addFiles(e.target.files, true); e.target.value = ""; }} />
         <IconButton label="Insert photos" onClick={() => photoRef.current?.click()}><ImagePlus className="size-4" /></IconButton>
         <IconButton label="Insert signature" onMouseDown={(e) => e.preventDefault()} onClick={() => editorRef.current?.insertText(`\n—\n${mailbox.display_name}\n${state.from}`)}><PenLine className="size-4" /></IconButton>
-        {ai.data?.writing_help && (
-          <Menu
-            side="top"
-            trigger={
-              <IconButton label={assisting ? "Writing…" : "Help me write"} disabled={assisting !== null} render={<MenuTrigger />}>
-                {assisting ? <Spinner className="text-accent" /> : <Sparkles className="size-4" />}
-              </IconButton>
-            }
-          >
-            {ASSIST_MENU.map(([action, label]) => (
-              <MenuItem key={action} onClick={() => void assist(action)}>
-                {label}
-              </MenuItem>
-            ))}
-          </Menu>
-        )}
+        {ai.data?.writing_help && <HelpMeWrite assisting={assisting} onAssist={(action) => void assist(action)} />}
         <div className="flex-1" />
         <IconButton
           label="Discard"
@@ -585,6 +557,127 @@ function ComposeForm({
     </Dialog.Popup>
     </Dialog.Portal>
     </Dialog.Root>
+  );
+}
+
+type DraftStatus = "idle" | "saving" | "saved" | "error";
+
+const DRAFT_STATUS: Record<DraftStatus, string> = { idle: "", saving: "Saving draft…", saved: "Draft saved", error: "Draft not saved" };
+
+type WindowMode = "dock" | "expanded" | "min";
+
+/** The window's title bar: its title, whether the draft is saved, and minimize, expand and close. Minimized, the title restores it. */
+function ComposeHeader({
+  title,
+  subject,
+  draftStatus,
+  mode,
+  setMode,
+  sending,
+  onClose,
+}: {
+  title: string;
+  subject: string;
+  draftStatus: DraftStatus;
+  mode: WindowMode;
+  setMode: (mode: WindowMode) => void;
+  sending: boolean;
+  onClose: () => void;
+}) {
+  const expanded = mode === "expanded";
+  return (
+    <div data-compose-header className="flex h-10 shrink-0 items-center gap-0.5 bg-subtle px-3">
+      <Dialog.Title render={<h1 />} className="min-w-0 flex-1 truncate pl-1 font-semibold">
+        {mode === "min" ? <PlainButton className="w-full truncate text-left" onClick={() => setMode("dock")}>{subject || title}</PlainButton> : title}
+      </Dialog.Title>
+      <span className="text-xs text-muted" aria-live="polite">
+        {DRAFT_STATUS[draftStatus]}
+      </span>
+      <IconButton label={mode === "min" ? "Restore" : "Minimize"} onClick={() => setMode(mode === "min" ? "dock" : "min")}><Minus className="size-4" /></IconButton>
+      <IconButton label={expanded ? "Dock" : "Expand"} onClick={() => setMode(expanded ? "dock" : "expanded")}>{expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}</IconButton>
+      <IconButton label="Close" disabled={sending} onClick={onClose}>
+        <X className="size-4" />
+      </IconButton>
+    </div>
+  );
+}
+
+/** The quoted original under a reply or forward, folded away behind a button, with a way to remove it. */
+function QuotedText({
+  quote,
+  forwarded,
+  open,
+  setOpen,
+  image,
+  onRemove,
+}: {
+  quote: string;
+  forwarded: boolean;
+  open: boolean;
+  setOpen: (open: boolean) => void;
+  image: (cid: string) => string | null;
+  onRemove: () => void;
+}) {
+  const toggleLabel = open ? "Hide quoted text" : "Show quoted text";
+  return (
+    <Collapsible.Root open={open} onOpenChange={setOpen} className="px-4 pb-3">
+      <div className="flex items-center gap-2">
+        <Tip label={toggleLabel}>
+          <Collapsible.Trigger
+            className="rounded bg-subtle px-2 py-0.5 text-xs font-medium text-muted hover:bg-hover"
+            aria-label={toggleLabel}
+          >
+            •••
+          </Collapsible.Trigger>
+        </Tip>
+        {open && (
+          <PlainButton className="text-xs text-muted hover:text-fg" onClick={onRemove}>
+            {forwarded ? "Remove forwarded message" : "Remove quoted text"}
+          </PlainButton>
+        )}
+      </div>
+      <Collapsible.Panel className="mt-2 rounded-md border border-line p-2">
+        <HtmlBody html={quote} allowRemote={false} cidUrl={image} foldQuote={false} />
+      </Collapsible.Panel>
+    </Collapsible.Root>
+  );
+}
+
+/** The attachments under the message, each with its size and a button to remove it. */
+function AttachmentList({ attachments, onRemove }: { attachments: ComposeAttachment[]; onRemove: (a: ComposeAttachment) => void }) {
+  return (
+    <div className="flex flex-wrap gap-2 px-4 pb-3">
+      {attachments.map((a) => (
+        <span key={a.key} className="flex items-center gap-2 rounded-md border border-line py-1 pr-1 pl-2 text-[13px]">
+          <FileText className="size-4 text-muted" />
+          <span className="max-w-48 truncate">{a.filename}</span>
+          <span className="text-xs text-muted">{formatBytes(a.size)}</span>
+          <IconButton label={`Remove ${a.filename}`} className="size-6" onClick={() => onRemove(a)}>
+            <X className="size-3.5" />
+          </IconButton>
+        </span>
+      ))}
+    </div>
+  );
+}
+
+/** Help me write's menu, and its spinner while the writing model works. */
+function HelpMeWrite({ assisting, onAssist }: { assisting: AssistAction | null; onAssist: (action: AssistAction) => void }) {
+  return (
+    <Menu
+      side="top"
+      trigger={
+        <IconButton label={assisting ? "Writing…" : "Help me write"} disabled={assisting !== null} render={<MenuTrigger />}>
+          {assisting ? <Spinner className="text-accent" /> : <Sparkles className="size-4" />}
+        </IconButton>
+      }
+    >
+      {ASSIST_MENU.map(([action, label]) => (
+        <MenuItem key={action} onClick={() => onAssist(action)}>
+          {label}
+        </MenuItem>
+      ))}
+    </Menu>
   );
 }
 

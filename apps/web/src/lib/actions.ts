@@ -6,6 +6,7 @@ import type { BatchItem, BatchRequest, BatchResult, Category, FlagChange, Folder
 import { api } from "./api";
 import { keys, mbPath, type ListParams } from "./queries";
 import { rowIds } from "./conversations";
+import { folderPathLabel } from "./format";
 import { useToast } from "../components/ui";
 import { CATEGORY_META } from "../components/categories";
 
@@ -111,7 +112,22 @@ export interface BatchVars {
   category?: Category | "primary";
 }
 
-export function useBatch(mb: string) {
+/** Shows a batch's change in the cached lists and messages at once, before the server answers. */
+export function showBatch(qc: QueryClient, mb: string, v: BatchVars) {
+  const ids = new Set(v.ids);
+  if (v.action === "flags" && v.flags) {
+    mapLists(qc, mb, (m) => flagRow(m, ids, v.flags!));
+    for (const id of v.ids) {
+      qc.setQueryData<MessageDetail>(keys.message(mb, id), (d) => (d ? { ...d, flags: applyFlags(d.flags, v.flags!) } : d));
+    }
+  } else if (v.action === "move" || v.action === "delete") {
+    mapLists(qc, mb, (m) => removeFromRow(m, ids));
+  } else if (v.action === "categorize" && v.category) {
+    recategorize(qc, mb, ids, v.category);
+  }
+}
+
+function useBatch(mb: string) {
   const qc = useQueryClient();
   const toast = useToast();
   return useMutation({
@@ -121,17 +137,7 @@ export function useBatch(mb: string) {
     },
     onMutate: async (v) => {
       const snap = await snapshot(qc, mb);
-      const ids = new Set(v.ids);
-      if (v.action === "flags" && v.flags) {
-        mapLists(qc, mb, (m) => flagRow(m, ids, v.flags!));
-        for (const id of v.ids) {
-          qc.setQueryData<MessageDetail>(keys.message(mb, id), (d) => (d ? { ...d, flags: applyFlags(d.flags, v.flags!) } : d));
-        }
-      } else if (v.action === "move" || v.action === "delete") {
-        mapLists(qc, mb, (m) => removeFromRow(m, ids));
-      } else if (v.action === "categorize" && v.category) {
-        recategorize(qc, mb, ids, v.category);
-      }
+      showBatch(qc, mb, v);
       return snap;
     },
     onError: (err, _v, snap) => {
@@ -158,6 +164,16 @@ export function undoMoves(items: Pick<BatchItem, "id" | "folder_id" | "new_id">[
   return back;
 }
 
+/** Where Undo puts messages moved to another inbox tab: each back in its own tab. Those that were in `to` already stay. */
+export function undoCategories(items: Pick<BatchItem, "id" | "previous_category">[], to: Category | "primary"): Map<Category | "primary", string[]> {
+  const back = new Map<Category | "primary", string[]>();
+  for (const item of items) {
+    const prev = item.previous_category ?? "primary";
+    if (prev !== to) back.set(prev, [...(back.get(prev) ?? []), item.id]);
+  }
+  return back;
+}
+
 export type MessageActions = ReturnType<typeof useMessageActions>;
 
 /** Convenience wrappers over `useBatch` that speak in terms of folders and flags. */
@@ -173,7 +189,7 @@ export function useMessageActions(mb: string, folders: Folder[] | undefined) {
         const label = ids.length === 1 ? "Message" : `${ids.length} messages`;
         const back = undoMoves(res.items, to.id);
         toast.info(
-          `${label} moved to ${to.role ? to.role[0]!.toUpperCase() + to.role.slice(1) : to.name}.`,
+          `${label} moved to ${folderPathLabel(to)}.`,
           back.size
             ? { label: "Undo", run: () => back.forEach((group, folderId) => batch.mutate({ ids: group, action: "move", toFolderId: folderId })) }
             : undefined,
@@ -186,12 +202,7 @@ export function useMessageActions(mb: string, folders: Folder[] | undefined) {
   const categorize = (ids: string[], to: Category | "primary") =>
     batch.mutateAsync({ ids, action: "categorize", category: to }).then((res) => {
       const label = ids.length === 1 ? "Message" : `${ids.length} messages`;
-      // Undo puts each back in its own tab.
-      const back = new Map<Category | "primary", string[]>();
-      for (const item of res.items) {
-        const prev = item.previous_category ?? "primary";
-        if (prev !== to) back.set(prev, [...(back.get(prev) ?? []), item.id]);
-      }
+      const back = undoCategories(res.items, to);
       toast.info(
         `${label} moved to ${CATEGORY_META[to].label}.`,
         back.size ? { label: "Undo", run: () => back.forEach((group, category) => batch.mutate({ ids: group, action: "categorize", category })) } : undefined,

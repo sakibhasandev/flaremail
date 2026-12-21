@@ -33,7 +33,7 @@ import { ASSISTANT } from "./models";
 import { readerLine, type Reader } from "./write";
 
 /** The tools the model may call: the MCP server's that only read. */
-export const ASSISTANT_TOOLS: readonly AssistantTool[] = ["search_messages", "list_messages", "get_message", "get_thread", "list_folders"];
+const ASSISTANT_TOOLS: readonly AssistantTool[] = ["search_messages", "list_messages", "get_message", "get_thread", "list_folders"];
 
 /** Model calls in one answer: up to five rounds of tools, then the answer. */
 export const MAX_STEPS = 6;
@@ -49,7 +49,7 @@ const STEP_SOURCES = 50;
 export const ASSISTANT_TEXT_LIMITS = { message: 8_000, threadMessage: 2_500, threadMessages: 12 };
 
 /** The model's instructions. `meaning`: whether search by meaning is on for the mailbox. */
-export function assistantInstructions(meaning: boolean): string {
+function assistantInstructions(meaning: boolean): string {
   return [
     'You answer questions about the mailbox of the person you are talking to, called "you" below, by searching and reading its mail with your tools.',
     "",
@@ -81,7 +81,7 @@ export function assistantInstructions(meaning: boolean): string {
  * section 6, question 7). Like every other model call flaremail makes, these go to Workers AI
  * directly.
  */
-export function withoutGateway(ai: Ai): Ai {
+function withoutGateway(ai: Ai): Ai {
   const run = (ai as unknown as { run(m: string, i: unknown, o?: object): Promise<unknown> }).run.bind(ai);
   const binding = {
     run(model: string, input: unknown, options?: Record<string, unknown>) {
@@ -107,7 +107,7 @@ export const LOOK_FIRST = "Look this up in my mail with your tools before you an
  * This is not done with the AI SDK's `toolChoice: "required"`, which fails the whole answer when
  * a model makes no call.
  */
-export const lookFirst: LanguageModelMiddleware = {
+const lookFirst: LanguageModelMiddleware = {
   specificationVersion: "v4",
   wrapStream: async ({ doStream, params, model }) => {
     const firstStep = Boolean(params.tools?.length) && !params.prompt.some((m) => m.role === "tool");
@@ -123,7 +123,7 @@ export const lookFirst: LanguageModelMiddleware = {
 type Prompt = LanguageModelV4CallOptions["prompt"];
 
 /** The prompt, with `LOOK_FIRST` after the question. */
-export function withLookFirst(prompt: Prompt): Prompt {
+function withLookFirst(prompt: Prompt): Prompt {
   const last = prompt.at(-1);
   if (last?.role !== "user") return prompt;
   return [...prompt.slice(0, -1), { ...last, content: [...last.content, { type: "text", text: `\n\n(${LOOK_FIRST})` }] }];
@@ -150,25 +150,37 @@ function replay<T>(parts: T[]): ReadableStream<T> {
 
 // ---------------------------------------------------------------- tools
 
-/** A step's sources, from what its tool returned. */
-export function stepSources(output: unknown, folderIds: Map<string, number>): AssistantSource[] {
+/** The messages in what a tool returned: the list it found, or the one message it read. */
+function outputMessages(output: unknown): unknown[] {
   if (typeof output !== "object" || output === null) return [];
   const o = output as Record<string, unknown>;
-  const list: unknown[] = Array.isArray(o.messages) ? o.messages : typeof o.id === "string" ? [o] : [];
+  if (Array.isArray(o.messages)) return o.messages;
+  return typeof o.id === "string" ? [o] : [];
+}
+
+/** One message a tool returned, as a source. Null when it has no ID or thread. */
+function messageSource(item: unknown, folderIds: Map<string, number>): AssistantSource | null {
+  if (typeof item !== "object" || item === null) return null;
+  const m = item as Record<string, unknown>;
+  if (typeof m.id !== "string" || typeof m.thread_id !== "string") return null;
+  const date = typeof m.date === "string" ? Date.parse(m.date) : NaN;
+  return {
+    id: m.id,
+    thread_id: m.thread_id,
+    folder_id: (typeof m.folder === "string" && folderIds.get(m.folder)) || 0,
+    from: typeof m.from === "string" ? m.from : null,
+    subject: typeof m.subject === "string" ? m.subject : "",
+    date: Number.isFinite(date) ? date : 0,
+  };
+}
+
+/** A step's sources, from what its tool returned. */
+function stepSources(output: unknown, folderIds: Map<string, number>): AssistantSource[] {
   const sources: AssistantSource[] = [];
-  for (const item of list) {
-    if (typeof item !== "object" || item === null) continue;
-    const m = item as Record<string, unknown>;
-    if (typeof m.id !== "string" || typeof m.thread_id !== "string") continue;
-    const date = typeof m.date === "string" ? Date.parse(m.date) : NaN;
-    sources.push({
-      id: m.id,
-      thread_id: m.thread_id,
-      folder_id: (typeof m.folder === "string" && folderIds.get(m.folder)) || 0,
-      from: typeof m.from === "string" ? m.from : null,
-      subject: typeof m.subject === "string" ? m.subject : "",
-      date: Number.isFinite(date) ? date : 0,
-    });
+  for (const item of outputMessages(output)) {
+    const source = messageSource(item, folderIds);
+    if (!source) continue;
+    sources.push(source);
     if (sources.length === STEP_SOURCES) break;
   }
   return sources;
@@ -221,7 +233,7 @@ function assistantTools(ctx: ToolContext, steps: Map<string, AssistantStep>): To
 // ---------------------------------------------------------------- the conversation
 
 /** Earlier questions and answers, as the model is shown them. */
-export function historyMessages(history: AssistantMessage[]): ModelMessage[] {
+function historyMessages(history: AssistantMessage[]): ModelMessage[] {
   return history
     .filter((m) => m.text.trim())
     .map((m) => {
@@ -260,7 +272,7 @@ function compactToolOutputs(steps: Map<string, AssistantStep>): TransformStream<
   });
 }
 
-export interface AnswerOptions {
+interface AnswerOptions {
   /** The person asking: who "you" is, and the time zone of the dates the model is shown. */
   reader: Reader;
   /** The tools' way into the HTTP API, as the person asking. */

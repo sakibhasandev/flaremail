@@ -58,7 +58,7 @@ export function encodeHeaderText(text: string): string {
 /** A value written into a header as it is, with anything that could end the line taken out. */
 const oneLine = (value: string) => String(value).replace(/[\r\n\0]/g, "");
 
-export function formatAddress(a: EmailAddress): string {
+function formatAddress(a: EmailAddress): string {
   const address = oneLine(a.address);
   if (!a.name) return address;
   let name: string;
@@ -156,6 +156,12 @@ function multipart(subtype: string, parts: string[]): string {
 
 /** Builds a complete message with CRLF line endings. */
 export function composeMessage(input: ComposeInput): Uint8Array {
+  const headers = composeHeaders(input);
+  return encoder.encode(`${headers.join(CRLF)}${CRLF}${composeBody(input)}${CRLF}`);
+}
+
+/** The message's header fields, in the order they are written. */
+function composeHeaders(input: ComposeInput): string[] {
   const headers: string[] = [];
   headers.push(`From: ${formatAddress(input.from)}`);
   for (const h of [
@@ -175,16 +181,12 @@ export function composeMessage(input: ComposeInput): Uint8Array {
     headers.push(`${name}: ${encodeHeaderText(value)}`);
   }
   headers.push("MIME-Version: 1.0");
+  return headers;
+}
 
-  const text = input.text ?? (input.html === undefined ? "" : undefined);
-  let body: string;
-  if (text !== undefined && input.html !== undefined) {
-    body = multipart("alternative", [textPart("plain", text), textPart("html", input.html)]);
-  } else if (input.html !== undefined) {
-    body = textPart("html", input.html);
-  } else {
-    body = textPart("plain", text ?? "");
-  }
+/** The body with its Content-Type: the text and HTML, wrapped with any attachments. */
+function composeBody(input: ComposeInput): string {
+  let body = textBody(input.text, input.html);
   // Images the HTML shows through `cid:` go beside it in multipart/related, the rest in multipart/mixed.
   const all = input.attachments ?? [];
   const isInline = (a: ComposeAttachment) => input.html !== undefined && a.disposition === "inline" && Boolean(a.contentId);
@@ -192,7 +194,15 @@ export function composeMessage(input: ComposeInput): Uint8Array {
   const attached = all.filter((a) => !isInline(a));
   if (inline.length) body = multipart("related", [body, ...inline.map(attachmentPart)]);
   if (attached.length) body = multipart("mixed", [body, ...attached.map(attachmentPart)]);
-  return encoder.encode(`${headers.join(CRLF)}${CRLF}${body}${CRLF}`);
+  return body;
+}
+
+/** One text part, or the text and the HTML in multipart/alternative. A message with neither has an empty text part. */
+function textBody(text: string | undefined, html: string | undefined): string {
+  const plain = text ?? (html === undefined ? "" : undefined);
+  if (plain !== undefined && html !== undefined) return multipart("alternative", [textPart("plain", plain), textPart("html", html)]);
+  if (html !== undefined) return textPart("html", html);
+  return textPart("plain", plain ?? "");
 }
 
 /** A notice put in the sender's inbox when Email Sending reports that a message was not delivered. */

@@ -35,7 +35,7 @@ export interface Reader {
   timeZone?: string;
 }
 
-export interface ChatMessage {
+interface ChatMessage {
   role: "system" | "user";
   content: string;
 }

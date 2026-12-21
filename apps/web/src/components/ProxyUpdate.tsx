@@ -58,80 +58,8 @@ export function ProxyUpdate() {
 
   const now = status.dataUpdatedAt;
   const quiet = s.checked_at === null || now - s.checked_at > UPDATER_QUIET_MS;
-  const updaterNotice =
-    s.checked_at === null ? (
-      <Notice tone="warn">
-        To update the proxy from here, run the install command in step 2 below once more. It adds a small service that asks flaremail for
-        updates; from then on, an Update button here is all you need.
-      </Notice>
-    ) : (
-      <Notice tone="warn">
-        Your server last asked flaremail for updates {relativeTime(s.checked_at)}. Check that it is on and its updater is running:{" "}
-        <Code>systemctl status flaremail-proxy-update</Code>.
-      </Notice>
-    );
-  // Without an updater that ever asked, an update would wait forever: the notice says what to do.
-  const button = (label: string) =>
-    s.checked_at === null ? null : (
-      <Button variant="primary" busy={update.isPending} onClick={() => update.mutate()}>
-        {label}
-      </Button>
-    );
-
-  let icon: ReactNode;
-  let title: string;
-  let detail: ReactNode;
-  let action: ReactNode = null;
-  let notice: ReactNode = null;
-  switch (s.state) {
-    case "current":
-      icon = <CheckCircle2 className="size-5 text-ok" aria-hidden />;
-      title = watched ? "The proxy is updated" : "The proxy is up to date";
-      detail = <>It runs version {s.latest}, the one this flaremail comes with.</>;
-      break;
-    case "outdated":
-      icon = <AlertTriangle className="size-5 text-warn" aria-hidden />;
-      title = s.running ? "A new version of the proxy is available" : "flaremail cannot tell which version of the proxy runs";
-      detail = s.running ? (
-        <>
-          Your server runs version {s.running}; this flaremail comes with {s.latest}. Updating takes a minute or two, and mail apps
-          reconnect on their own.
-        </>
-      ) : (
-        <>
-          {s.running_error} This flaremail comes with version {s.latest}.
-        </>
-      );
-      action = button("Update proxy");
-      if (quiet) notice = updaterNotice;
-      break;
-    case "waiting":
-      icon = <Spinner className="size-5 text-accent" />;
-      title = "Waiting for your server";
-      detail = "It asks flaremail once a minute whether to update, then builds the new version.";
-      if (quiet) notice = updaterNotice;
-      break;
-    case "updating":
-      icon = <Spinner className="size-5 text-accent" />;
-      title = "Updating the proxy";
-      detail = <>Your server is building version {s.latest}. This takes a minute or two, and mail apps reconnect on their own.</>;
-      if (s.requested_at !== null && now - s.requested_at > SLOW_BUILD_MS) {
-        notice = <Notice tone="warn">This is taking longer than it should. On the server, {LOGS} shows what happened.</Notice>;
-      }
-      break;
-    case "failed":
-      icon = <XCircle className="size-5 text-danger" aria-hidden />;
-      title = "The update failed";
-      detail = <>The previous version is still running. On the server, {LOGS} shows why.</>;
-      action = button("Try again");
-      if (quiet) notice = updaterNotice;
-      break;
-    case "unavailable":
-      icon = <Circle className="size-5 text-faint" aria-hidden />;
-      title = "flaremail cannot update the proxy";
-      detail = "This deployment was built without the proxy's source, so it has no version to update it to.";
-      break;
-  }
+  const { icon, title, detail, action, needsUpdater, notice: stateNotice } = stateView(s, watched, now);
+  const notice = needsUpdater && quiet ? <UpdaterNotice checkedAt={s.checked_at} /> : stateNotice;
 
   return (
     <Card className="mb-6 p-5 sm:p-6">
@@ -143,7 +71,12 @@ export function ProxyUpdate() {
             <p className="mt-0.5 text-muted">{detail}</p>
           </div>
         </div>
-        {action}
+        {/* Without an updater that ever asked, an update would wait forever: the notice says what to do. */}
+        {action !== undefined && s.checked_at !== null && (
+          <Button variant="primary" busy={update.isPending} onClick={() => update.mutate()}>
+            {action}
+          </Button>
+        )}
       </div>
       {update.error && (
         <div className="mt-4">
@@ -152,5 +85,96 @@ export function ProxyUpdate() {
       )}
       {notice && <div className="mt-4">{notice}</div>}
     </Card>
+  );
+}
+
+/** How the card shows one of the proxy's states. */
+interface StateView {
+  icon: ReactNode;
+  title: string;
+  detail: ReactNode;
+  /** The Update button's label, in a state that has one. */
+  action?: string;
+  /** The state waits on the updater, so the card says so when the updater has gone quiet. */
+  needsUpdater?: boolean;
+  /** A warning of the state's own. */
+  notice?: ReactNode;
+}
+
+/** The card for the proxy's state. `watched`: this page saw the update run. */
+function stateView(s: ProxyUpdateStatus, watched: boolean, now: number): StateView {
+  switch (s.state) {
+    case "current":
+      return {
+        icon: <CheckCircle2 className="size-5 text-ok" aria-hidden />,
+        title: watched ? "The proxy is updated" : "The proxy is up to date",
+        detail: <>It runs version {s.latest}, the one this flaremail comes with.</>,
+      };
+    case "outdated":
+      return {
+        icon: <AlertTriangle className="size-5 text-warn" aria-hidden />,
+        title: s.running ? "A new version of the proxy is available" : "flaremail cannot tell which version of the proxy runs",
+        detail: s.running ? (
+          <>
+            Your server runs version {s.running}; this flaremail comes with {s.latest}. Updating takes a minute or two, and mail apps
+            reconnect on their own.
+          </>
+        ) : (
+          <>
+            {s.running_error} This flaremail comes with version {s.latest}.
+          </>
+        ),
+        action: "Update proxy",
+        needsUpdater: true,
+      };
+    case "waiting":
+      return {
+        icon: <Spinner className="size-5 text-accent" />,
+        title: "Waiting for your server",
+        detail: "It asks flaremail once a minute whether to update, then builds the new version.",
+        needsUpdater: true,
+      };
+    case "updating":
+      return {
+        icon: <Spinner className="size-5 text-accent" />,
+        title: "Updating the proxy",
+        detail: <>Your server is building version {s.latest}. This takes a minute or two, and mail apps reconnect on their own.</>,
+        notice:
+          s.requested_at !== null && now - s.requested_at > SLOW_BUILD_MS ? (
+            <Notice tone="warn">This is taking longer than it should. On the server, {LOGS} shows what happened.</Notice>
+          ) : null,
+      };
+    case "failed":
+      return {
+        icon: <XCircle className="size-5 text-danger" aria-hidden />,
+        title: "The update failed",
+        detail: <>The previous version is still running. On the server, {LOGS} shows why.</>,
+        action: "Try again",
+        needsUpdater: true,
+      };
+    case "unavailable":
+      return {
+        icon: <Circle className="size-5 text-faint" aria-hidden />,
+        title: "flaremail cannot update the proxy",
+        detail: "This deployment was built without the proxy's source, so it has no version to update it to.",
+      };
+    default:
+      // A state from a newer Worker than this page: an empty card, as before.
+      return { icon: null, title: "", detail: null };
+  }
+}
+
+/** Says the server's updater never asked for updates, or has stopped asking, and what to do. */
+function UpdaterNotice({ checkedAt }: { checkedAt: number | null }) {
+  return checkedAt === null ? (
+    <Notice tone="warn">
+      To update the proxy from here, run the install command in step 2 below once more. It adds a small service that asks flaremail for
+      updates; from then on, an Update button here is all you need.
+    </Notice>
+  ) : (
+    <Notice tone="warn">
+      Your server last asked flaremail for updates {relativeTime(checkedAt)}. Check that it is on and its updater is running:{" "}
+      <Code>systemctl status flaremail-proxy-update</Code>.
+    </Notice>
   );
 }

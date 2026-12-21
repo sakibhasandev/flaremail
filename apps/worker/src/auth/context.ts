@@ -160,6 +160,38 @@ export function credentialPermissions(auth: AuthContext): Permission[] {
   return ["read", "send", "manage"];
 }
 
+/** The API key permission each mailbox operation needs. */
+const NEED_PERMISSION: Record<MailboxNeed, Permission> = { read: "read", send: "send", write: "manage" };
+
+/** Whether a credential's scope covers a mailbox. A person must already be known to be a flaremail user (requireUser). */
+async function scopeCovers(env: AppEnv, auth: Exclude<AuthContext, { kind: "setup" }>, mailboxId: string): Promise<boolean> {
+  switch (auth.kind) {
+    case "proxy":
+      return auth.mailboxId === mailboxId;
+    case "access":
+      return (await userMailboxIds(db(env), auth.user!.id)).includes(mailboxId);
+    case "api_key":
+      if (auth.key.scope_type === "mailbox") return auth.key.scope_id === mailboxId;
+      if (auth.key.scope_type === "deployment") return true;
+      // A domain-wide key opens the mailboxes that are wholly on its domain, as its domain's administrator manages them.
+      return withinDomains(await domainIdsOfMailbox(db(env), mailboxId), [auth.key.scope_id ?? ""]);
+  }
+}
+
+/** The mailbox a credential's scope covers. A proxy token reads it in the query that checks its app password. */
+async function readMailbox(env: AppEnv, auth: AuthContext, mailboxId: string): Promise<MailboxRow> {
+  if (auth.kind === "proxy") {
+    const mailbox = await proxyTokenMailbox(db(env), auth);
+    // The app password was deleted, or its user can no longer open the mailbox. The proxy
+    // logs in again on a 401, and that login fails too.
+    if (!mailbox) throw unauthorized("This app password no longer opens this mailbox.");
+    return mailbox;
+  }
+  const mailbox = await getMailbox(db(env), mailboxId);
+  if (!mailbox) throw notFound("Mailbox");
+  return mailbox;
+}
+
 /** Checks that the credential may do `need` on a mailbox, and returns the mailbox. */
 export async function requireMailbox(
   env: AppEnv,
@@ -168,31 +200,14 @@ export async function requireMailbox(
   need: MailboxNeed,
 ): Promise<MailboxRow> {
   if (auth.kind === "api_key") {
-    const perm: Permission = need === "read" ? "read" : need === "send" ? "send" : "manage";
+    const perm = NEED_PERMISSION[need];
     if (!auth.permissions.has(perm)) throw forbidden(`This API key lacks the ${perm} permission.`);
   }
   if (auth.kind === "setup") throw forbidden("Mail opens in the web inbox once setup is finished.");
   if (auth.kind === "access") requireUser(auth);
-  let allowed: boolean;
-  if (auth.kind === "proxy") allowed = auth.mailboxId === mailboxId;
-  else if (auth.kind === "api_key" && auth.key.scope_type === "mailbox") allowed = auth.key.scope_id === mailboxId;
-  else if (auth.kind === "api_key" && auth.key.scope_type === "deployment") allowed = true;
-  else if (auth.kind === "api_key") {
-    // A domain-wide key opens the mailboxes that are wholly on its domain, as its domain's administrator manages them.
-    allowed = withinDomains(await domainIdsOfMailbox(db(env), mailboxId), [auth.key.scope_id ?? ""]);
-  } else allowed = (await userMailboxIds(db(env), auth.user!.id)).includes(mailboxId);
   // Do not reveal whether a mailbox exists to a credential that cannot open it.
-  if (!allowed) throw notFound("Mailbox");
-  if (auth.kind === "proxy") {
-    const mailbox = await proxyTokenMailbox(db(env), auth);
-    // The app password was deleted, or its user can no longer open the mailbox. The proxy
-    // logs in again on a 401, and that login fails too.
-    if (!mailbox) throw unauthorized("This app password no longer opens this mailbox.");
-    if (need === "send" && mailbox.status !== "active") throw forbidden("This mailbox is disabled.");
-    return mailbox;
-  }
-  const mailbox = await getMailbox(db(env), mailboxId);
-  if (!mailbox) throw notFound("Mailbox");
+  if (!(await scopeCovers(env, auth, mailboxId))) throw notFound("Mailbox");
+  const mailbox = await readMailbox(env, auth, mailboxId);
   if (need === "send" && mailbox.status !== "active") throw forbidden("This mailbox is disabled.");
   return mailbox;
 }

@@ -9,6 +9,7 @@ import {
   type CreateImportRequest,
   type ImportJob,
   type ImportMessageResult,
+  type ImportProvider,
   type ImportSecurity,
 } from "@flaremail/api";
 import { mailboxStub, type AppEnv } from "../../env";
@@ -72,11 +73,8 @@ importRoutes.get("/mailboxes/:mailbox/imports", async (c) => {
   return c.json({ items: await toJobs(c.env, rows), next_cursor: null });
 });
 
-importRoutes.post("/mailboxes/:mailbox/imports", async (c) => {
-  const mailbox = await open(c);
-  const body = await readJson<CreateImportRequest>(c);
-  const provider = IMPORT_PROVIDERS.find((p) => p.id === body.provider);
-  if (!provider) throw badRequest(`provider must be one of ${IMPORT_PROVIDERS.map((p) => p.id).join(", ")}.`);
+/** The IMAP server to import from: the provider's, or the one the request names. */
+function importServer(provider: ImportProvider, body: CreateImportRequest): { host: string; port: number; security: ImportSecurity } {
   const host = (body.host?.trim() || provider.host).toLowerCase();
   if (!host) throw badRequest("host is required for another IMAP server.");
   if (!HOSTNAME.test(host) && !IPV4.test(host)) throw badRequest("host must be a hostname such as imap.example.com.");
@@ -84,22 +82,41 @@ importRoutes.post("/mailboxes/:mailbox/imports", async (c) => {
   if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 25) throw badRequest("port must be an IMAP port, such as 993.");
   const security: ImportSecurity = body.security ?? provider.security;
   if (security !== "tls" && security !== "starttls") throw badRequest("security must be tls or starttls.");
+  return { host, port, security };
+}
+
+/** The account to import from, with the spaces taken out of app passwords that never contain them. */
+function importLogin(provider: ImportProvider, body: CreateImportRequest): { username: string; password: string } {
   const username = requireString(body.username, "username", 320);
   if (typeof body.password !== "string" || body.password === "") throw badRequest("password is required.");
   if (body.password.length > 1000) throw badRequest("password is too long.");
   const password = SPACELESS_PASSWORDS.has(provider.id) ? body.password.replace(/\s+/g, "") : body.password;
-  if (body.include_trash_and_junk !== undefined && typeof body.include_trash_and_junk !== "boolean") {
-    throw badRequest("include_trash_and_junk must be true or false.");
-  }
+  return { username, password };
+}
 
-  const active = await db(c.env)
+/** Refuses a second import of the same account into a mailbox, and more than MAX_ACTIVE at once. */
+async function requireImportRoom(env: AppEnv, mailboxId: string, username: string, host: string): Promise<void> {
+  const active = await db(env)
     .select({ account: imports.account, host: imports.host })
     .from(imports)
-    .where(and(eq(imports.mailbox_id, mailbox.id), inArray(imports.status, ["running", "waiting"])));
+    .where(and(eq(imports.mailbox_id, mailboxId), inArray(imports.status, ["running", "waiting"])));
   if (active.some((r) => r.account === username.toLowerCase() && r.host === host)) {
     throw conflict(`${username} is already being imported into this mailbox.`);
   }
   if (active.length >= MAX_ACTIVE) throw conflict(`At most ${MAX_ACTIVE} imports can run at once in one mailbox.`);
+}
+
+importRoutes.post("/mailboxes/:mailbox/imports", async (c) => {
+  const mailbox = await open(c);
+  const body = await readJson<CreateImportRequest>(c);
+  const provider = IMPORT_PROVIDERS.find((p) => p.id === body.provider);
+  if (!provider) throw badRequest(`provider must be one of ${IMPORT_PROVIDERS.map((p) => p.id).join(", ")}.`);
+  const { host, port, security } = importServer(provider, body);
+  const { username, password } = importLogin(provider, body);
+  if (body.include_trash_and_junk !== undefined && typeof body.include_trash_and_junk !== "boolean") {
+    throw badRequest("include_trash_and_junk must be true or false.");
+  }
+  await requireImportRoom(c.env, mailbox.id, username, host);
 
   const id = randomId("imp");
   const job = await c.env.IMPORTS.getByName(id).start({
@@ -133,6 +150,21 @@ importRoutes.delete("/mailboxes/:mailbox/imports/:id", async (c) => {
   return c.body(null, 204);
 });
 
+/** Where an uploaded message goes: `folder_name`, `folder`, or else the inbox. */
+async function uploadFolder(env: AppEnv, mailboxId: string, q: Record<string, string>): Promise<ImportFolder> {
+  if (q.folder_name !== undefined && q.folder_name !== "") {
+    const name = cleanFolderName(q.folder_name, "/");
+    if (!name) throw badRequest("folder_name is not a usable folder name.");
+    // A file named after a role folder, such as Thunderbird's Inbox or Sent, goes to that folder.
+    const role = roleByName(name);
+    return role ? { role } : { name };
+  }
+  const ref = q.folder ? folderRef(q.folder) : "inbox";
+  if (typeof ref !== "number") return { role: ref };
+  const folder = await mailboxStub(env, mailboxId).getFolder(ref);
+  return folder.role ? { role: folder.role } : { name: folder.name };
+}
+
 /**
  * Stores one message from an export file. `folder` (an ID or role) or
  * `folder_name` (created when missing) says where it goes, unless the
@@ -142,22 +174,7 @@ importRoutes.delete("/mailboxes/:mailbox/imports/:id", async (c) => {
 importRoutes.post("/mailboxes/:mailbox/imports/messages", async (c) => {
   const mailbox = await open(c);
   const q = c.req.query();
-  let chosen: ImportFolder;
-  if (q.folder_name !== undefined && q.folder_name !== "") {
-    const name = cleanFolderName(q.folder_name, "/");
-    if (!name) throw badRequest("folder_name is not a usable folder name.");
-    // A file named after a role folder, such as Thunderbird's Inbox or Sent, goes to that folder.
-    const role = roleByName(name);
-    chosen = role ? { role } : { name };
-  } else {
-    const ref = q.folder ? folderRef(q.folder) : "inbox";
-    if (typeof ref === "number") {
-      const folder = await mailboxStub(c.env, mailbox.id).getFolder(ref);
-      chosen = folder.role ? { role: folder.role } : { name: folder.name };
-    } else {
-      chosen = { role: ref };
-    }
-  }
+  const chosen = await uploadFolder(c.env, mailbox.id, q);
   const raw = toCrlf(await readRaw(c));
   if (raw.length > MAX_MESSAGE_BYTES) throw new ApiError(413, "payload_too_large", "Messages are limited to 25 MiB.");
   const { parsed, index, search } = await indexMessage(raw);

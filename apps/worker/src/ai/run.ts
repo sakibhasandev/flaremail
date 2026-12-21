@@ -14,7 +14,7 @@ interface AiBinding {
   run(model: string, input: unknown): Promise<unknown>;
 }
 
-export interface RunOptions {
+interface RunOptions {
   /** Stops waiting after this long. */
   timeoutMs: number;
   /** Stops waiting when this aborts. */
@@ -68,4 +68,23 @@ export function isObject(value: unknown): value is Record<string, unknown> {
 export function classifierAnswers(output: unknown): Record<string, unknown> | null {
   const body = isObject(output) && isObject(output.result) ? output.result : output;
   return isObject(body) && isObject(body.answers) ? body.answers : null;
+}
+
+/**
+ * The vectors of a call to an embedding model for `n` texts, each `dimensions` long: an
+ * OpenAI-style list of `{ embedding }`, or plain arrays. The binding returns the model's output
+ * itself; the REST API wraps it in `result`. Null when it is not that.
+ */
+export function embeddingVectors(output: unknown, n: number, dimensions: number): Float32Array[] | null {
+  const body = isObject(output) && isObject(output.result) ? output.result : output;
+  if (!isObject(body) || !Array.isArray(body.data) || body.data.length !== n) return null;
+  const vectors: Float32Array[] = [];
+  for (const entry of body.data) {
+    const row: unknown = isObject(entry) ? entry.embedding : entry;
+    if (!Array.isArray(row) || row.length !== dimensions || !row.every((x) => typeof x === "number" && Number.isFinite(x))) {
+      return null;
+    }
+    vectors.push(Float32Array.from(row));
+  }
+  return vectors;
 }

@@ -150,7 +150,7 @@ async function builtFrom(env: AppEnv): Promise<{ repo: string; branch: string | 
 }
 
 /** The owner's copy: as they entered it, or else as the build found it. The branch defaults to `main`. */
-export async function githubCopy(env: AppEnv): Promise<GitHubCopy | null> {
+async function githubCopy(env: AppEnv): Promise<GitHubCopy | null> {
   const [raw, built] = await Promise.all([getSetting(db(env), SETTING.githubCopy), builtFrom(env)]);
   let entered: { repo: string; branch: string | null } | null = null;
   try {
@@ -168,7 +168,7 @@ export async function githubCopy(env: AppEnv): Promise<GitHubCopy | null> {
 const branchPath = (branch: string) => branch.split("/").map(encodeURIComponent).join("/");
 
 /** GitHub's page that creates the workflow in the copy, with its name and contents filled in. */
-export function addWorkflowUrl(copy: GitHubCopy): string {
+function addWorkflowUrl(copy: GitHubCopy): string {
   const query = new URLSearchParams({ filename: WORKFLOW_PATH, value: updateWorkflow });
   return `${copy.url}/new/${branchPath(copy.branch)}?${query}`;
 }

@@ -8,6 +8,7 @@ import type {
   CreateDomainRequest,
   CreateMailboxRequest,
   CreateUserRequest,
+  MailboxAiSettings,
   MailboxDetail,
   Role,
   UpdateAddressRequest,
@@ -55,6 +56,7 @@ import {
   type AddressRow,
   type DomainRow,
   type MailboxRow,
+  type UserRow,
 } from "../../directory/directory";
 import { db } from "../../directory/db";
 import { imports, mailboxes, users } from "../../directory/schema";
@@ -298,6 +300,55 @@ async function forgetConversations(env: AppEnv, mailboxIds: string[], userIds: s
   await Promise.all(mailboxIds.map((m) => mailboxStub(env, m).clearAssistant(userIds)));
 }
 
+/** Refuses a list of user IDs that names someone who does not exist. */
+async function checkUsers(env: AppEnv, userIds: string[]): Promise<void> {
+  for (const u of userIds) if (!(await getUser(db(env), u))) throw badRequest(`User ${u} does not exist.`);
+}
+
+function statusParam(value: unknown): "active" | "disabled" {
+  if (value !== "active" && value !== "disabled") throw badRequest("status must be active or disabled.");
+  return value;
+}
+
+/** The columns a change to a mailbox sets, with each field checked in turn. */
+async function mailboxChanges(env: AppEnv, auth: AuthContext, current: MailboxRow, body: UpdateMailboxRequest) {
+  const set: Partial<typeof mailboxes.$inferInsert> = {};
+  if (body.display_name !== undefined) set.display_name = requireString(body.display_name, "display_name", 200);
+  if (body.status !== undefined) set.status = statusParam(body.status);
+  const { defaults } = await getConfig(env);
+  const quota = quotaParam(auth, body.quota_bytes, quotaCeiling(current.quota_bytes, defaults.mailbox_quota_bytes));
+  if (quota !== undefined) set.quota_bytes = quota;
+  const limit = sendLimitParam(body.daily_send_limit);
+  if (limit !== undefined) set.daily_send_limit = limit;
+  // Only admins turn AI features on: the deployment's Cloudflare account pays for them.
+  if (body.ai !== undefined) set.ai = { ...aiSettings(current.ai), ...readAiChange(body.ai, "ai") };
+  // Search by meaning gets an index of its own each time it is turned on; it is made first, so a
+  // token that may not use Vectorize leaves the setting off.
+  if (set.ai?.semantic_search && !current.search_index) set.search_index = await createSearchIndex(env, current.id);
+  else if (set.ai && !set.ai.semantic_search && current.search_index) set.search_index = null;
+  return set;
+}
+
+/** Deletes what each AI feature that is off kept while it was on. */
+async function clearAiData(env: AppEnv, mailboxId: string, ai: Partial<MailboxAiSettings>): Promise<void> {
+  const stub = mailboxStub(env, mailboxId);
+  // The spam filter's examples, and what the writing model made, are kept only while their feature is on.
+  if (!ai.spam_filter) await stub.clearSpamExamples();
+  const off = [...(ai.summaries ? [] : (["summary"] as const)), ...(ai.writing_help ? [] : (["replies"] as const))];
+  if (off.length) await stub.clearAiAnswers(off);
+  // Everyone's conversations with Ask your inbox go when it is turned off.
+  if (!ai.assistant) await stub.clearAssistant();
+}
+
+/** Sets who can open a mailbox, and forgets the conversations of those who no longer can. */
+async function replaceMailboxUsers(env: AppEnv, mailboxId: string, value: unknown): Promise<void> {
+  const userIds = stringArray(value, "user_ids");
+  await checkUsers(env, userIds);
+  const before = await mailboxUserIds(db(env), mailboxId);
+  await setMailboxUsers(db(env), mailboxId, userIds);
+  await forgetConversations(env, [mailboxId], before.filter((u) => !userIds.includes(u)));
+}
+
 adminRoutes.get("/mailboxes", async (c) => {
   const auth = c.get("auth");
   let ids: string[] | undefined;
@@ -319,7 +370,7 @@ adminRoutes.post("/mailboxes", async (c) => {
   const limit = sendLimitParam(body.daily_send_limit) ?? defaults.mailbox_daily_send_limit;
   const ai = { ...defaults.mailbox_ai, ...(body.ai === undefined ? {} : readAiChange(body.ai, "ai")) };
   const userIds = stringArray(body.user_ids, "user_ids");
-  for (const u of userIds) if (!(await getUser(db(c.env), u))) throw badRequest(`User ${u} does not exist.`);
+  await checkUsers(c.env, userIds);
 
   const mailboxId = randomId("mbx");
   const now = Date.now();
@@ -361,45 +412,14 @@ adminRoutes.get("/mailboxes/:mailbox", async (c) => {
 });
 
 adminRoutes.patch("/mailboxes/:mailbox", async (c) => {
-  const auth = c.get("auth");
   const current = await managedMailbox(c);
   const id = current.id;
   const body = await readJson<UpdateMailboxRequest>(c);
-  const set: Partial<typeof mailboxes.$inferInsert> = {};
-  if (body.display_name !== undefined) set.display_name = requireString(body.display_name, "display_name", 200);
-  if (body.status !== undefined) {
-    if (body.status !== "active" && body.status !== "disabled") throw badRequest("status must be active or disabled.");
-    set.status = body.status;
-  }
-  const { defaults } = await getConfig(c.env);
-  const quota = quotaParam(auth, body.quota_bytes, quotaCeiling(current.quota_bytes, defaults.mailbox_quota_bytes));
-  if (quota !== undefined) set.quota_bytes = quota;
-  const limit = sendLimitParam(body.daily_send_limit);
-  if (limit !== undefined) set.daily_send_limit = limit;
-  // Only admins turn AI features on: the deployment's Cloudflare account pays for them.
-  if (body.ai !== undefined) set.ai = { ...aiSettings(current.ai), ...readAiChange(body.ai, "ai") };
-  // Search by meaning gets an index of its own each time it is turned on; it is made first, so a
-  // token that may not use Vectorize leaves the setting off.
-  if (set.ai?.semantic_search && !current.search_index) set.search_index = await createSearchIndex(c.env, id);
-  else if (set.ai && !set.ai.semantic_search && current.search_index) set.search_index = null;
+  const set = await mailboxChanges(c.env, c.get("auth"), current, body);
   if (Object.keys(set).length) await db(c.env).update(mailboxes).set(set).where(eq(mailboxes.id, id));
   if (set.search_index !== undefined) await searchIndexChanged(c.env, id, current.search_index, set.search_index);
-  if (set.ai) {
-    const stub = mailboxStub(c.env, id);
-    // The spam filter's examples, and what the writing model made, are kept only while their feature is on.
-    if (!set.ai.spam_filter) await stub.clearSpamExamples();
-    const off = [...(set.ai.summaries ? [] : (["summary"] as const)), ...(set.ai.writing_help ? [] : (["replies"] as const))];
-    if (off.length) await stub.clearAiAnswers(off);
-    // Everyone's conversations with Ask your inbox go when it is turned off.
-    if (!set.ai.assistant) await stub.clearAssistant();
-  }
-  if (body.user_ids !== undefined) {
-    const userIds = stringArray(body.user_ids, "user_ids");
-    for (const u of userIds) if (!(await getUser(db(c.env), u))) throw badRequest(`User ${u} does not exist.`);
-    const before = await mailboxUserIds(db(c.env), id);
-    await setMailboxUsers(db(c.env), id, userIds);
-    await forgetConversations(c.env, [id], before.filter((u) => !userIds.includes(u)));
-  }
+  if (set.ai) await clearAiData(c.env, id, set.ai);
+  if (body.user_ids !== undefined) await replaceMailboxUsers(c.env, id, body.user_ids);
   return c.json((await listMailboxes(db(c.env), [id]))[0]);
 });
 
@@ -488,6 +508,18 @@ async function userResponse(env: AppEnv, id: string) {
   return (await toUsers(db(env), [row], await allDomainNames(db(env))))[0]!;
 }
 
+/** Refuses to leave the deployment without an owner. */
+async function keepAnOwner(env: AppEnv): Promise<void> {
+  if ((await ownerCount(db(env))) <= 1) throw conflict("A deployment needs at least one owner.");
+}
+
+/** Changes a user's role, keeping at least one owner. */
+async function changeRole(env: AppEnv, row: UserRow, role: Role): Promise<void> {
+  if (!ROLES.includes(role)) throw badRequest("role must be owner, domain_admin or member.");
+  if (row.role === "owner" && role !== "owner") await keepAnOwner(env);
+  await db(env).update(users).set({ role }).where(eq(users.id, row.id));
+}
+
 async function checkAccessLists(env: AppEnv, mailboxIds: string[], domainIds: string[]): Promise<void> {
   for (const m of mailboxIds) if (!(await getMailbox(db(env), m))) throw badRequest(`Mailbox ${m} does not exist.`);
   for (const d of domainIds) if (!(await getDomain(db(env), d))) throw badRequest(`Domain ${d} does not exist.`);
@@ -522,13 +554,7 @@ adminRoutes.patch("/users/:user", async (c) => {
   const row = await getUser(db(c.env), id);
   if (!row) throw notFound("User");
   const body = await readJson<UpdateUserRequest>(c);
-  if (body.role !== undefined) {
-    if (!ROLES.includes(body.role)) throw badRequest("role must be owner, domain_admin or member.");
-    if (row.role === "owner" && body.role !== "owner") {
-      if ((await ownerCount(db(c.env))) <= 1) throw conflict("A deployment needs at least one owner.");
-    }
-    await db(c.env).update(users).set({ role: body.role }).where(eq(users.id, id));
-  }
+  if (body.role !== undefined) await changeRole(c.env, row, body.role);
   const mailboxIds = body.mailbox_ids === undefined ? undefined : stringArray(body.mailbox_ids, "mailbox_ids");
   const domainIds = body.domain_ids === undefined ? undefined : stringArray(body.domain_ids, "domain_ids");
   await checkAccessLists(c.env, mailboxIds ?? [], domainIds ?? []);
@@ -545,9 +571,7 @@ adminRoutes.delete("/users/:user", async (c) => {
   const row = await getUser(db(c.env), id);
   if (!row) throw notFound("User");
   if (auth.kind === "access" && auth.user?.id === id) throw conflict("You cannot remove yourself.");
-  if (row.role === "owner") {
-    if ((await ownerCount(db(c.env))) <= 1) throw conflict("A deployment needs at least one owner.");
-  }
+  if (row.role === "owner") await keepAnOwner(c.env);
   const opened = await userMailboxIds(db(c.env), id);
   await db(c.env).delete(users).where(eq(users.id, id));
   await forgetConversations(c.env, opened, [id]);

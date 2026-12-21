@@ -59,24 +59,23 @@ function sourcesOf(output: unknown): { sources: AssistantSource[]; error?: strin
   return { sources, ...(typeof o.error === "string" && { error: o.error }) };
 }
 
+/** A tool part as a step: running until it has an output or an error. */
+function stepOf(part: ToolPartLike): StepView {
+  const tool = part.type === "dynamic-tool" ? (part.toolName ?? "") : part.type.slice("tool-".length);
+  const input = typeof part.input === "object" && part.input !== null ? (part.input as Record<string, unknown>) : {};
+  if (part.state === "output-available") {
+    const { sources, error } = sourcesOf(part.output);
+    return { key: part.toolCallId, tool, input, sources, state: error ? "failed" : "done", ...(error && { error }) };
+  }
+  if (part.state === "output-error" || part.state === "output-denied") {
+    return { key: part.toolCallId, tool, input, sources: [], state: "failed", error: part.errorText };
+  }
+  return { key: part.toolCallId, tool, input, sources: [], state: "running" };
+}
+
 /** An answer's steps, in order. */
 export function stepsOf(message: UIMessage): StepView[] {
-  const steps: StepView[] = [];
-  for (const raw of message.parts) {
-    if (!isToolPart(raw)) continue;
-    const part = raw as unknown as ToolPartLike;
-    const tool = part.type === "dynamic-tool" ? (part.toolName ?? "") : part.type.slice("tool-".length);
-    const input = typeof part.input === "object" && part.input !== null ? (part.input as Record<string, unknown>) : {};
-    if (part.state === "output-available") {
-      const { sources, error } = sourcesOf(part.output);
-      steps.push({ key: part.toolCallId, tool, input, sources, state: error ? "failed" : "done", ...(error && { error }) });
-    } else if (part.state === "output-error" || part.state === "output-denied") {
-      steps.push({ key: part.toolCallId, tool, input, sources: [], state: "failed", error: part.errorText });
-    } else {
-      steps.push({ key: part.toolCallId, tool, input, sources: [], state: "running" });
-    }
-  }
-  return steps;
+  return message.parts.filter(isToolPart).map((part) => stepOf(part as unknown as ToolPartLike));
 }
 
 /** What an answer says, as one text. */
@@ -148,29 +147,30 @@ export function parseAnswer(text: string, streaming = false): Block[] {
   return blocks;
 }
 
+type StepLabel = (step: StepView, running: boolean, subject: string | undefined) => string;
+
+/** What each tool's step did, while it runs and once it is done. `subject` is the first message it found. */
+const STEP_LABELS: Record<AssistantTool, StepLabel> = {
+  search_messages: (step, running) => {
+    const q = typeof step.input.query === "string" ? step.input.query.trim() : "";
+    return `${running ? "Searching" : "Searched"} for “${q}”`;
+  },
+  list_messages: (step, running) => {
+    const folder = typeof step.input.folder === "string" ? step.input.folder : "inbox";
+    const name = folder === "all" ? "all mail" : folder.charAt(0).toUpperCase() + folder.slice(1);
+    return `${running ? "Looking" : "Looked"} in ${name}`;
+  },
+  get_message: (_, running, subject) => (subject ? `Read “${subject}”` : running ? "Reading a message" : "Read a message"),
+  get_thread: (_, running, subject) => (subject ? `Read the conversation “${subject}”` : running ? "Reading a conversation" : "Read a conversation"),
+  list_folders: (_, running) => (running ? "Looking at your folders" : "Looked at your folders"),
+};
+
 /** What a step did, in a few words. */
 export function stepLabel(step: StepView): string {
   const running = step.state === "running";
-  const subject = step.sources[0]?.subject?.trim();
-  switch (step.tool) {
-    case "search_messages": {
-      const q = typeof step.input.query === "string" ? step.input.query.trim() : "";
-      return `${running ? "Searching" : "Searched"} for “${q}”`;
-    }
-    case "list_messages": {
-      const folder = typeof step.input.folder === "string" ? step.input.folder : "inbox";
-      const name = folder === "all" ? "all mail" : folder.charAt(0).toUpperCase() + folder.slice(1);
-      return `${running ? "Looking" : "Looked"} in ${name}`;
-    }
-    case "get_message":
-      return subject ? `Read “${subject}”` : running ? "Reading a message" : "Read a message";
-    case "get_thread":
-      return subject ? `Read the conversation “${subject}”` : running ? "Reading a conversation" : "Read a conversation";
-    case "list_folders":
-      return running ? "Looking at your folders" : "Looked at your folders";
-    default:
-      return running ? "Working" : "Done";
-  }
+  // A tool this version does not know, such as one a newer Worker added.
+  if (!Object.hasOwn(STEP_LABELS, step.tool)) return running ? "Working" : "Done";
+  return STEP_LABELS[step.tool as AssistantTool](step, running, step.sources[0]?.subject?.trim());
 }
 
 /** The message of an error from the chat: the API's own, or the stream's. */

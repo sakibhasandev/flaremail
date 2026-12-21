@@ -5,7 +5,7 @@
 // regular expression that could backtrack over that text.
 
 /** What an image or media URL in a message points at, for deciding whether to load it. */
-export type UrlKind = "cid" | "inline" | "remote" | "local";
+type UrlKind = "cid" | "inline" | "remote" | "local";
 
 /** A hostname without the trailing dots that still name the same host. */
 function bareHost(hostname: string): string {
@@ -116,7 +116,7 @@ function readUrl(css: string, i: number): [string, number] {
   return [value, j + 1];
 }
 
-export interface CleanCss {
+interface CleanCss {
   css: string;
   /** It names a remote URL, such as an image the frame's CSP blocks until the reader allows it. */
   remote: boolean;
@@ -135,68 +135,132 @@ export interface CleanCss {
 export function cleanCss(css: string, pageUrl: string): CleanCss {
   // Every reference to a URL takes a parenthesis.
   if (!css.includes("(")) return { css, remote: false };
-  let out = "";
-  let remote = false;
+  return new CssCleaner(css, pageUrl).clean();
+}
+
+/** Whether `c` closes what `top` opened: "]" a "[", "}" a "{", and ")" a function or "(". */
+const closes = (c: string, top: string) => (c === "]" ? top === "[" : c === "}" ? top === "{" : top !== "[" && top !== "{");
+
+/** Reads CSS for cleanCss, one token at a time, keeping what it has read that refers to no URL on this site. */
+class CssCleaner {
+  private out = "";
+  private remote = false;
+  /** Where the CSS is read to. */
+  private i = 0;
   // The declaration, or rule prelude, being read: where it starts, and whether it refers to this site.
-  let start = 0;
-  let local = false;
+  private start = 0;
+  private local = false;
   // Open functions (by name) and brackets; ";", "{" and "}" end a declaration only outside them.
-  const open: string[] = [];
-  let inUrlFunction = 0;
-  const refer = (value: string) => {
-    const kind = urlKind(value, pageUrl);
-    if (kind === "local") local = true;
-    else if (kind === "remote") remote = true;
-  };
-  const close = () => {
-    if (URL_FUNCTIONS.has(open.pop() ?? "")) inUrlFunction--;
-  };
-  let i = 0;
-  while (i < css.length) {
+  private readonly open: string[] = [];
+  private inUrlFunction = 0;
+
+  constructor(
+    private readonly css: string,
+    private readonly pageUrl: string,
+  ) {}
+
+  clean(): CleanCss {
+    while (this.i < this.css.length) this.token();
+    if (!this.local) this.out += this.css.slice(this.start);
+    return { css: this.out, remote: this.remote };
+  }
+
+  /** Reads the token at `i`. */
+  private token(): void {
+    const { css, i } = this;
     const c = css[i]!;
-    if (c === "/" && css[i + 1] === "*") {
-      const end = css.indexOf("*/", i + 2);
-      i = end < 0 ? css.length : end + 2;
-    } else if (c === '"' || c === "'") {
-      const [value, next] = readString(css, i);
-      i = next;
-      // Strings in a function that loads them, but not a format's, as in `type("image/png")`.
-      if (inUrlFunction > 0 && open.at(-1) !== "type") refer(value);
-    } else if (isNameChar(c) || isEscape(css, i)) {
-      const [name, next] = readName(css, i);
-      i = next;
-      if (css[i] !== "(") continue;
-      i++;
-      const fn = name.toLowerCase();
-      let j = i;
-      while (isSpace(css[j])) j++;
-      if (fn === "url" && css[j] !== '"' && css[j] !== "'") {
-        const [value, after] = readUrl(css, i);
-        i = after;
-        refer(value);
-        continue;
-      }
-      if (inUrlFunction > 0 && (OPAQUE_FUNCTIONS.has(fn) || fn.startsWith("--"))) local = true;
-      open.push(fn);
-      if (URL_FUNCTIONS.has(fn)) inUrlFunction++;
-    } else if (c === "(" || c === "[" || (c === "{" && open.length > 0)) {
-      open.push(c);
-      i++;
-    } else if (c === ")" || c === "]" || (c === "}" && open.length > 0)) {
-      // Each closes only its own kind: a function or "(", a "[", or a "{".
-      const top = open.at(-1);
-      if (top !== undefined && (c === "]" ? top === "[" : c === "}" ? top === "{" : top !== "[" && top !== "{")) close();
-      i++;
-    } else if (c === ";" || c === "{" || c === "}") {
-      if (!local) out += css.slice(start, i);
-      out += c;
-      i++;
-      start = i;
-      local = false;
-    } else {
-      i++;
+    if (c === "/" && css[i + 1] === "*") return this.comment();
+    if (isNameChar(c) || isEscape(css, i)) return this.name();
+    switch (c) {
+      case '"':
+      case "'":
+        return this.string();
+      case "(":
+      case "[":
+        return this.bracket(c);
+      case ")":
+      case "]":
+        return this.closeBracket(c);
+      case "{":
+      case "}":
+        return this.brace(c);
+      case ";":
+        return this.end(c);
+      default:
+        this.i++;
     }
   }
-  if (!local) out += css.slice(start);
-  return { css: out, remote };
+
+  private comment(): void {
+    const end = this.css.indexOf("*/", this.i + 2);
+    this.i = end < 0 ? this.css.length : end + 2;
+  }
+
+  private string(): void {
+    const [value, next] = readString(this.css, this.i);
+    this.i = next;
+    // Strings in a function that loads them, but not a format's, as in `type("image/png")`.
+    if (this.inUrlFunction > 0 && this.open.at(-1) !== "type") this.refer(value);
+  }
+
+  /** A name, which may start a function. */
+  private name(): void {
+    const [name, next] = readName(this.css, this.i);
+    this.i = next;
+    if (this.css[this.i] !== "(") return;
+    this.i++;
+    this.func(name.toLowerCase());
+  }
+
+  /** A function, after its "(": an unquoted `url(` is read whole, and any other stays open until its ")". */
+  private func(fn: string): void {
+    let j = this.i;
+    while (isSpace(this.css[j])) j++;
+    if (fn === "url" && this.css[j] !== '"' && this.css[j] !== "'") {
+      const [value, after] = readUrl(this.css, this.i);
+      this.i = after;
+      return this.refer(value);
+    }
+    if (this.inUrlFunction > 0 && (OPAQUE_FUNCTIONS.has(fn) || fn.startsWith("--"))) this.local = true;
+    this.open.push(fn);
+    if (URL_FUNCTIONS.has(fn)) this.inUrlFunction++;
+  }
+
+  private bracket(c: string): void {
+    this.open.push(c);
+    this.i++;
+  }
+
+  /** A ")", "]" or "}", which closes only its own kind: a function or "(", a "[", or a "{". */
+  private closeBracket(c: string): void {
+    const top = this.open.at(-1);
+    if (top !== undefined && closes(c, top)) this.close();
+    this.i++;
+  }
+
+  /** A "{" or "}" inside a function or bracket is a bracket; outside, it ends a declaration or rule prelude. */
+  private brace(c: string): void {
+    if (this.open.length === 0) this.end(c);
+    else if (c === "{") this.bracket(c);
+    else this.closeBracket(c);
+  }
+
+  /** The end of a declaration or rule prelude, which is kept unless it refers to this site. */
+  private end(c: string): void {
+    if (!this.local) this.out += this.css.slice(this.start, this.i);
+    this.out += c;
+    this.i++;
+    this.start = this.i;
+    this.local = false;
+  }
+
+  private refer(value: string): void {
+    const kind = urlKind(value, this.pageUrl);
+    if (kind === "local") this.local = true;
+    else if (kind === "remote") this.remote = true;
+  }
+
+  private close(): void {
+    if (URL_FUNCTIONS.has(this.open.pop() ?? "")) this.inUrlFunction--;
+  }
 }

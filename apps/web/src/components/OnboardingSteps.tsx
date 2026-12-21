@@ -4,10 +4,19 @@
 // proxy is installed there, so that page adds it at once.
 
 import { useEffect, useState, type ReactNode } from "react";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, type UseQueryResult } from "@tanstack/react-query";
 import { RadioGroup } from "@base-ui/react/radio-group";
 import { Radio } from "@base-ui/react/radio";
-import { CATEGORIES, type Category, type DomainCheck, type HostnameCheck, type OnboardingSetup, type Role } from "@flaremail/api";
+import {
+  CATEGORIES,
+  type Category,
+  type CloudflareZone,
+  type DomainCheck,
+  type HostnameCheck,
+  type OnboardingSetup,
+  type Role,
+  type TokenCheck,
+} from "@flaremail/api";
 import { AlertTriangle, CheckCircle2, ExternalLink, Globe, Plus, Trash2, Users, XCircle } from "./icons";
 import { api } from "../lib/api";
 import { useDebounced } from "../lib/debounce";
@@ -57,7 +66,7 @@ export function StepHeader({ title, children }: { title: string; children?: Reac
   );
 }
 
-export function ExternalA({ href, children }: { href: string; children: ReactNode }) {
+function ExternalA({ href, children }: { href: string; children: ReactNode }) {
   return (
     <a href={href} target="_blank" rel="noreferrer" className="inline-flex items-center gap-0.5 font-medium text-accent hover:underline">
       {children}
@@ -140,21 +149,7 @@ export function DomainStep({ plan, update, setup }: StepProps) {
           it arrives here. Mail it receives somewhere else today stops arriving there.
         </p>
       </StepHeader>
-      {failedChecks.length > 0 && (
-        <div className="mb-5">
-          <Notice tone="warn">
-            <p className="mb-1 font-medium">flaremail cannot do everything it needs with this API token.</p>
-            <ul className="list-disc space-y-0.5 pl-5">
-              {failedChecks.map((c) => (
-                <li key={c.area}>{c.detail}</li>
-              ))}
-            </ul>
-            <p className="mt-1">
-              Edit the token in Cloudflare (its value stays the same), then reload this page. <ExternalA href={TOKEN_URL}>See the permissions</ExternalA>
-            </p>
-          </Notice>
-        </div>
-      )}
+      {failedChecks.length > 0 && <TokenProblems checks={failedChecks} />}
       {zones.isPending ? (
         <Loading label="Finding your domains…" />
       ) : zones.isError ? (
@@ -166,58 +161,107 @@ export function DomainStep({ plan, update, setup }: StepProps) {
         </Notice>
       ) : (
         <div className="flex flex-col gap-4">
-          <RadioGroup
-            aria-label="Domain"
-            value={subdomain ? null : plan.domain}
-            onValueChange={(v) => {
-              setSubdomain(false);
-              update({ domain: v as string, webHostname: "" });
-            }}
-            className="grid gap-2 sm:grid-cols-2"
-          >
-            {active.map((z) => (
-              <Radio.Root
-                key={z.id}
-                value={z.name}
-                className="flex cursor-pointer items-center gap-3 rounded-lg border border-line px-3.5 py-3 text-left text-sm transition-colors hover:bg-hover data-checked:border-accent data-checked:bg-accent-soft/50"
-              >
-                <Globe className="size-5 shrink-0 text-muted" aria-hidden />
-                <span className="min-w-0 flex-1 truncate font-medium">{z.name}</span>
-                {z.added && <Badge>Added</Badge>}
-                <Radio.Indicator className="text-accent">
-                  <CheckCircle2 className="size-5" />
-                </Radio.Indicator>
-              </Radio.Root>
-            ))}
-          </RadioGroup>
-          {subdomain ? (
-            <Field label="Subdomain" hint="A subdomain of one of your domains, such as mail.example.com, when the domain itself gets mail elsewhere.">
-              <Input value={plan.domain} onChange={(e) => update({ domain: e.target.value.trim(), webHostname: "" })} placeholder="team.example.com" />
-            </Field>
-          ) : (
-            <p className="text-sm">
-              <button type="button" className="font-medium text-accent hover:underline" onClick={() => setSubdomain(true)}>
-                Use a subdomain instead
-              </button>
-            </p>
-          )}
-          {check.isFetching && (
-            <p className="flex items-center gap-2 text-sm text-muted">
-              <Spinner /> Checking {name}…
-            </p>
-          )}
-          {check.isError && <ErrorBox error={check.error} />}
-          {check.data && !check.isFetching && (
-            <>
-              <Problems problems={check.data.problems} warnings={check.data.warnings} />
-              {check.data.problems.length === 0 && (
-                <p className="flex items-center gap-2 text-sm text-ok">
-                  <CheckCircle2 className="size-4" aria-hidden /> {check.data.name} is ready to set up.
-                </p>
-              )}
-            </>
-          )}
+          <DomainPicker zones={active} domain={plan.domain} update={update} subdomain={subdomain} setSubdomain={setSubdomain} />
+          <DomainCheckStatus name={name} check={check} />
         </div>
+      )}
+    </>
+  );
+}
+
+/** What the API token cannot do, from the checks setup ran on it. */
+function TokenProblems({ checks }: { checks: TokenCheck[] }) {
+  return (
+    <div className="mb-5">
+      <Notice tone="warn">
+        <p className="mb-1 font-medium">flaremail cannot do everything it needs with this API token.</p>
+        <ul className="list-disc space-y-0.5 pl-5">
+          {checks.map((c) => (
+            <li key={c.area}>{c.detail}</li>
+          ))}
+        </ul>
+        <p className="mt-1">
+          Edit the token in Cloudflare (its value stays the same), then reload this page. <ExternalA href={TOKEN_URL}>See the permissions</ExternalA>
+        </p>
+      </Notice>
+    </div>
+  );
+}
+
+/** The account's active domains to choose from, or a subdomain of one typed in. */
+function DomainPicker({
+  zones,
+  domain,
+  update,
+  subdomain,
+  setSubdomain,
+}: {
+  zones: CloudflareZone[];
+  domain: string;
+  update: StepProps["update"];
+  subdomain: boolean;
+  setSubdomain: (subdomain: boolean) => void;
+}) {
+  return (
+    <>
+      <RadioGroup
+        aria-label="Domain"
+        value={subdomain ? null : domain}
+        onValueChange={(v) => {
+          setSubdomain(false);
+          update({ domain: v as string, webHostname: "" });
+        }}
+        className="grid gap-2 sm:grid-cols-2"
+      >
+        {zones.map((z) => (
+          <Radio.Root
+            key={z.id}
+            value={z.name}
+            className="flex cursor-pointer items-center gap-3 rounded-lg border border-line px-3.5 py-3 text-left text-sm transition-colors hover:bg-hover data-checked:border-accent data-checked:bg-accent-soft/50"
+          >
+            <Globe className="size-5 shrink-0 text-muted" aria-hidden />
+            <span className="min-w-0 flex-1 truncate font-medium">{z.name}</span>
+            {z.added && <Badge>Added</Badge>}
+            <Radio.Indicator className="text-accent">
+              <CheckCircle2 className="size-5" />
+            </Radio.Indicator>
+          </Radio.Root>
+        ))}
+      </RadioGroup>
+      {subdomain ? (
+        <Field label="Subdomain" hint="A subdomain of one of your domains, such as mail.example.com, when the domain itself gets mail elsewhere.">
+          <Input value={domain} onChange={(e) => update({ domain: e.target.value.trim(), webHostname: "" })} placeholder="team.example.com" />
+        </Field>
+      ) : (
+        <p className="text-sm">
+          <button type="button" className="font-medium text-accent hover:underline" onClick={() => setSubdomain(true)}>
+            Use a subdomain instead
+          </button>
+        </p>
+      )}
+    </>
+  );
+}
+
+/** Whether the chosen domain can be set up: a spinner while it is checked, then its problems or that it is ready. */
+function DomainCheckStatus({ name, check }: { name: string; check: UseQueryResult<DomainCheck> }) {
+  return (
+    <>
+      {check.isFetching && (
+        <p className="flex items-center gap-2 text-sm text-muted">
+          <Spinner /> Checking {name}…
+        </p>
+      )}
+      {check.isError && <ErrorBox error={check.error} />}
+      {check.data && !check.isFetching && (
+        <>
+          <Problems problems={check.data.problems} warnings={check.data.warnings} />
+          {check.data.problems.length === 0 && (
+            <p className="flex items-center gap-2 text-sm text-ok">
+              <CheckCircle2 className="size-4" aria-hidden /> {check.data.name} is ready to set up.
+            </p>
+          )}
+        </>
       )}
     </>
   );

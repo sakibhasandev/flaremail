@@ -7,9 +7,9 @@ import { SPAM_VERDICTS, type SpamFilterResult, type SpamVerdict } from "@flarema
 import { isObject } from "./run";
 
 /** Below this probability of `legitimate`, a message goes to Junk. */
-export const JUNK_BELOW = 0.2;
+const JUNK_BELOW = 0.2;
 /** Below this, it stays in the Inbox with a warning. */
-export const WARN_BELOW = 0.5;
+const WARN_BELOW = 0.5;
 
 export const SPAM_QUESTION = {
   type: "choice",

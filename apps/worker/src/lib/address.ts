@@ -37,8 +37,3 @@ export function deliveryAddress(address: string): { local: string; domain: strin
   const plus = parts.local.indexOf("+");
   return plus > 0 ? { local: parts.local.slice(0, plus), domain: parts.domain } : parts;
 }
-
-/** True when `domain` equals `parent` or is under it. */
-export function isSameOrSubdomain(domain: string, parent: string): boolean {
-  return domain === parent || domain.endsWith(`.${parent}`);
-}

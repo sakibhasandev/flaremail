@@ -10,17 +10,26 @@ export function parseUidSet(text: string, maxUid: number): UidRange[] | null {
   if (!text.trim()) return [];
   const ranges: UidRange[] = [];
   for (const piece of text.split(",")) {
-    const m = /^\s*(\d+|\*)(?::(\d+|\*))?\s*$/.exec(piece);
-    if (!m) return null;
-    const a = m[1] === "*" ? maxUid : Number(m[1]);
-    const b = m[2] === undefined ? a : m[2] === "*" ? maxUid : Number(m[2]);
-    if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return null;
-    ranges.push(a <= b ? [a, b] : [b, a]);
+    const range = parseUidRange(piece, maxUid);
+    if (!range) return null;
+    ranges.push(range);
   }
   return normalizeRanges(ranges);
 }
 
-export function normalizeRanges(ranges: UidRange[]): UidRange[] {
+/** Parses one piece of a set, `n` or `n:m`, as a range from the lower UID to the higher. */
+function parseUidRange(piece: string, maxUid: number): UidRange | null {
+  const m = /^\s*(\d+|\*)(?::(\d+|\*))?\s*$/.exec(piece);
+  if (!m) return null;
+  const a = uidValue(m[1]!, maxUid);
+  const b = m[2] === undefined ? a : uidValue(m[2], maxUid);
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b)) return null;
+  return a <= b ? [a, b] : [b, a];
+}
+
+const uidValue = (token: string, maxUid: number) => (token === "*" ? maxUid : Number(token));
+
+function normalizeRanges(ranges: UidRange[]): UidRange[] {
   const sorted = [...ranges].sort((x, y) => x[0] - y[0]);
   const out: UidRange[] = [];
   for (const r of sorted) {

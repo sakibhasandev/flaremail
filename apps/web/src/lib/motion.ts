@@ -43,6 +43,14 @@ export function crossfade(change: () => void, image?: string | null): void {
 }
 
 /**
+ * For `usePresence`: whether to render something that animates out (`shown`), and whether
+ * it is leaving, which it is while still mounted after it has closed.
+ */
+export function presence(open: boolean, mounted: boolean): { shown: boolean; leaving: boolean } {
+  return { shown: mounted || open, leaving: mounted && !open };
+}
+
+/**
  * Keeps something on the page while it animates out. Returns whether to render
  * it, and whether it is leaving, for the element to take its exit animation.
  * It is removed once that animation ends (`onAnimationEnd`), or after `maxMs`
@@ -54,14 +62,14 @@ export function usePresence(
 ): { mounted: boolean; leaving: boolean; onAnimationEnd: (e: AnimationEvent<Element>) => void } {
   const [mounted, setMounted] = useState(open);
   if (open && !mounted) setMounted(true);
-  const leaving = mounted && !open;
+  const { shown, leaving } = presence(open, mounted);
   useEffect(() => {
     if (!leaving) return;
     const timer = window.setTimeout(() => setMounted(false), maxMs);
     return () => window.clearTimeout(timer);
   }, [leaving, maxMs]);
   return {
-    mounted: mounted || open,
+    mounted: shown,
     leaving,
     // Only the element's own animation: its children's bubble up here too.
     onAnimationEnd: (e) => {

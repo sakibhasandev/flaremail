@@ -14,6 +14,7 @@ import type {
   EmptyFolderResult,
   FolderRole,
   MessageDetail,
+  MessageIndexEntry,
   Page,
   SaveDraftRequest,
   SearchIndexStatus,
@@ -26,7 +27,7 @@ import type {
 } from "@flaremail/api";
 import { ASSIST_ACTIONS, MAX_CONTACTS, SEARCH_SORTS } from "@flaremail/api";
 import { CATEGORIES, MAX_MESSAGE_BYTES, UNSUBSCRIBED_KEYWORD, type Category, type UnsubscribeInfo, type UnsubscribeResult } from "@flaremail/api";
-import { mailboxStub } from "../../env";
+import { mailboxStub, type AppEnv } from "../../env";
 import { requireMailbox, type MailboxNeed } from "../../auth/context";
 import { connectedAgents, mailboxAddresses, type MailboxRow } from "../../directory/directory";
 import { aiSettings } from "../../ai/settings";
@@ -174,7 +175,7 @@ mailRoutes.get("/mailboxes/:mailbox/messages", async (c) => {
 });
 
 /** An IANA time zone name, such as `Asia/Dhaka` or `UTC`. */
-export function timeZoneParam(value: string | undefined): string | undefined {
+function timeZoneParam(value: string | undefined): string | undefined {
   if (value === undefined || value === "") return undefined;
   try {
     return new Intl.DateTimeFormat("en-US", { timeZone: value }).resolvedOptions().timeZone;
@@ -289,6 +290,40 @@ mailRoutes.get("/mailboxes/:mailbox/messages/:id", async (c) => {
   return c.json(detail);
 });
 
+/** Writes to a list to ask it to stop, from the address the list sends to, so the list knows whom to drop. */
+async function emailUnsubscribe(
+  env: AppEnv,
+  mailbox: MailboxRow,
+  entry: Pick<MessageIndexEntry, "id" | "to" | "cc">,
+  mailto: NonNullable<ReturnType<typeof parseMailto>>,
+): Promise<void> {
+  const own = (await mailboxAddresses(db(env), [mailbox.id])).get(mailbox.id) ?? [];
+  const received = [...entry.to, ...entry.cc].map((a) => normalizeAddress(a.address)).find((a) => a && own.includes(a));
+  const from = received ?? own[0];
+  if (!from) throw new ApiError(409, "conflict", "This mailbox has no address to send from.");
+  await sendFields(
+    env,
+    mailbox,
+    { from, to: [mailto.to], subject: mailto.subject || "Unsubscribe", text: mailto.body || "Unsubscribe", save_copy: false },
+    // Twice for one message sends once.
+    { idempotencyKey: `unsubscribe:${entry.id}`, defaultSaveCopy: false },
+  );
+}
+
+/** Asks the sender to stop: with a one-click request, or else an email. Null when neither works. */
+async function askToStop(
+  env: AppEnv,
+  mailbox: MailboxRow,
+  entry: Pick<MessageIndexEntry, "id" | "to" | "cc">,
+  info: UnsubscribeInfo,
+): Promise<UnsubscribeResult | null> {
+  if (info.one_click && info.url && (await postOneClick(info.url))) return { method: "one_click" };
+  const mailto = info.mailto ? parseMailto(info.mailto) : null;
+  if (!mailto) return null;
+  await emailUnsubscribe(env, mailbox, entry, mailto);
+  return { method: "email" };
+}
+
 /**
  * Asks the sender to stop, the way the message offers: an RFC 8058 one-click request, or
  * an email from the address the message came to. A sender with only a web page is left
@@ -307,24 +342,7 @@ mailRoutes.post("/mailboxes/:mailbox/messages/:id/unsubscribe", async (c) => {
   const info = unsubscribeInfo(parseHeaderFields(entry.header ?? ""), content.html, content.text);
   if (!info) throw new ApiError(409, "conflict", "This message gives no way to unsubscribe.");
 
-  let result: UnsubscribeResult | null = null;
-  if (info.one_click && info.url && (await postOneClick(info.url))) result = { method: "one_click" };
-  const mailto = !result && info.mailto ? parseMailto(info.mailto) : null;
-  if (mailto) {
-    // From the address the list sends to, so the list knows whom to drop.
-    const own = (await mailboxAddresses(db(c.env), [mailbox.id])).get(mailbox.id) ?? [];
-    const received = [...entry.to, ...entry.cc].map((a) => normalizeAddress(a.address)).find((a) => a && own.includes(a));
-    const from = received ?? own[0];
-    if (!from) throw new ApiError(409, "conflict", "This mailbox has no address to send from.");
-    await sendFields(
-      c.env,
-      mailbox,
-      { from, to: [mailto.to], subject: mailto.subject || "Unsubscribe", text: mailto.body || "Unsubscribe", save_copy: false },
-      // Twice for one message sends once.
-      { idempotencyKey: `unsubscribe:${entry.id}`, defaultSaveCopy: false },
-    );
-    result = { method: "email" };
-  }
+  const result = await askToStop(c.env, mailbox, entry, info);
   if (!result) {
     // Only a mailto: link that could not be read.
     if (!info.url) throw new ApiError(409, "conflict", "This message's unsubscribe link cannot be used.");
@@ -579,7 +597,7 @@ export async function readerOf(c: Ctx, mailbox: MailboxRow): Promise<Reader> {
   return { name: mailbox.display_name, addresses: addresses.map((a) => a.toLowerCase()), timeZone: timeZoneParam(c.req.query("tz")) };
 }
 
-export const aiUnavailable = () => new ApiError(503, "ai_unavailable", "Workers AI did not answer. Try again in a moment.");
+const aiUnavailable = () => new ApiError(503, "ai_unavailable", "Workers AI did not answer. Try again in a moment.");
 
 /** The most messages of a conversation a summary reads: the newest. */
 const SUMMARY_MESSAGES = 30;

@@ -14,7 +14,7 @@ import { db } from "../directory/db";
 import { randomToken, sha256Hex, timingSafeEqual } from "../lib/crypto";
 import { ApiError, conflict, forbidden, notConfigured } from "../lib/errors";
 
-export const SETUP_COOKIE = "flaremail_setup";
+const SETUP_COOKIE = "flaremail_setup";
 const SESSION_MS = 24 * 60 * 60 * 1000;
 const THROTTLE_WINDOW = 15 * 60 * 1000;
 

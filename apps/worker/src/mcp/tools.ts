@@ -21,7 +21,7 @@ export interface ToolContext {
   limits?: Partial<TextLimits>;
 }
 
-export interface TextLimits {
+interface TextLimits {
   /** The most of a message's text `get_message` returns. */
   message: number;
   /** The most of each message's own text `get_thread` returns. */
@@ -94,7 +94,7 @@ interface ToolAnnotations {
 
 type Args = Record<string, unknown>;
 
-export interface Tool {
+interface Tool {
   name: string;
   title: string;
   description: string;

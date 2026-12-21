@@ -400,18 +400,21 @@ describe("domain setup through the Cloudflare API", () => {
   let sending: Response | null = null;
   const withToken = { FLAREMAIL_CF_API_TOKEN: "cf-token", CF_ACCOUNT_ID: "acc_1" };
 
-  stubCloudflare(calls, (method, path) => {
-    if (method === "GET" && path.startsWith("/zones?name=") && zoneLookup === "fails") {
-      return cfError(403, { code: 9109, message: "Unauthorized to access requested resource" });
-    }
-    if (method === "GET" && path.includes("/dns_records")) return ok([]);
-    if (method === "GET" && path.startsWith("/zones/zone_1/email/routing/rules?")) return ok([]);
-    if (method === "POST" && path === "/zones/zone_1/email/routing/dns") return routing?.clone() ?? ok([]);
-    if (method === "POST" && path === "/zones/zone_1/email/sending/subdomains") return sending?.clone() ?? ok({ id: "sub_1" });
-    if (method === "GET" && path === "/zones/zone_1/email/sending/subdomains") return ok([{ id: "sub_9", name: "news.example.com" }]);
-    if (method === "PATCH" && path.startsWith("/zones/zone_1/email/sending/subdomains/")) return ok({});
-    return undefined;
-  });
+  // Method, a test of the path, and the answer. The first route that matches answers.
+  const routes: [string, (path: string) => boolean, () => Response][] = [
+    [
+      "GET",
+      (p) => zoneLookup === "fails" && p.startsWith("/zones?name="),
+      () => cfError(403, { code: 9109, message: "Unauthorized to access requested resource" }),
+    ],
+    ["GET", (p) => p.includes("/dns_records"), () => ok([])],
+    ["GET", (p) => p.startsWith("/zones/zone_1/email/routing/rules?"), () => ok([])],
+    ["POST", (p) => p === "/zones/zone_1/email/routing/dns", () => routing?.clone() ?? ok([])],
+    ["POST", (p) => p === "/zones/zone_1/email/sending/subdomains", () => sending?.clone() ?? ok({ id: "sub_1" })],
+    ["GET", (p) => p === "/zones/zone_1/email/sending/subdomains", () => ok([{ id: "sub_9", name: "news.example.com" }])],
+    ["PATCH", (p) => p.startsWith("/zones/zone_1/email/sending/subdomains/"), () => ok({})],
+  ];
+  stubCloudflare(calls, (method, path) => routes.find(([m, matches]) => m === method && matches(path))?.[2]());
 
   const domain = (name: string): DomainRow => ({
     id: `dom_${name}`,

@@ -6,7 +6,7 @@ import { contactMatches, type Contact, type EmailAddress } from "@flaremail/api"
 import { formatAddress, parseAddressInput } from "./format";
 
 /** Where one recipient in a field starts and ends, and its text. */
-export interface RecipientSpan {
+interface RecipientSpan {
   start: number;
   end: number;
   text: string;

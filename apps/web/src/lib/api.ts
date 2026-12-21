@@ -100,7 +100,3 @@ export function errorMessage(err: unknown): string {
   if (err instanceof Error) return err.message;
   return "Something went wrong.";
 }
-
-export function isForbidden(err: unknown): boolean {
-  return err instanceof ApiError && err.status === 403;
-}

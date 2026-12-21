@@ -16,13 +16,13 @@ import { accountId, cf, CloudflareApiError, cfRequest } from "./api";
 import { isPermissionError } from "./web";
 
 /** Vectors per upsert; the API takes up to 5,000. */
-export const UPSERT_BATCH = 1000;
+const UPSERT_BATCH = 1000;
 /** IDs per delete; the API names no limit. */
-export const DELETE_BATCH = 1000;
+const DELETE_BATCH = 1000;
 /** The most matches a query returns without values or metadata. */
-export const MAX_TOP_K = 100;
+const MAX_TOP_K = 100;
 
-export interface VectorMatch {
+interface VectorMatch {
   id: string;
   score: number;
 }

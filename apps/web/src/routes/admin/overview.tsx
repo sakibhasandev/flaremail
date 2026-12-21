@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { createFileRoute, Link } from "@tanstack/react-router";
 import { useQuery } from "@tanstack/react-query";
 import { CheckCircle2, ChevronRight, Circle, Globe, Inbox, Users, XCircle, type IconComponent } from "../../components/icons";
+import type { SetupStatus } from "@flaremail/api";
 import { setupQuery } from "../../lib/queries";
 import { Badge, Card, ErrorBox, IconTile, Loading, PageHeader, Section } from "../../components/ui";
 import { UpdatesSection } from "../../components/Updates";
@@ -37,8 +38,6 @@ function Overview() {
   if (setup.isPending) return <Loading />;
   if (setup.isError) return <ErrorBox error={setup.error} />;
   const s = setup.data;
-  const accessOk = Boolean(s.access.team_domain && s.access.audience_set);
-  const left = [Boolean(s.web_hostname), accessOk, Boolean(s.owner_email)].filter((ok) => !ok).length;
   return (
     <>
       <PageHeader title="Overview" description="How this flaremail is set up. Everything lives in your own Cloudflare account." />
@@ -47,12 +46,24 @@ function Overview() {
         <Stat icon={Inbox} label={s.mailbox_count === 1 ? "Mailbox" : "Mailboxes"} value={s.mailbox_count} to="/admin/mailboxes" />
         <Stat icon={Users} label={s.user_count === 1 ? "Person" : "People"} value={s.user_count} to="/admin/users" />
       </div>
-      <Section
-        title="Setup"
-        description={
-          left === 0 ? "Everything required is done." : `${left} required ${left === 1 ? "setting needs" : "settings need"} attention.`
-        }
-      >
+      <SetupChecks setup={s} />
+      <UpdatesSection />
+      <InstallCountSection />
+    </>
+  );
+}
+
+/** Each part of setup, whether it is done, and what to do when it is not. */
+function SetupChecks({ setup: s }: { setup: SetupStatus }) {
+  const accessOk = Boolean(s.access.team_domain && s.access.audience_set);
+  const left = [Boolean(s.web_hostname), accessOk, Boolean(s.owner_email)].filter((ok) => !ok).length;
+  return (
+    <Section
+      title="Setup"
+      description={
+        left === 0 ? "Everything required is done." : `${left} required ${left === 1 ? "setting needs" : "settings need"} attention.`
+      }
+    >
       <Card>
         <ul className="divide-y divide-line">
           <Check ok={Boolean(s.web_hostname)} title="Web hostname">
@@ -102,10 +113,7 @@ function Overview() {
           </Check>
         </ul>
       </Card>
-      </Section>
-      <UpdatesSection />
-      <InstallCountSection />
-    </>
+    </Section>
   );
 }
 

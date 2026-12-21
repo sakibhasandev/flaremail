@@ -37,6 +37,7 @@ import {
   type AttachmentInfo,
   type EmailAddress,
   type Folder,
+  type FolderRole,
   type MessageDetail,
   type MessageSummary,
   type SenderRule,
@@ -329,12 +330,7 @@ function useListPager(mailboxId: string, slug: string, id: string, folders: Fold
     ],
     [first.data, restParams, rest.data],
   );
-  // Where the open message was when it was first found in the lists.
-  const [pin, setPin] = useState<PagerPin>();
-  const found = pin?.item.id === id ? undefined : pinAt(loaded, id);
-  if (found) setPin(found);
-  const kept = pin?.item.id === id ? pin : undefined;
-  const [firstItems, restItems] = useMemo(() => keepInPlace(loaded, kept), [loaded, kept]);
+  const { kept, firstItems, restItems } = useKeptInPlace(loaded, id);
   const items = useMemo(() => [...firstItems, ...restItems], [firstItems, restItems]);
   const position = items.findIndex((item) => item.id === id);
   // The section the open message is in, which loads more at its own end.
@@ -355,19 +351,31 @@ function useListPager(mailboxId: string, slug: string, id: string, folders: Fold
       void navigate({ to: "/$mailboxId/$folder/$messageId", params: { mailboxId, folder: slug, messageId: next.id }, search });
     }
   };
-  // A filtered list counts what it has loaded; a whole folder knows its size, sectioned or not.
-  const counted = !restParams && (params.q || params.is || params.category);
-  const total = counted
-    ? `${items.length}${first.hasNextPage ? "+" : ""}`
-    : params.group
-      ? listCounts(listFolder).total
-      : (listFolder?.total ?? items.length);
+  const total = pagerTotal(params, restParams, listFolder, items.length, first.hasNextPage);
   const hasNext =
     !first.isFetchingNextPage && !rest.isFetchingNextPage && (items[position + 1] !== undefined || (position >= 0 && section.hasNextPage));
   /** The open message's row in the list, and the rows either side, to load ahead. */
   const current = position >= 0 ? items[position] : undefined;
   const neighbors = [items[position - 1], items[position + 1]].filter((x): x is MessageSummary => x !== undefined && position >= 0).map((x) => x.id);
   return { position, total, go, hasNext, current, neighbors };
+}
+
+/** The pager's count, the N in "3 of N". A filtered list counts what it has loaded; a whole folder knows its size, sectioned or not. */
+function pagerTotal(params: ListParams, restParams: ListParams | undefined, listFolder: Folder | undefined, loaded: number, more: boolean): number | string {
+  if (!restParams && (params.q || params.is || params.category)) return `${loaded}${more ? "+" : ""}`;
+  if (params.group) return listCounts(listFolder).total;
+  return listFolder?.total ?? loaded;
+}
+
+/** The lists with the open message kept where it was when it was first found in them (see `keepInPlace`). */
+function useKeptInPlace(loaded: [MessageSummary[], MessageSummary[]], id: string) {
+  // Where the open message was when it was first found in the lists.
+  const [pin, setPin] = useState<PagerPin>();
+  const found = pin?.item.id === id ? undefined : pinAt(loaded, id);
+  if (found) setPin(found);
+  const kept = pin?.item.id === id ? pin : undefined;
+  const [firstItems, restItems] = useMemo(() => keepInPlace(loaded, kept), [loaded, kept]);
+  return { kept, firstItems, restItems };
 }
 
 function ListPager({ pager }: { pager: ReturnType<typeof useListPager> }) {
@@ -491,14 +499,21 @@ function useSuggestReplies(mailboxId: string, m: MessageDetail, folder: Folder |
   const { data: me } = useSuspenseQuery(meQuery);
   if (!ai.data?.writing_help || !wanted || !thread) return false;
   const own = new Set(me.mailboxes.find((x) => x.id === mailboxId)?.addresses.map((a) => a.toLowerCase()));
-  const from = m.from?.address.toLowerCase();
-  const auth = m.authentication;
-  if (!from || own.has(from) || NO_REPLY.test(from)) return false;
-  if (folder?.role === "junk" || folder?.role === "trash" || folder?.role === "drafts" || folder?.role === "sent") return false;
-  if (m.category !== null || m.unsubscribe !== null || hasFlag(m.flags, "\\Answered") || spamFlagged(m)) return false;
-  if (auth && (auth.dmarc === "fail" || (auth.spf === "fail" && auth.dkim !== "pass"))) return false;
+  if (!wantsReply(m, folder, own)) return false;
   // A later message, such as the reply already sent, answers it.
   return !thread.some((t) => t.id !== m.id && t.received_at > m.received_at);
+}
+
+/** Folders whose mail gets no suggested replies. */
+const NO_REPLY_FOLDERS = new Set<FolderRole | null | undefined>(["junk", "trash", "drafts", "sent"]);
+
+/** Whether a message is personal mail from someone other than `own` addresses that has not been answered, and not doubtful. */
+function wantsReply(m: MessageDetail, folder: Folder | undefined, own: Set<string>): boolean {
+  const from = m.from?.address.toLowerCase();
+  if (!from || own.has(from) || NO_REPLY.test(from)) return false;
+  if (NO_REPLY_FOLDERS.has(folder?.role)) return false;
+  if (m.category !== null || m.unsubscribe !== null || hasFlag(m.flags, "\\Answered") || spamFlagged(m)) return false;
+  return !failedSenderChecks(m);
 }
 
 /** Gmail's suggested replies: each starts a reply with its text. Nothing shows while they load, or if there are none. */
@@ -544,6 +559,12 @@ const LOOKS_LIKE: Record<Exclude<SpamVerdict, "legitimate">, string> = {
 function likeliestThreat(spam: SpamFilterResult): Exclude<SpamVerdict, "legitimate"> {
   const kinds = ["phishing", "scam", "spam"] as const;
   return kinds.reduce((best, k) => (spam.probabilities[k] > spam.probabilities[best] ? k : best));
+}
+
+/** Whether a message failed the checks of the domain it claims to be from: DMARC, or SPF without a passing DKIM signature. */
+function failedSenderChecks(m: MessageDetail): boolean {
+  const auth = m.authentication;
+  return !!auth && (auth.dmarc === "fail" || (auth.spf === "fail" && auth.dkim !== "pass"));
 }
 
 /** Whether the spam filter doubted a message or sent it to Junk, and the reader has not since reported it not junk. */
@@ -1115,88 +1136,29 @@ function MessageCard({
   expanded: boolean;
   onCollapse?: () => void;
 }) {
-  const navigate = useNavigate();
-  const actions = useMessageActions(mailboxId, folders);
-  const flagged = hasFlag(m.flags, "\\Flagged");
   const base = `${mbPath(mailboxId)}/messages/${m.id}`;
   const sender = m.from?.address ?? "";
-  const auth = m.authentication;
-  const authFailed = auth && (auth.dmarc === "fail" || (auth.spf === "fail" && auth.dkim !== "pass"));
+  const authFailed = failedSenderChecks(m);
   const role = folders.find((f) => f.id === m.folder_id)?.role;
   const inJunk = role === "junk";
   const suspect = spamFlagged(m);
-  const senders = useQuery({ ...sendersQuery(mailboxId), enabled: suspect && !inJunk });
-  const allowed = senderRuleFor(senders.data, sender)?.action === "allow";
-  // Spam shows no images at all, not even on request, until Report not junk or Looks safe
-  // allows its sender: neither remote ones, nor ones in the message, nor attachment previews.
-  const spamHold = inJunk ? "junk" : suspect && !allowed ? "flagged" : null;
-  // Mail that may not be from who it says never loads images by itself, but can on request.
-  const heldBack = spamHold ?? (authFailed ? "unverified" : null);
-  const [showImages, setShowImages] = useState(
-    () => !heldBack && (showImagesByDefault() || (sender !== "" && trustedImageSenders.has(sender))),
-  );
-  // A flagged message whose sender was just marked safe shows its images at once.
-  const imagesOn = !spamHold && (showImages || (suspect && allowed));
-  // Showing images prepares the body again; the one without them stays until that is done.
-  const [showingImages, startShowingImages] = useTransition();
-  const showImagesNow = () => startShowingImages(() => setShowImages(true));
+  const images = useMessageImages(mailboxId, sender, inJunk, suspect, authFailed);
+  const { spamHold, heldBack } = images;
   const cidUrl = useMemo(() => cidResolver(base, m.attachments), [base, m.attachments]);
-  const recipients = useRecipients(mailboxId, [...m.to, ...m.cc]);
   // Inline images the HTML already shows are not listed again as attachments.
   const listed = m.attachments.filter((a) => !(a.content_id && m.html?.includes(`cid:${a.content_id}`)));
 
   return (
     <article className="min-w-0">
-      <header className="flex flex-wrap items-start gap-x-4 gap-y-1 pt-4 pb-2">
-        {inJunk ? (
-          <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-surface">
-            <ShieldAlert className="size-5" />
-          </span>
-        ) : (
-          <Avatar name={displayName(m.from)} />
-        )}
-        <div className="min-w-0 flex-1">
-          <div className="flex flex-wrap items-baseline gap-x-2">
-            <span className="font-semibold"><Marked text={displayName(m.from)} part="sender" /></span>
-            {m.from?.name && <span className="break-all text-[13px] text-muted">&lt;<Marked text={m.from.address} part="sender" />&gt;</span>}
-            <UnsubscribeLink mailboxId={mailboxId} message={m} />
-          </div>
-          <div className="flex min-w-0 items-center gap-0.5 text-[13px] text-muted">
-            <span className="truncate">to {recipients}</span>
-            <MessageDetails mailboxId={mailboxId} message={m} />
-          </div>
-        </div>
-        <div className="flex shrink-0 items-center gap-0.5">
-          <Tip label={fullDate(m.date ?? m.received_at)}>
-            <time className="text-xs text-muted">{listDate(m.date ?? m.received_at)}</time>
-          </Tip>
-          <IconButton round
-            label="Star message"
-            tooltip={flagged ? "Starred" : "Not starred"}
-            render={<Toggle pressed={flagged} onPressedChange={(on) => actions.setFlagged([m.id], on)} />}
-          >
-            <Star filled={flagged} className={cx("size-4", flagged && "text-amber-400")} />
-          </IconButton>
-          <IconButton round label="Reply to sender" onClick={() => void navigate({ to: "/$mailboxId/compose", params: { mailboxId }, search: { reply: m.id } })}><Reply className="size-5" /></IconButton>
-          {onCollapse && <IconButton round label="Collapse message" onClick={onCollapse}><ChevronUp className="size-5" /></IconButton>}
-        </div>
-      </header>
+      <MessageHeader mailboxId={mailboxId} message={m} folders={folders} inJunk={inJunk} onCollapse={onCollapse} />
       <div className="min-w-0 pb-4 sm:ml-13">
-        {authFailed && (
-          <div className="mb-3 flex items-start gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
-            <AlertTriangle className="mt-0.5 size-4 shrink-0" />
-            <span>
-              This message failed sender checks (SPF {auth.spf ?? "none"}, DMARC {auth.dmarc ?? "none"}). It may not be from{" "}
-              {m.from?.address ?? "the sender it shows"}.
-            </span>
-          </div>
-        )}
+        {authFailed && <FailedChecksWarning message={m} />}
         {m.details && showsDetails(role) && !suspect && <KeyDetailsCard mailboxId={mailboxId} message={m} details={m.details} />}
         {m.html ? (
           <HtmlBody
             html={m.html}
             cacheKey={`${mailboxId}/${m.id}`}
-            allowRemote={imagesOn}
+            allowRemote={images.imagesOn}
             noImages={spamHold !== null}
             cidUrl={cidUrl}
             attachmentsPath={`${base}/attachments/`}
@@ -1205,14 +1167,14 @@ function MessageCard({
               blocked > 0 && (
                 <RemoteImagesBanner
                   reason={heldBack ?? "setting"}
-                  onShow={spamHold ? undefined : showImagesNow}
-                  showing={showingImages}
+                  onShow={spamHold ? undefined : images.showNow}
+                  showing={images.showing}
                   onAlways={
                     heldBack || !sender
                       ? undefined
                       : () => {
                           trustedImageSenders.add(sender);
-                          showImagesNow();
+                          images.showNow();
                         }
                   }
                 />
@@ -1227,6 +1189,99 @@ function MessageCard({
         {listed.length > 0 && <Attachments base={base} attachments={listed} previews={!spamHold} />}
       </div>
     </article>
+  );
+}
+
+/**
+ * Whether a message's images show, and showing them on request. `sender` is the sender's address,
+ * or "" when there is none; `suspect` and `authFailed` are `spamFlagged` and `failedSenderChecks`.
+ */
+function useMessageImages(mailboxId: string, sender: string, inJunk: boolean, suspect: boolean, authFailed: boolean) {
+  const senders = useQuery({ ...sendersQuery(mailboxId), enabled: suspect && !inJunk });
+  const allowed = senderRuleFor(senders.data, sender)?.action === "allow";
+  // Spam shows no images at all, not even on request, until Report not junk or Looks safe
+  // allows its sender: neither remote ones, nor ones in the message, nor attachment previews.
+  const spamHold = inJunk ? "junk" : suspect && !allowed ? "flagged" : null;
+  // Mail that may not be from who it says never loads images by itself, but can on request.
+  const heldBack = spamHold ?? (authFailed ? "unverified" : null);
+  const [showImages, setShowImages] = useState(
+    () => !heldBack && (showImagesByDefault() || (sender !== "" && trustedImageSenders.has(sender))),
+  );
+  // A flagged message whose sender was just marked safe shows its images at once.
+  const imagesOn = !spamHold && (showImages || (suspect && allowed));
+  // Showing images prepares the body again; the one without them stays until that is done.
+  const [showing, startShowing] = useTransition();
+  const showNow = () => startShowing(() => setShowImages(true));
+  return { spamHold, heldBack, imagesOn, showing, showNow } as const;
+}
+
+/** The top of a message in the reader: who sent it, to whom and when, with Star, Reply and Collapse. */
+function MessageHeader({
+  mailboxId,
+  message: m,
+  folders,
+  inJunk,
+  onCollapse,
+}: {
+  mailboxId: string;
+  message: MessageDetail;
+  folders: Folder[];
+  inJunk: boolean;
+  onCollapse?: () => void;
+}) {
+  const navigate = useNavigate();
+  const actions = useMessageActions(mailboxId, folders);
+  const flagged = hasFlag(m.flags, "\\Flagged");
+  const recipients = useRecipients(mailboxId, [...m.to, ...m.cc]);
+  return (
+    <header className="flex flex-wrap items-start gap-x-4 gap-y-1 pt-4 pb-2">
+      {inJunk ? (
+        <span aria-hidden className="flex size-9 shrink-0 items-center justify-center rounded-full bg-muted text-surface">
+          <ShieldAlert className="size-5" />
+        </span>
+      ) : (
+        <Avatar name={displayName(m.from)} />
+      )}
+      <div className="min-w-0 flex-1">
+        <div className="flex flex-wrap items-baseline gap-x-2">
+          <span className="font-semibold"><Marked text={displayName(m.from)} part="sender" /></span>
+          {m.from?.name && <span className="break-all text-[13px] text-muted">&lt;<Marked text={m.from.address} part="sender" />&gt;</span>}
+          <UnsubscribeLink mailboxId={mailboxId} message={m} />
+        </div>
+        <div className="flex min-w-0 items-center gap-0.5 text-[13px] text-muted">
+          <span className="truncate">to {recipients}</span>
+          <MessageDetails mailboxId={mailboxId} message={m} />
+        </div>
+      </div>
+      <div className="flex shrink-0 items-center gap-0.5">
+        <Tip label={fullDate(m.date ?? m.received_at)}>
+          <time className="text-xs text-muted">{listDate(m.date ?? m.received_at)}</time>
+        </Tip>
+        <IconButton round
+          label="Star message"
+          tooltip={flagged ? "Starred" : "Not starred"}
+          render={<Toggle pressed={flagged} onPressedChange={(on) => actions.setFlagged([m.id], on)} />}
+        >
+          <Star filled={flagged} className={cx("size-4", flagged && "text-amber-400")} />
+        </IconButton>
+        <IconButton round label="Reply to sender" onClick={() => void navigate({ to: "/$mailboxId/compose", params: { mailboxId }, search: { reply: m.id } })}><Reply className="size-5" /></IconButton>
+        {onCollapse && <IconButton round label="Collapse message" onClick={onCollapse}><ChevronUp className="size-5" /></IconButton>}
+      </div>
+    </header>
+  );
+}
+
+/** The warning on a message that failed sender checks: it may not be from who it says. */
+function FailedChecksWarning({ message: m }: { message: MessageDetail }) {
+  const auth = m.authentication;
+  return (
+    <div className="mb-3 flex items-start gap-2 rounded-md border border-danger/30 bg-danger-soft px-3 py-2 text-sm text-danger">
+      <AlertTriangle className="mt-0.5 size-4 shrink-0" />
+      <span>
+        This message failed sender checks (SPF {auth?.spf ?? "none"}, DMARC {auth?.dmarc ?? "none"}). It may not be from{" "}
+        {m.from?.address ?? "the sender it shows"}.
+      </span>
+    </div>
   );
 }
 

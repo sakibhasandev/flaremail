@@ -8,7 +8,7 @@ import type { ProxyTestCheck, ProxyTestResult } from "@flaremail/api";
 import { socketTransport, type ServerAddress, type Transport } from "../import/imap";
 
 /** How the test reaches the proxy. Tests pass fakes. */
-export interface Sockets {
+interface Sockets {
   dial: (server: ServerAddress) => Transport;
   /** Whether a plain TCP connection to the port opens, to tell a closed port from a refused certificate. */
   reachable: (host: string, port: number) => Promise<boolean>;

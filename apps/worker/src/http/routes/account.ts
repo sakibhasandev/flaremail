@@ -6,6 +6,7 @@ import {
   CATEGORIES,
   type Category,
   type DeploymentDefaults,
+  type MailboxAiSettings,
   type Me,
   type SessionRequest,
   type SessionResponse,
@@ -20,7 +21,8 @@ import {
   requireUser,
 } from "../../auth/context";
 import { issueProxyToken } from "../../auth/tokens";
-import { getConfig, saveSettings, SETTING } from "../../config";
+import type { AppEnv } from "../../env";
+import { getConfig, saveSettings, SETTING, type Config } from "../../config";
 import {
   allDomainNames,
   findAppPasswordByHash,
@@ -67,19 +69,14 @@ accountRoutes.get("/me", async (c) => {
   return c.json(me);
 });
 
-accountRoutes.post("/sessions", async (c) => {
-  const body = await readJson<SessionRequest>(c);
-  const address = normalizeAddress(requireString(body.address, "address", 320));
-  const password = normalizeAppPassword(requireString(body.password, "password", 200));
-  if (body.client_ip != null && typeof body.client_ip !== "string") throw badRequest("client_ip must be a string.");
-  // Failures are counted per address and client together, so a device
-  // retrying a stale password does not lock out the user's other devices.
-  // App passwords are random (about 79 bits), so the per-address cap only
-  // has to stop sustained guessing spread over many clients.
-  const config = await getConfig(c.env);
-  const connectingIp = c.req.header("CF-Connecting-IP") ?? "unknown";
-  const claimed = body.client_ip ? clientBlock(body.client_ip) : null;
-  const addrKey = address ?? body.address.toLowerCase().slice(0, 320);
+/**
+ * The failure counts a login is checked against, each with its cap. Failures are counted per
+ * address and client together, so a device retrying a stale password does not lock out the
+ * user's other devices. App passwords are random (about 79 bits), so the per-address cap only
+ * has to stop sustained guessing spread over many clients.
+ */
+function loginKeys(config: Config, addrKey: string, connectingIp: string, clientIp: string | undefined): [string, number][] {
+  const claimed = clientIp ? clientBlock(clientIp) : null;
   const perClient = (client: string): [string, number][] => [
     [`login:addr-ip:${addrKey}:${client}`, 10],
     [`login:ip:${client}`, 30],
@@ -99,6 +96,17 @@ accountRoutes.post("/sessions", async (c) => {
     const sender = clientBlock(connectingIp);
     keys.push(...perClient(`${sender}>${claimed}`), [`login:conn:${sender}`, 1000]);
   }
+  return keys;
+}
+
+accountRoutes.post("/sessions", async (c) => {
+  const body = await readJson<SessionRequest>(c);
+  const address = normalizeAddress(requireString(body.address, "address", 320));
+  const password = normalizeAppPassword(requireString(body.password, "password", 200));
+  if (body.client_ip != null && typeof body.client_ip !== "string") throw badRequest("client_ip must be a string.");
+  const config = await getConfig(c.env);
+  const connectingIp = c.req.header("CF-Connecting-IP") ?? "unknown";
+  const keys = loginKeys(config, address ?? body.address.toLowerCase().slice(0, 320), connectingIp, body.client_ip);
   const d = db(c.env);
   if (await isThrottled(d, keys, LOGIN_WINDOW)) {
     throw new ApiError(429, "rate_limited", "Too many failed logins. Try again later.");
@@ -173,52 +181,67 @@ const oneOf = <T extends string>(value: unknown, allowed: readonly T[], name: st
   return value as T;
 };
 
+/** A background's ID, or null for none. */
+function backgroundParam(value: unknown): string | null {
+  if (value !== null && (typeof value !== "string" || !/^[a-z0-9-]{1,40}$/.test(value))) {
+    throw badRequest("background must be a background's ID or null.");
+  }
+  return value;
+}
+
+/** The categories with an inbox tab of their own, each once. */
+function inboxTabsParam(value: unknown): Category[] {
+  if (!Array.isArray(value)) throw badRequest("inbox_tabs must be a list of categories.");
+  const tabs: Category[] = ["promotions", "social", "updates", "forums"];
+  return [...new Set(value.map((t) => oneOf(t, tabs, "inbox_tabs")))].filter((t) => CATEGORIES.includes(t));
+}
+
+function booleanParam(value: unknown, name: string): boolean {
+  if (typeof value !== "boolean") throw badRequest(`${name} must be true or false.`);
+  return value;
+}
+
+/** New mailboxes' storage quota: a positive whole number of bytes, or null for none. */
+function quotaDefault(value: unknown): number | null {
+  if (value !== null && (typeof value !== "number" || !Number.isSafeInteger(value) || value <= 0)) {
+    throw badRequest("mailbox_quota_bytes must be a positive whole number of bytes, or null.");
+  }
+  return value;
+}
+
+/** New mailboxes' daily sending limit. */
+function sendLimitDefault(value: unknown): number {
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 100_000) {
+    throw badRequest("mailbox_daily_send_limit must be a whole number from 1 to 100000.");
+  }
+  return value;
+}
+
+/** The AI features new mailboxes start with, after a change. */
+async function aiDefaults(env: AppEnv, current: MailboxAiSettings, value: unknown): Promise<MailboxAiSettings> {
+  const next = { ...current, ...readAiChange(value, "mailbox_ai") };
+  // Each new mailbox would make a Vectorize index: say now if the API token may not.
+  if (next.semantic_search && !current.semantic_search) await checkVectorize(env);
+  return next;
+}
+
 /** Changes some of the defaults; the rest keep their values. */
 accountRoutes.put("/defaults", async (c) => {
   requireOwner(c.get("auth"));
   const body = await readJson<Partial<DeploymentDefaults>>(c);
   const next: DeploymentDefaults = { ...(await getConfig(c.env)).defaults };
   if (body.theme !== undefined) next.theme = oneOf(body.theme, ["light", "dark"] as const, "theme");
-  if (body.background !== undefined) {
-    if (body.background !== null && (typeof body.background !== "string" || !/^[a-z0-9-]{1,40}$/.test(body.background))) {
-      throw badRequest("background must be a background's ID or null.");
-    }
-    next.background = body.background;
-  }
+  if (body.background !== undefined) next.background = backgroundParam(body.background);
   if (body.density !== undefined) next.density = oneOf(body.density, ["default", "comfortable", "compact"] as const, "density");
   if (body.reading_pane !== undefined) {
     next.reading_pane = oneOf(body.reading_pane, ["none", "vertical", "horizontal"] as const, "reading_pane");
   }
   if (body.inbox_type !== undefined) next.inbox_type = oneOf(body.inbox_type, ["default", "unread", "starred"] as const, "inbox_type");
-  if (body.inbox_tabs !== undefined) {
-    if (!Array.isArray(body.inbox_tabs)) throw badRequest("inbox_tabs must be a list of categories.");
-    const tabs: Category[] = ["promotions", "social", "updates", "forums"];
-    next.inbox_tabs = [...new Set(body.inbox_tabs.map((t) => oneOf(t, tabs, "inbox_tabs")))].filter((t) => CATEGORIES.includes(t));
-  }
-  if (body.show_images !== undefined) {
-    if (typeof body.show_images !== "boolean") throw badRequest("show_images must be true or false.");
-    next.show_images = body.show_images;
-  }
-  if (body.mailbox_quota_bytes !== undefined) {
-    const q = body.mailbox_quota_bytes;
-    if (q !== null && (typeof q !== "number" || !Number.isSafeInteger(q) || q <= 0)) {
-      throw badRequest("mailbox_quota_bytes must be a positive whole number of bytes, or null.");
-    }
-    next.mailbox_quota_bytes = q;
-  }
-  if (body.mailbox_daily_send_limit !== undefined) {
-    const n = body.mailbox_daily_send_limit;
-    if (typeof n !== "number" || !Number.isSafeInteger(n) || n < 1 || n > 100_000) {
-      throw badRequest("mailbox_daily_send_limit must be a whole number from 1 to 100000.");
-    }
-    next.mailbox_daily_send_limit = n;
-  }
-  if (body.mailbox_ai !== undefined) {
-    const before = next.mailbox_ai.semantic_search;
-    next.mailbox_ai = { ...next.mailbox_ai, ...readAiChange(body.mailbox_ai, "mailbox_ai") };
-    // Each new mailbox would make a Vectorize index: say now if the API token may not.
-    if (next.mailbox_ai.semantic_search && !before) await checkVectorize(c.env);
-  }
+  if (body.inbox_tabs !== undefined) next.inbox_tabs = inboxTabsParam(body.inbox_tabs);
+  if (body.show_images !== undefined) next.show_images = booleanParam(body.show_images, "show_images");
+  if (body.mailbox_quota_bytes !== undefined) next.mailbox_quota_bytes = quotaDefault(body.mailbox_quota_bytes);
+  if (body.mailbox_daily_send_limit !== undefined) next.mailbox_daily_send_limit = sendLimitDefault(body.mailbox_daily_send_limit);
+  if (body.mailbox_ai !== undefined) next.mailbox_ai = await aiDefaults(c.env, next.mailbox_ai, body.mailbox_ai);
   await saveSettings(c.env, { [SETTING.defaults]: JSON.stringify(next) });
   return c.json(next);
 });
