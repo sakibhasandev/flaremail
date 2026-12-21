@@ -32,7 +32,7 @@ import {
   type SQL,
 } from "drizzle-orm";
 import { alias, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
-import { CATEGORIES, contactMatches, labelSearchName } from "@flaremail/api";
+import { CATEGORIES, contactMatches, labelSearchName, searchTerms } from "@flaremail/api";
 import type {
   Category,
   AppendResult,
@@ -63,6 +63,7 @@ import type {
   Page,
   SearchIndexStatus,
   SearchSort,
+  SearchTerm,
   SendResult,
   SenderAction,
   SenderRule,
@@ -536,11 +537,11 @@ const SEARCH_OPERATORS = new Map<string, SearchOperator>([
 export function parseSearchQuery(q: string): SearchQuery {
   const out: SearchQuery = { folders: [], anywhere: false, is: [], categories: [], attachment: false, times: [], text: "" };
   const rest: string[] = [];
-  for (const m of q.matchAll(/(?:(\w+):)?(?:"([^"]*)"|(\S+))/g)) {
-    const operator = m[1] === undefined ? undefined : SEARCH_OPERATORS.get(m[1].toLowerCase());
-    const value = (m[2] ?? m[3] ?? "").toLowerCase();
+  for (const term of searchTerms(q)) {
+    const operator = term.op === undefined ? undefined : SEARCH_OPERATORS.get(term.op);
+    const value = term.value.toLowerCase();
     if (operator?.takes(value)) operator.read(out, value);
-    else rest.push(m[0]);
+    else rest.push(term.raw);
   }
   out.text = rest.join(" ");
   return out;
@@ -627,17 +628,16 @@ const FTS_COLUMNS: Record<string, string> = {
 };
 
 /** One term of a search as an FTS5 expression: a quoted phrase, or words that each match as a prefix; null when it has no word. */
-function ftsTerm(field: string | undefined, phrase: string | undefined, word: string | undefined): string | null {
-  const column = field && FTS_COLUMNS[field];
-  let text = phrase ?? word ?? "";
-  if (field && !column) text = `${field}:${text}`;
+function ftsTerm({ op, value, phrase }: SearchTerm): string | null {
+  const column = op && FTS_COLUMNS[op];
+  const text = op && !column ? `${op}:${value}` : value;
   // Keep only characters the tokenizer indexes; the rest separate words.
   const tokens = text
     .split(/[^\p{L}\p{N}_]+/u)
     .filter(Boolean)
     .map((t) => `"${t.replace(/"/g, '""')}"`);
   if (tokens.length === 0) return null;
-  const expr = phrase !== undefined ? tokens.join(" + ") : tokens.map((t) => `${t}*`).join(" ");
+  const expr = phrase ? tokens.join(" + ") : tokens.map((t) => `${t}*`).join(" ");
   return column ? `${column} : (${expr})` : `(${expr})`;
 }
 
@@ -650,17 +650,15 @@ export function buildFtsQuery(q: string): string | null {
   // Terms that must all match, each one term or several of which one will do.
   const groups: string[][] = [];
   let or = false;
-  const re = /(?:(\w+):)?(?:"([^"]*)"|(\S+))/g;
-  for (const m of q.matchAll(re)) {
-    const field = m[1]?.toLowerCase();
-    if (!field && m[3] === "OR") {
+  for (const term of searchTerms(q)) {
+    if (term.raw === "OR") {
       or = groups.length > 0;
       continue;
     }
-    const term = ftsTerm(field, m[2], m[3]);
-    if (term === null) continue;
-    if (or) groups.at(-1)!.push(term);
-    else groups.push([term]);
+    const expr = ftsTerm(term);
+    if (expr === null) continue;
+    if (or) groups.at(-1)!.push(expr);
+    else groups.push([expr]);
     or = false;
   }
   if (!groups.length) return null;

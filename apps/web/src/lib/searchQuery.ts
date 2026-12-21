@@ -1,23 +1,7 @@
 // Changing a search query the way Gmail's filter chips do: each chip adds, changes or
-// removes its own operator and leaves the rest of what was typed as it was. Terms are
-// split as the server splits them (parseSearchQuery in apps/worker/src/mailbox/mailbox.ts).
+// removes its own operator and leaves the rest of what was typed as it was.
 
-/** One term of a query: `op:value`, `op:"a phrase"`, or a word. */
-interface Term {
-  /** The operator, lower case, if any. */
-  op?: string;
-  value: string;
-  /** As written. */
-  raw: string;
-}
-
-function splitTerms(q: string): Term[] {
-  return [...q.matchAll(/(?:(\w+):)?(?:"([^"]*)"|(\S+))/g)].map((m) => ({
-    op: m[1]?.toLowerCase(),
-    value: m[2] ?? m[3] ?? "",
-    raw: m[0],
-  }));
-}
+import { searchTerms, type SearchTerm } from "@flaremail/api";
 
 /** `op:value`, quoting a value with spaces. */
 export function term(op: string, value: string): string {
@@ -27,23 +11,23 @@ export function term(op: string, value: string): string {
 
 /** The values of a query's terms with any of `ops`, in order. */
 export function termValues(q: string, ops: readonly string[]): string[] {
-  return splitTerms(q)
+  return searchTerms(q)
     .filter((t) => t.op !== undefined && ops.includes(t.op))
     .map((t) => t.value);
 }
 
 /** Whether the query has `op:value`, case aside. */
 export function hasTerm(q: string, op: string, value: string): boolean {
-  return splitTerms(q).some((t) => t.op === op && t.value.toLowerCase() === value);
+  return searchTerms(q).some((t) => t.op === op && t.value.toLowerCase() === value);
 }
 
 /** The query without the terms `drop` picks, and with `add` at the end. */
-export function editQuery(q: string, drop: (t: Term) => boolean, add: string[] = []): string {
-  return [...splitTerms(q).filter((t) => !drop(t)).map((t) => t.raw), ...add].join(" ");
+export function editQuery(q: string, drop: (t: SearchTerm) => boolean, add: string[] = []): string {
+  return [...searchTerms(q).filter((t) => !drop(t)).map((t) => t.raw), ...add].join(" ");
 }
 
 /** Drops every term with one of `ops`. */
-export const withOps = (ops: readonly string[]) => (t: Term) => t.op !== undefined && ops.includes(t.op);
+export const withOps = (ops: readonly string[]) => (t: SearchTerm) => t.op !== undefined && ops.includes(t.op);
 
 // ---------------------------------------------------------------- the chips' operators
 
@@ -87,7 +71,7 @@ export type DateFilter =
   | { kind: "other" };
 
 export function dateFilter(q: string): DateFilter {
-  const dates = splitTerms(q).filter(withOps(DATE_OPS));
+  const dates = searchTerms(q).filter(withOps(DATE_OPS));
   if (dates.length === 0) return { kind: "any" };
   if (dates.length === 1) {
     const preset = DATE_PRESETS.find((p) => p.value === `${dates[0]!.op}:${dates[0]!.value.toLowerCase()}`);

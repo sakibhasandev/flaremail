@@ -2,7 +2,7 @@
 // link: the List-Unsubscribe header first (RFC 2369, with RFC 8058 one-click), and
 // failing that an unsubscribe link in the body. Then doing it.
 
-import type { UnsubscribeInfo, UnsubscribeOption } from "@flaremail/api";
+import { unsubscribeOption, type UnsubscribeInfo, type UnsubscribeOption } from "@flaremail/api";
 import { anchors, decodeEntities, stripTags } from "./html";
 import { getHeader, parseHeaderFields, type HeaderField } from "./mime";
 
@@ -74,14 +74,6 @@ function bodyLink(link: string | null): UnsubscribeInfo | null {
   if (!link) return null;
   const mailto = mailtoUrl(link);
   return { source: "body", url: mailto ? null : webUrl(link), mailto, one_click: false };
-}
-
-/** What `POST …/unsubscribe` would do, in the order it tries: one-click, then email, then the page. */
-function unsubscribeOption(info: UnsubscribeInfo | null): UnsubscribeOption | undefined {
-  if (!info) return undefined;
-  if (info.one_click) return { method: "one_click" };
-  if (info.mailto) return { method: "email" };
-  return info.url ? { method: "website", url: info.url } : undefined;
 }
 
 /** From the header alone, for message lists, which do not read bodies. */

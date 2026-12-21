@@ -3,18 +3,10 @@
 // the sender only has a page, which opens in a new tab.
 
 import { useMutation, useQueryClient } from "@tanstack/react-query";
-import type { MessageDetail, UnsubscribeOption, UnsubscribeResult } from "@flaremail/api";
+import type { UnsubscribeOption, UnsubscribeResult } from "@flaremail/api";
 import { api } from "../lib/api";
 import { keys, mbPath } from "../lib/queries";
 import { useConfirm, useToast } from "./ui";
-
-/** The reader's fuller view, as the option a list row gets from the header: in the order the server tries. */
-export function detailOption(info: MessageDetail["unsubscribe"]): UnsubscribeOption | undefined {
-  if (!info) return undefined;
-  if (info.one_click) return { method: "one_click" };
-  if (info.mailto) return { method: "email" };
-  return info.url ? { method: "website", url: info.url } : undefined;
-}
 
 function hostOf(url: string): string {
   try {

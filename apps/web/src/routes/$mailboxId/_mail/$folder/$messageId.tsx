@@ -34,6 +34,7 @@ import {
 } from "../../../../components/icons";
 import {
   UNSUBSCRIBED_KEYWORD,
+  unsubscribeOption,
   type AttachmentInfo,
   type EmailAddress,
   type Folder,
@@ -73,7 +74,7 @@ import { showImagesByDefault, trustedImageSenders } from "../../../../lib/prefs"
 import { useHotkeys } from "../../../../lib/hotkeys";
 import { HtmlBody, TextBody, RemoteImagesBanner, cidResolver } from "../../../../components/MessageBody";
 import { MoveMenu } from "../../../../components/MoveMenu";
-import { detailOption, useUnsubscribe } from "../../../../components/Unsubscribe";
+import { useUnsubscribe } from "../../../../components/Unsubscribe";
 import { FileIcon } from "../../../../components/FileIcon";
 import { KeyDetailsCard, showsDetails } from "../../../../components/KeyDetails";
 import { HighlightSearch, Marked } from "../../../../lib/highlight";
@@ -1112,7 +1113,7 @@ function People({ list }: { list: EmailAddress[] }) {
 /** Gmail's Unsubscribe beside the sender, for mail from a list. */
 function UnsubscribeLink({ mailboxId, message: m }: { mailboxId: string; message: MessageDetail }) {
   const unsubscribe = useUnsubscribe(mailboxId);
-  const option = detailOption(m.unsubscribe);
+  const option = unsubscribeOption(m.unsubscribe);
   if (!option) return null;
   if (m.flags.includes(UNSUBSCRIBED_KEYWORD)) return <span className="ml-2 text-[13px] text-muted">Unsubscribed</span>;
   const pending = unsubscribe.pendingId === m.id;

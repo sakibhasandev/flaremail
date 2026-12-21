@@ -8,6 +8,7 @@
 // message; `in:`, `label:`, `is:` and `category:` narrow a search and mark
 // nothing.
 
+import { searchTerms, type SearchTerm } from "@flaremail/api";
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 
 /** The parts of a message a search looks in. */
@@ -41,15 +42,12 @@ function patternsOf(text: string, phrase: boolean): string[] {
  * One term of a query, `word`, `"a phrase"` or `field:word`: the parts it looks in, and
  * what it marks there. Null when it marks nothing, as a term that narrows the search.
  */
-function termOf(m: RegExpMatchArray): { parts: Part[]; patterns: string[] } | null {
-  const field = m[1]?.toLowerCase();
-  if (field && NARROWING.has(field)) return null;
-  const part = field ? FIELDS[field] : undefined;
-  const phrase = m[2];
-  const value = phrase ?? m[3] ?? "";
+function marksOf({ op, value, phrase }: SearchTerm): { parts: Part[]; patterns: string[] } | null {
+  if (op && NARROWING.has(op)) return null;
+  const part = op ? FIELDS[op] : undefined;
   // A field the search does not know is searched for as text, in every part.
-  const text = field && !part ? `${field}:${value}` : value;
-  const patterns = patternsOf(text, phrase !== undefined);
+  const text = op && !part ? `${op}:${value}` : value;
+  const patterns = patternsOf(text, phrase);
   return patterns.length ? { parts: part ? [part] : PARTS, patterns } : null;
 }
 
@@ -57,9 +55,9 @@ function termOf(m: RegExpMatchArray): { parts: Part[]; patterns: string[] } | nu
 export function highlighter(q: string | undefined): Highlighter | null {
   if (!q?.trim()) return null;
   const byPart: Record<Part, string[]> = { sender: [], recipients: [], subject: [], body: [] };
-  for (const m of q.matchAll(/(?:(\w+):)?(?:"([^"]*)"|(\S+))/g)) {
-    const term = termOf(m);
-    if (term) for (const p of term.parts) byPart[p].push(...term.patterns);
+  for (const term of searchTerms(q)) {
+    const marks = marksOf(term);
+    if (marks) for (const p of marks.parts) byPart[p].push(...marks.patterns);
   }
   const out: Highlighter = {};
   for (const p of PARTS) if (byPart[p].length) out[p] = new RegExp(byPart[p].join("|"), "gu");
