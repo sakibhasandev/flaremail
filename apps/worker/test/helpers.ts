@@ -2,7 +2,7 @@ import { afterAll, beforeAll, vi } from "vitest";
 import { createExecutionContext, waitOnExecutionContext } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import type { Mailbox, Me } from "@flaremail/api";
-import { app } from "../src/http/app";
+import { app } from "../src/cloudflare/app";
 import { handleEmail } from "../src/mail/receive";
 import { invalidateConfig } from "../src/config";
 import type { IncomingEmail } from "../src/platform";

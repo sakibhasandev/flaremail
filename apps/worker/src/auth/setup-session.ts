@@ -2,10 +2,11 @@
 // it belongs to the person who deployed gets a cookie that acts as the owner on
 // every hostname but the web inbox's.
 //
-// The proof is the Cloudflare API token that the Deploy button stored as the
-// FLAREMAIL_CF_API_TOKEN secret. The workers.dev address is public, so without it anyone
-// who opened the address first could take the deployment over. The token is
-// compared and never stored again. One session exists at a time.
+// The proof is a secret that only they and the deployment have: on Cloudflare,
+// the API token that the Deploy button stored as FLAREMAIL_CF_API_TOKEN. The
+// setup address is public, so without it anyone who opened the address first
+// could take the deployment over. The secret is compared and never stored
+// again. One session exists at a time.
 
 import type { Platform } from "../platform";
 import { getConfig, saveSettings, SETTING } from "../config";
@@ -47,15 +48,20 @@ export async function hasSetupSession(env: Platform, cookieHeader: string | null
   return !(await getConfig(env)).setupComplete;
 }
 
-/** Checks the token given against the secret and starts a session. Returns the Set-Cookie value. */
-export async function startSetupSession(env: Platform, givenToken: string, clientIp: string, secure: boolean): Promise<string> {
+/** What proves that a browser belongs to the person who deployed. */
+interface SetupProof {
+  /** The secret the deployment was made with, or null when it has none. */
+  secret: string | null;
+  /** What to say when there is no secret to compare with, and when the one given is not it. */
+  missing: string;
+  wrong: string;
+}
+
+/** Checks what was given against the deployment's secret and starts a session. Returns the Set-Cookie value. */
+export async function startSetupSession(env: Platform, given: string, proof: SetupProof, clientIp: string, secure: boolean): Promise<string> {
   const config = await getConfig(env);
   if (config.setupComplete) throw conflict("This flaremail is already set up. Sign in at its web inbox.");
-  if (!config.apiToken) {
-    throw notConfigured(
-      "The Worker has no FLAREMAIL_CF_API_TOKEN secret. Add your Cloudflare API token as that secret in the Worker's settings, then reload this page.",
-    );
-  }
+  if (!proof.secret) throw notConfigured(proof.missing);
   const keys: [string, number][] = [
     [`setup:ip:${clientIp}`, 10],
     ["setup:all", 100],
@@ -63,14 +69,14 @@ export async function startSetupSession(env: Platform, givenToken: string, clien
   if (await isThrottled(env.db, keys, THROTTLE_WINDOW)) {
     throw new ApiError(429, "rate_limited", "Too many wrong tokens. Try again in 15 minutes.");
   }
-  const [given, expected] = await Promise.all([sha256Hex(givenToken.trim()), sha256Hex(config.apiToken)]);
-  if (!timingSafeEqual(given, expected)) {
+  const [hash, expected] = await Promise.all([sha256Hex(given.trim()), sha256Hex(proof.secret)]);
+  if (!timingSafeEqual(hash, expected)) {
     await recordFailure(
       env.db,
       keys.map(([k]) => k),
       THROTTLE_WINDOW,
     );
-    throw forbidden("That is not the API token this Worker was deployed with.");
+    throw forbidden(proof.wrong);
   }
   const session = randomToken(32);
   const stored: StoredSession = { hash: await sha256Hex(session), expires_at: Date.now() + SESSION_MS };

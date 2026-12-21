@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { exports } from "cloudflare:workers";
 import { API_ROUTES, PATH_PARAMS, ROUTE_TAGS } from "@flaremail/api/routes";
-import { app } from "../src/http/app";
+import { app } from "../src/cloudflare/app";
 import { API, WEB } from "./helpers";
 
 // The API reference at /docs/ is built from API_ROUTES (packages/api/src/routes.ts),

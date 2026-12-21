@@ -1,10 +1,11 @@
 // The flaremail Worker: hands what Cloudflare calls it with to flaremail's entry points
 // (engine.ts), with Cloudflare's services as the platform (cloudflare/platform.ts).
 
+import { app } from "./cloudflare/app";
 import type { Bindings } from "./cloudflare/bindings";
 import { cloudflarePlatform } from "./cloudflare/platform";
 import { handleSendingEventsBatch } from "./cloudflare/sending-events";
-import { dailyTasks, handleJobs, handleRequest, receiveEmail } from "./engine";
+import { dailyTasks, handleJobs, receiveEmail } from "./engine";
 import type { EventsMessage } from "./queues/events";
 
 export { Mailbox } from "./mailbox/mailbox";
@@ -12,7 +13,7 @@ export { MailImport } from "./import/job";
 
 export default {
   fetch(request, env, ctx) {
-    return handleRequest(request, cloudflarePlatform(env), ctx);
+    return app.fetch(request, cloudflarePlatform(env), ctx);
   },
 
   /** Email Routing calls this once for each recipient. */

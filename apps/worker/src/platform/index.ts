@@ -11,9 +11,10 @@
 // This file names no Cloudflare type, so it says what a service must do without saying how.
 
 import type { LanguageModelV4 } from "@ai-sdk/provider";
-import type { EmailAddress } from "@flaremail/api";
+import type { DomainSetupStep, EmailAddress, ProxyHostnameCheck, SetupStatus } from "@flaremail/api";
 import type { BatchItem, BatchResponse } from "drizzle-orm/batch";
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
+import type { DomainRow } from "../directory/directory";
 import type * as directorySchema from "../directory/schema";
 import type { MailImport } from "../import/job";
 import type { Mailbox } from "../mailbox/mailbox";
@@ -22,6 +23,11 @@ import type { EventsMessage } from "../queues/events";
 export interface Platform {
   /** Settings the host gives the deployment: Worker variables on Cloudflare, environment variables on a server. */
   vars: HostVars;
+  /**
+   * Names of the settings the platform keeps for itself in the directory's settings table. They
+   * are read with flaremail's own, into Config.host (config.ts).
+   */
+  hostSettings: readonly string[];
   /** The directory: domains, addresses, mailboxes, people, credentials and settings. */
   db: Db;
   /** Raw messages, under mailboxes/<mailbox_id>/<object_id>. */
@@ -32,10 +38,16 @@ export interface Platform {
   mailboxes: Mailboxes;
   /** One object per IMAP import, which runs the import in steps. */
   imports: Objects<ImportHandle>;
+  /** Signing people in to the web inbox. */
+  signIn: SignIn;
   /** Sending mail. */
   mail: MailSender;
   /** Receiving mail: what the server that receives it writes into each message. */
   inbound: InboundMail;
+  /** Getting a domain's mail to arrive here, and its sent mail to be accepted. */
+  domains: DomainServices;
+  /** Pointing the mail server's name, such as mail.example.com, at the proxy for mail apps. */
+  proxyDns: ProxyDns;
   /** AI models, or null when the deployment has none (as under `wrangler dev --local`). */
   ai: AiModels | null;
   /** Vector indexes, for search by meaning. */
@@ -48,7 +60,16 @@ export interface Platform {
   toolCallLimit: RateLimiter | null;
   /** The address of the client that sent a request, or null when the host does not say. */
   clientAddress(request: Request): string | null;
+  /**
+   * The address the host serves the API at by itself, such as the Worker's workers.dev address;
+   * null when there is none or it cannot tell.
+   */
+  apiUrl(): Promise<string | null>;
+  /** What GET /v1/setup says about the host. */
+  hostStatus(): Promise<HostStatus>;
 }
+
+export type HostStatus = Pick<SetupStatus, "access" | "cloudflare_api" | "raw_send_mode">;
 
 /**
  * Settings the host gives the deployment. They take precedence over what setup stored in the
@@ -59,18 +80,6 @@ export interface HostVars {
   WEB_HOSTNAME?: string;
   /** The address that may create the owner account at first sign-in, for a deployment set up by hand. */
   OWNER_EMAIL?: string;
-  /**
-   * Local development only: treats requests to the web hostname as signed in with this address,
-   * when the web hostname is `localhost` or a name under it.
-   */
-  DEV_AUTH_EMAIL?: string;
-  // Cloudflare's own. They move into cloudflare/ once setup and sign-in are behind the platform.
-  CF_ACCOUNT_ID?: string;
-  FLAREMAIL_CF_API_TOKEN?: string;
-  FLAREMAIL_CF_API_URL?: string;
-  WORKER_NAME?: string;
-  ACCESS_TEAM_DOMAIN?: string;
-  ACCESS_AUD?: string;
 }
 
 // ---------------------------------------------------------------- the directory
@@ -164,6 +173,57 @@ export interface Mailboxes extends Objects<MailboxHandle> {
 }
 
 export type ImportHandle = Remote<Omit<MailImport, ObjectLifecycle>>;
+
+// ---------------------------------------------------------------- signing in
+
+export interface SignIn {
+  /** The address of the person signed in, in lower case, from a request to the web hostname. Throws a 401 ApiError when no one is. */
+  identify(request: Request): Promise<{ email: string }>;
+  /** The headers of a request that say who is signed in, for a call to the API on their behalf. */
+  credential(request: Request): Record<string, string>;
+  /** Called after people were added to flaremail or removed, for a sign-in that keeps a list of its own. Logs a failure rather than throwing. */
+  peopleChanged(): Promise<void>;
+}
+
+// ---------------------------------------------------------------- domains
+
+export interface DomainServices {
+  /** Whether setUp() can work: the platform has what it needs to change the domain's DNS and mail settings. */
+  automatic(): Promise<boolean>;
+  /** Sets a domain up, and reports each step. A step that fails is reported, not thrown. */
+  setUp(domain: DomainRow): Promise<DomainOutcome>;
+  /** The steps for the owner to do by hand instead. */
+  manualSteps(domain: DomainRow): DomainOutcome;
+  /** Stops a removed domain's mail from coming here. */
+  tearDown(domain: DomainRow): Promise<void>;
+  /** Gets a new address's mail to arrive here. Returns the route's ID, for removeRoute(), or null when the address needs none of its own. */
+  addRoute(domain: DomainRow, address: string): Promise<string | null>;
+  removeRoute(domain: DomainRow, routeId: string): Promise<void>;
+}
+
+/** What the directory keeps about a domain's setup. The IDs are the platform's own, null where it has none. */
+export interface DomainOutcome {
+  zone_id: string | null;
+  zone_name: string | null;
+  status: DomainRow["status"];
+  setup: DomainSetupStep[];
+  warnings: string[];
+  sending_subdomain_id: string | null;
+}
+
+/** The server the proxy for mail apps runs on. */
+export interface ProxyServer {
+  hostname: string;
+  ipv4: string;
+  ipv6: string | null;
+}
+
+export interface ProxyDns {
+  /** Whether a name can point at the server, and what that replaces. */
+  check(hostname: string, ipv4: string | null, ipv6: string | null): Promise<ProxyHostnameCheck>;
+  /** Points the name at the server, and removes what an earlier call made for `previous`, another name. Throws a 400 ApiError when it cannot. */
+  point(server: ProxyServer, previous: string | null): Promise<void>;
+}
 
 // ---------------------------------------------------------------- mail
 

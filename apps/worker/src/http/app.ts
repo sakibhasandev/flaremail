@@ -1,7 +1,7 @@
 // The HTTP side of the Worker: the web inbox and the API under /v1.
 //
 // The Worker answers on two hostnames and decides by hostname which
-// credential it accepts. The web hostname accepts only the Access token and
+// credential it accepts. The web hostname accepts only a person's sign-in and
 // serves the web inbox; every other hostname, including workers.dev,
 // accepts only API keys and proxy tokens and serves only the API.
 //
@@ -15,11 +15,10 @@
 // Until a new deployment is set up, every hostname but the web inbox's also
 // serves the onboarding page, and accepts the setup session's cookie from the
 // browser that proved it belongs to the person who deployed
-// (routes/onboarding.ts).
+// (auth/setup-session.ts).
 
-import { Hono, type Next } from "hono";
+import { Hono, type Env, type Next } from "hono";
 import { MCP_PATH, type ApiErrorBody } from "@flaremail/api";
-import { accessIdentity } from "../auth/access";
 import { accessAuth, bearerAuth } from "../auth/context";
 import { hasSetupSession } from "../auth/setup-session";
 import { getConfig, type Config } from "../config";
@@ -206,17 +205,6 @@ function errorResponse(err: ApiError): Response {
   return Response.json(body, { status: err.status });
 }
 
-export const app = new Hono<HonoEnv>();
-
-app.onError((err) => {
-  const apiError = toApiError(err);
-  if (apiError) return errorResponse(apiError);
-  console.error(err);
-  return errorResponse(new ApiError(500, "internal", "Something went wrong."));
-});
-
-app.notFound(() => errorResponse(new ApiError(404, "not_found", "No such endpoint.")));
-
 /** Paths of the API, which every hostname serves. */
 function isApiPath(pathname: string): boolean {
   return pathname === "/v1" || pathname.startsWith("/v1/");
@@ -233,10 +221,10 @@ function requireSameOrigin(c: Ctx, url: URL): void {
   }
 }
 
-/** The web hostname: the web inbox and the API, for the person Cloudflare Access signed in. */
-async function webHostRequest(c: Ctx, next: Next, config: Config, url: URL): Promise<Response | void> {
-  // Refuse anything without a valid Access token, including static files.
-  const identity = await accessIdentity(config, c.env.vars.DEV_AUTH_EMAIL, c.req.raw);
+/** The web hostname: the web inbox and the API, for the person signed in. */
+async function webHostRequest(c: Ctx, next: Next, url: URL): Promise<Response | void> {
+  // Refuse anything from someone who is not signed in, including static files.
+  const identity = await c.env.signIn.identify(c.req.raw);
   requireSameOrigin(c, url);
   if (url.pathname === MCP_PATH) {
     return errorResponse(new ApiError(404, "not_found", "AI agents connect at /mcp on the API hostname, not on the web inbox's."));
@@ -286,23 +274,42 @@ async function apiHostRequest(c: Ctx, next: Next, config: Config, url: URL): Pro
   return next();
 }
 
-app.use("*", async (c, next) => {
-  const url = new URL(c.req.url);
-  const config = await getConfig(c.env);
-  const web = isWebHost(config, url.hostname);
-  c.set("web", web);
-  const call = async (request: Request): Promise<Response> => app.fetch(request, c.env, c.executionCtx);
-  c.set("call", call);
-  return web ? webHostRequest(c, next, config, url) : apiHostRequest(c, next, config, url);
-});
+/**
+ * The HTTP app. `platformRoutes` are the ones the platform adds under /v1: its part of
+ * onboarding (routes/onboarding.ts), and whatever else only it has.
+ */
+export function createApp<E extends Env>(platformRoutes: Hono<E>): Hono<HonoEnv> {
+  const app = new Hono<HonoEnv>();
 
-app.route("/v1", accountRoutes);
-app.route("/v1", adminRoutes);
-app.route("/v1", credentialRoutes);
-app.route("/v1", mailRoutes);
-app.route("/v1", assistantRoutes);
-app.route("/v1", importRoutes);
-app.route("/v1", onboardingRoutes);
-app.route("/v1", proxyRoutes);
-app.route("/v1", updateRoutes);
-app.route("/v1", installCountRoutes);
+  app.onError((err) => {
+    const apiError = toApiError(err);
+    if (apiError) return errorResponse(apiError);
+    console.error(err);
+    return errorResponse(new ApiError(500, "internal", "Something went wrong."));
+  });
+
+  app.notFound(() => errorResponse(new ApiError(404, "not_found", "No such endpoint.")));
+
+  app.use("*", async (c, next) => {
+    const url = new URL(c.req.url);
+    const config = await getConfig(c.env);
+    const web = isWebHost(config, url.hostname);
+    c.set("web", web);
+    const call = async (request: Request): Promise<Response> => app.fetch(request, c.env, c.executionCtx);
+    c.set("call", call);
+    return web ? webHostRequest(c, next, url) : apiHostRequest(c, next, config, url);
+  });
+
+  app.route("/v1", accountRoutes);
+  app.route("/v1", adminRoutes);
+  app.route("/v1", credentialRoutes);
+  app.route("/v1", mailRoutes);
+  app.route("/v1", assistantRoutes);
+  app.route("/v1", importRoutes);
+  app.route("/v1", onboardingRoutes);
+  app.route("/v1", proxyRoutes);
+  app.route("/v1", updateRoutes);
+  app.route("/v1", installCountRoutes);
+  app.route("/v1", platformRoutes);
+  return app;
+}

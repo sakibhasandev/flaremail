@@ -1,9 +1,15 @@
-// Verifies the token that Cloudflare Access adds to requests for the web
-// hostname. The Worker does not assume that Access is in front of it: a
+// Signing in through Cloudflare Access.
+//
+// Verifies the token that Access adds to requests for the web hostname. The Worker does not assume that Access is in front of it: a
 // request without a valid token is refused.
 
 import { base64UrlDecode } from "../lib/crypto";
 import { notConfigured, unauthorized } from "../lib/errors";
+import { getConfig } from "../config";
+import type { SignIn } from "../platform";
+import { cloudflareConfig } from "./config";
+import type { CloudflarePlatform } from "./platform";
+import { syncAccessPolicy } from "./web";
 
 interface Jwk {
   kid: string;
@@ -17,6 +23,9 @@ interface KeySet {
   keys: Map<string, CryptoKey>;
   fetchedAt: number;
 }
+
+/** The header Access adds to each request it lets through. */
+const TOKEN_HEADER = "Cf-Access-Jwt-Assertion";
 
 const keySets = new Map<string, KeySet>();
 const REFETCH_INTERVAL = 30_000;
@@ -135,7 +144,23 @@ export async function accessIdentity(
       "Cloudflare Access is not configured for the web inbox. Finish setup on the Worker's workers.dev address, or set ACCESS_TEAM_DOMAIN and ACCESS_AUD.",
     );
   }
-  const token = request.headers.get("Cf-Access-Jwt-Assertion");
+  const token = request.headers.get(TOKEN_HEADER);
   if (!token) throw unauthorized("Sign in through Cloudflare Access.");
   return verifyAccessToken(token, config.accessTeamDomain, config.accessAud);
+}
+
+export function accessSignIn(env: CloudflarePlatform): SignIn {
+  return {
+    async identify(request) {
+      const [{ webHostname }, { accessTeamDomain, accessAud }] = [await getConfig(env), await cloudflareConfig(env)];
+      return accessIdentity({ webHostname, accessTeamDomain, accessAud }, env.bindings.DEV_AUTH_EMAIL, request);
+    },
+    credential(request): Record<string, string> {
+      const token = request.headers.get(TOKEN_HEADER);
+      return token ? { [TOKEN_HEADER]: token } : {};
+    },
+    async peopleChanged() {
+      await syncAccessPolicy(env).catch((err) => console.error("access policy sync failed", err));
+    },
+  };
 }

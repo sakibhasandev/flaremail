@@ -2,18 +2,28 @@
 
 import { drizzle } from "drizzle-orm/d1";
 import * as directorySchema from "../directory/schema";
-import type { Db, Platform } from "../platform";
+import type { Db, HostStatus, Platform } from "../platform";
+import { accessSignIn } from "./access";
 import { workersAi } from "./ai";
+import { accountId } from "./api";
 import type { Bindings } from "./bindings";
+import { CF_SETTING, cloudflareConfig } from "./config";
 import { emailSending } from "./email";
 import { r2Files } from "./files";
+import { cloudflareProxyDns, workersDevUrl } from "./proxy";
+import { cloudflareDomains } from "./setup";
 import { workerSockets } from "./sockets";
 import { vectorize } from "./vectorize";
 
-const platforms = new WeakMap<Bindings, Platform>();
+/** The platform as Cloudflare's own code sees it. The rest of flaremail sees a Platform. */
+export interface CloudflarePlatform extends Platform {
+  bindings: Bindings;
+}
+
+const platforms = new WeakMap<Bindings, CloudflarePlatform>();
 
 /** The platform for a Worker's bindings, made once per `bindings` object. Its services read a binding when they are called. */
-export function cloudflarePlatform(bindings: Bindings): Platform {
+export function cloudflarePlatform(bindings: Bindings): CloudflarePlatform {
   let platform = platforms.get(bindings);
   if (!platform) {
     platform = build(bindings);
@@ -22,22 +32,14 @@ export function cloudflarePlatform(bindings: Bindings): Platform {
   return platform;
 }
 
-function build(b: Bindings): Platform {
+function build(b: Bindings): CloudflarePlatform {
   let db: Db | undefined;
-  const platform: Platform = {
+  const platform: CloudflarePlatform = {
+    bindings: b,
     get vars() {
-      return {
-        WEB_HOSTNAME: b.WEB_HOSTNAME,
-        OWNER_EMAIL: b.OWNER_EMAIL,
-        DEV_AUTH_EMAIL: b.DEV_AUTH_EMAIL,
-        CF_ACCOUNT_ID: b.CF_ACCOUNT_ID,
-        FLAREMAIL_CF_API_TOKEN: b.FLAREMAIL_CF_API_TOKEN,
-        FLAREMAIL_CF_API_URL: b.FLAREMAIL_CF_API_URL,
-        WORKER_NAME: b.WORKER_NAME,
-        ACCESS_TEAM_DOMAIN: b.ACCESS_TEAM_DOMAIN,
-        ACCESS_AUD: b.ACCESS_AUD,
-      };
+      return { WEB_HOSTNAME: b.WEB_HOSTNAME, OWNER_EMAIL: b.OWNER_EMAIL };
     },
+    hostSettings: Object.values(CF_SETTING),
     get db() {
       return (db ??= drizzle(b.DB, { schema: directorySchema }));
     },
@@ -55,11 +57,20 @@ function build(b: Bindings): Platform {
       live: (id, request) => b.MAILBOX.getByName(id).fetch(request),
     },
     imports: { get: (id) => b.IMPORTS.getByName(id) },
+    get signIn() {
+      return accessSignIn(platform);
+    },
     get mail() {
-      return emailSending(platform, b);
+      return emailSending(platform);
     },
     // Email Routing writes its checks' results under this name.
     inbound: { authServId: "mx.cloudflare.net" },
+    get domains() {
+      return cloudflareDomains(platform);
+    },
+    get proxyDns() {
+      return cloudflareProxyDns(platform);
+    },
     get ai() {
       return workersAi(b);
     },
@@ -73,6 +84,22 @@ function build(b: Bindings): Platform {
       return limiter ? { limit: async (key: string) => (await limiter.limit({ key })).success } : null;
     },
     clientAddress: (request) => request.headers.get("CF-Connecting-IP"),
+    apiUrl: () => workersDevUrl(platform),
+    hostStatus: () => hostStatus(platform),
   };
   return platform;
+}
+
+async function hostStatus(env: CloudflarePlatform): Promise<HostStatus> {
+  const account = await accountId(env).catch(() => null);
+  const config = await cloudflareConfig(env);
+  return {
+    access: {
+      team_domain: config.accessTeamDomain,
+      audience_set: Boolean(config.accessAud),
+      managed_policy: Boolean(config.accessPolicyId),
+    },
+    cloudflare_api: { token_set: Boolean(config.apiToken), account_id: account },
+    raw_send_mode: config.apiToken && account ? "rest" : "binding",
+  };
 }

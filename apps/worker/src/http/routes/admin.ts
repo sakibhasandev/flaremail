@@ -3,7 +3,6 @@
 import { Hono } from "hono";
 import { and, eq, inArray } from "drizzle-orm";
 import type {
-  CloudflareZone,
   CreateAddressRequest,
   CreateDomainRequest,
   CreateMailboxRequest,
@@ -59,16 +58,7 @@ import {
   type UserRow,
 } from "../../directory/directory";
 import { imports, mailboxes, users } from "../../directory/schema";
-import { hasApiToken, listZones } from "../../cloudflare/api";
-import { trySyncAccessPolicy } from "../../cloudflare/web";
 import { getConfig } from "../../config";
-import {
-  createAddressRule,
-  deleteAddressRule,
-  manualSetup,
-  runDomainSetup,
-  teardownDomain,
-} from "../../cloudflare/setup";
 import { isValidDomain, normalizeDomain, splitAddress } from "../../lib/address";
 import { randomId } from "../../lib/crypto";
 import { badRequest, conflict, forbidden, notFound } from "../../lib/errors";
@@ -125,15 +115,6 @@ async function newAddress(env: Platform, auth: AuthContext, value: unknown): Pro
   return { local: parts.local, domain };
 }
 
-/**
- * Routes a new address to this Worker, when its domain is below its zone's apex. The zone's
- * catch-all covers the apex domain's addresses, so those need no rule of their own.
- */
-async function addressRule(env: Platform, domain: DomainRow, local: string): Promise<string | null> {
-  if (!domain.zone_name || domain.zone_name === domain.name) return null;
-  return createAddressRule(env, domain, `${local}@${domain.name}`);
-}
-
 /** Domain admins may point addresses only at mailboxes they already manage, so they cannot take over others. */
 async function checkTargets(env: Platform, auth: AuthContext, mailboxIds: string[]): Promise<void> {
   for (const id of mailboxIds) {
@@ -182,7 +163,7 @@ function validLocalPart(local: string): void {
 }
 
 async function applySetup(env: Platform, domain: DomainRow, mode: "api" | "manual"): Promise<void> {
-  const outcome = mode === "api" ? await runDomainSetup(env, domain) : manualSetup(domain.name, domain.zone_name);
+  const outcome = mode === "api" ? await env.domains.setUp(domain) : env.domains.manualSteps(domain);
   await updateDomain(env.db, domain.id, {
     zone_id: outcome.zone_id ?? domain.zone_id,
     zone_name: outcome.zone_name ?? domain.zone_name,
@@ -213,7 +194,7 @@ adminRoutes.post("/domains", async (c) => {
   const name = normalizeDomain(requireString(body.name, "name", 253));
   if (!isValidDomain(name)) throw badRequest("Invalid domain name.");
   if (await getDomain(c.env.db, name)) throw conflict(`${name} is already added.`);
-  const tokenSet = await hasApiToken(c.env);
+  const tokenSet = await c.env.domains.automatic();
   const mode = body.mode ?? (tokenSet ? "api" : "manual");
   if (mode === "api" && !tokenSet) throw badRequest("No Cloudflare API token is set. Use manual mode.");
   if (body.catch_all_mailbox_id && !(await getMailbox(c.env.db, body.catch_all_mailbox_id))) {
@@ -266,7 +247,7 @@ adminRoutes.post("/domains/:domain/setup", async (c) => {
   requireOwner(c.get("auth"));
   const domain = await domainOr404(c.env, c.req.param("domain"));
   const body = (await c.req.json().catch(() => ({}))) as { mode?: "api" | "manual" };
-  await applySetup(c.env, domain, body.mode ?? ((await hasApiToken(c.env)) ? "api" : "manual"));
+  await applySetup(c.env, domain, body.mode ?? ((await c.env.domains.automatic()) ? "api" : "manual"));
   return c.json(await domainResponse(c.env, domain.id));
 });
 
@@ -275,23 +256,11 @@ adminRoutes.delete("/domains/:domain", async (c) => {
   const domain = await domainOr404(c.env, c.req.param("domain"));
   // Mailboxes stay: they can have addresses on other domains.
   for (const address of await listAddresses(c.env.db, { domainIds: [domain.id] })) {
-    if (address.routing_rule_id) await deleteAddressRule(c.env, domain, address.routing_rule_id);
+    if (address.routing_rule_id) await c.env.domains.removeRoute(domain, address.routing_rule_id);
   }
-  await teardownDomain(c.env, domain).catch((err) => console.error("teardown failed", err));
+  await c.env.domains.tearDown(domain).catch((err) => console.error("teardown failed", err));
   await deleteDomain(c.env.db, domain.id);
   return c.body(null, 204);
-});
-
-adminRoutes.get("/cloudflare/zones", async (c) => {
-  requireOwner(c.get("auth"));
-  const added = new Set(await allDomainNames(c.env.db));
-  const zones: CloudflareZone[] = (await listZones(c.env)).map((z) => ({
-    id: z.id,
-    name: z.name,
-    status: z.status,
-    added: added.has(z.name),
-  }));
-  return c.json({ items: zones, next_cursor: null });
 });
 
 // ---------------------------------------------------------------- mailboxes
@@ -378,7 +347,7 @@ adminRoutes.post("/mailboxes", async (c) => {
   const now = Date.now();
   // Before anything else is made, so a token that may not use Vectorize leaves nothing behind.
   const searchIndex = ai.semantic_search ? await createSearchIndex(c.env, mailboxId) : null;
-  const ruleId = await addressRule(c.env, domain, local);
+  const ruleId = await c.env.domains.addRoute(domain, `${local}@${domain.name}`);
   await c.env.db.insert(mailboxes).values({
     id: mailboxId,
     display_name: displayName,
@@ -432,7 +401,7 @@ adminRoutes.delete("/mailboxes/:mailbox", async (c) => {
   for (const a of addresses) {
     if (a.mailbox_ids.length > 1) continue;
     const domain = await getDomain(c.env.db, a.domain_id);
-    if (domain && a.routing_rule_id) await deleteAddressRule(c.env, domain, a.routing_rule_id);
+    if (domain && a.routing_rule_id) await c.env.domains.removeRoute(domain, a.routing_rule_id);
     await deleteAddress(c.env.db, a.id);
   }
   // Stop its imports now, so their provider passwords are deleted with it.
@@ -477,7 +446,7 @@ adminRoutes.post("/addresses", async (c) => {
   const mailboxIds = [...new Set(stringArray(body.mailbox_ids, "mailbox_ids"))];
   if (mailboxIds.length === 0) throw badRequest("mailbox_ids must name at least one mailbox.");
   await checkTargets(c.env, auth, mailboxIds);
-  const ruleId = await addressRule(c.env, domain, local);
+  const ruleId = await c.env.domains.addRoute(domain, `${local}@${domain.name}`);
   const id = randomId("adr");
   await insertAddress(
     c.env.db,
@@ -502,7 +471,7 @@ adminRoutes.patch("/addresses/:address", async (c) => {
 adminRoutes.delete("/addresses/:address", async (c) => {
   const row = await managedAddress(c);
   const domain = await getDomain(c.env.db, row.domain_id);
-  if (domain && row.routing_rule_id) await deleteAddressRule(c.env, domain, row.routing_rule_id);
+  if (domain && row.routing_rule_id) await c.env.domains.removeRoute(domain, row.routing_rule_id);
   await deleteAddress(c.env.db, row.id);
   return c.body(null, 204);
 });
@@ -553,7 +522,7 @@ adminRoutes.post("/users", async (c) => {
   const id = randomId("usr");
   await c.env.db.insert(users).values({ id, email, role: body.role, created_at: Date.now() });
   await setUserAccess(c.env.db, id, mailboxIds, body.role === "domain_admin" ? domainIds : []);
-  await trySyncAccessPolicy(c.env);
+  await c.env.signIn.peopleChanged();
   return c.json(await userResponse(c.env, id), 201);
 });
 
@@ -584,7 +553,7 @@ adminRoutes.delete("/users/:user", async (c) => {
   const opened = await userMailboxIds(c.env.db, id);
   await c.env.db.delete(users).where(eq(users.id, id));
   await forgetConversations(c.env, opened, [id]);
-  await trySyncAccessPolicy(c.env);
+  await c.env.signIn.peopleChanged();
   return c.body(null, 204);
 });
 

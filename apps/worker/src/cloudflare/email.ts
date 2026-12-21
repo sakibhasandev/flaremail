@@ -5,9 +5,9 @@ import { EmailMessage } from "cloudflare:email";
 import type { EmailAddress } from "@flaremail/api";
 import { ApiError, badRequest } from "../lib/errors";
 import { parseMessageIds } from "../mail/mime";
-import type { MailSender, OutgoingAttachment, OutgoingMessage, Platform, SentMime } from "../platform";
+import type { MailSender, OutgoingAttachment, OutgoingMessage, SentMime } from "../platform";
 import { accountId, CloudflareApiError, hasApiToken, sendRawRest } from "./api";
-import type { Bindings } from "./bindings";
+import type { CloudflarePlatform } from "./platform";
 
 // ---------------------------------------------------------------- errors
 
@@ -114,7 +114,7 @@ function utf8Text(bytes: Uint8Array): string | null {
  * ISO-8859-1; such a message also goes through the binding, which takes
  * the bytes as they are. Throws only when no recipient got the message.
  */
-async function sendRawMime(env: Platform, bindings: Bindings, from: string, recipients: string[], outgoing: Uint8Array): Promise<SentMime> {
+async function sendRawMime(env: CloudflarePlatform, from: string, recipients: string[], outgoing: Uint8Array): Promise<SentMime> {
   const account = (await hasApiToken(env)) ? await accountId(env) : null;
   const mime = account ? utf8Text(outgoing) : null;
   if (account && mime !== null) {
@@ -126,7 +126,7 @@ async function sendRawMime(env: Platform, bindings: Bindings, from: string, reci
   let firstError: unknown = null;
   for (const rcpt of recipients) {
     try {
-      const result = await bindings.EMAIL.send(new EmailMessage(from, rcpt, new Response(outgoing).body!));
+      const result = await env.bindings.EMAIL.send(new EmailMessage(from, rcpt, new Response(outgoing).body!));
       sent.ids.push(result.messageId);
     } catch (err) {
       firstError ??= err;
@@ -137,11 +137,11 @@ async function sendRawMime(env: Platform, bindings: Bindings, from: string, reci
   return sent;
 }
 
-export function emailSending(env: Platform, bindings: Bindings): MailSender {
+export function emailSending(env: CloudflarePlatform): MailSender {
   return {
     async send(message) {
       try {
-        const { messageId } = await bindings.EMAIL.send(bindingMessage(message));
+        const { messageId } = await env.bindings.EMAIL.send(bindingMessage(message));
         // Email Sending writes its own Message-ID, and calls the message by it.
         return { providerId: messageId, messageId: parseMessageIds(messageId)[0] ?? null };
       } catch (err) {
@@ -150,7 +150,7 @@ export function emailSending(env: Platform, bindings: Bindings): MailSender {
     },
     async sendMime({ from, recipients, mime }) {
       try {
-        return await sendRawMime(env, bindings, from, recipients, mime);
+        return await sendRawMime(env, from, recipients, mime);
       } catch (err) {
         throw sendingError(err);
       }

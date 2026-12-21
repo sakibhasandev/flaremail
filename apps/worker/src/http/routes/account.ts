@@ -22,7 +22,7 @@ import {
 } from "../../auth/context";
 import { issueProxyToken } from "../../auth/tokens";
 import type { Platform } from "../../platform";
-import { getConfig, saveSettings, SETTING, type Config } from "../../config";
+import { apiOrigin, getConfig, saveSettings, SETTING, type Config } from "../../config";
 import {
   allDomainNames,
   findAppPasswordByHash,
@@ -34,12 +34,10 @@ import {
   toUsers,
 } from "../../directory/directory";
 import { appPasswords, domains, mailboxes, users } from "../../directory/schema";
-import { accountId } from "../../cloudflare/api";
-import { clientBlock, isProxyServer } from "../../cloudflare/proxy";
-import { apiOrigin } from "../../cloudflare/proxy";
 import { normalizeAddress } from "../../lib/address";
 import { normalizeAppPassword, sha256Hex } from "../../lib/crypto";
 import { ApiError, badRequest, unauthorized } from "../../lib/errors";
+import { clientBlock, isProxyServer } from "../../lib/ip";
 import { readAiChange, readJson, requireString, type HonoEnv } from "../util";
 
 const LOGIN_WINDOW = 15 * 60 * 1000;
@@ -145,23 +143,11 @@ accountRoutes.get("/setup", async (c) => {
   const env = c.env;
   const config = await getConfig(env);
   const d = env.db;
-  let account: string | null = null;
-  try {
-    account = await accountId(env);
-  } catch {
-    account = null;
-  }
   const owner = await firstOwner(d);
   const status: SetupStatus = {
     web_hostname: config.webHostname,
-    access: {
-      team_domain: config.accessTeamDomain,
-      audience_set: Boolean(config.accessAud),
-      managed_policy: Boolean(config.accessPolicyId),
-    },
     owner_email: owner?.email ?? config.ownerEmail,
-    cloudflare_api: { token_set: Boolean(config.apiToken), account_id: account },
-    raw_send_mode: config.apiToken && account ? "rest" : "binding",
+    ...(await env.hostStatus()),
     mail_server: config.proxyHostname,
     domain_count: await d.$count(domains),
     mailbox_count: await d.$count(mailboxes),

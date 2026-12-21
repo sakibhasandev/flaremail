@@ -17,9 +17,10 @@ export type HonoEnv = {
 
 export type Ctx = Context<HonoEnv>;
 
-export async function readJson<T>(c: Ctx): Promise<T> {
+/** The request's body, which must be a JSON object. */
+export async function readJson<T>(c: { req: { json(): Promise<unknown> } }): Promise<T> {
   try {
-    const body = (await c.req.json()) as unknown;
+    const body = await c.req.json();
     if (body === null || typeof body !== "object" || Array.isArray(body)) throw new Error();
     return body as T;
   } catch {

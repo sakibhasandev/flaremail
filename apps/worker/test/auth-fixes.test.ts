@@ -20,7 +20,7 @@ import type {
   User,
 } from "@flaremail/api";
 import type { Bindings } from "../src/cloudflare/bindings";
-import { verifyAccessToken } from "../src/auth/access";
+import { verifyAccessToken } from "../src/cloudflare/access";
 import { invalidateConfig, saveSettings, SETTING } from "../src/config";
 import { runDomainSetup } from "../src/cloudflare/setup";
 import { matchingWebhooks, type DomainRow } from "../src/directory/directory";

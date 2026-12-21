@@ -3,7 +3,7 @@
 // fetching them again for a key that is new; and how the web hostname reads the token.
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { accessIdentity, verifyAccessToken } from "../src/auth/access";
+import { accessIdentity, verifyAccessToken } from "../src/cloudflare/access";
 
 const TEAM = "team.cloudflareaccess.com";
 const AUD = "aud-1";

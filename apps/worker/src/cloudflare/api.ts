@@ -1,9 +1,10 @@
 // A small client for the Cloudflare REST API, used for domain setup and for
 // sending raw MIME to several recipients in one call.
 
-import type { Platform } from "../platform";
-import { getConfig, saveSettings, SETTING } from "../config";
+import { saveSettings } from "../config";
 import { ApiError, notConfigured } from "../lib/errors";
+import { CF_SETTING, cloudflareConfig } from "./config";
+import type { CloudflarePlatform } from "./platform";
 
 const API = "https://api.cloudflare.com/client/v4";
 
@@ -24,27 +25,27 @@ interface Envelope<T> {
   result_info?: { page: number; total_pages?: number; count: number };
 }
 
-export async function hasApiToken(env: Platform): Promise<boolean> {
-  return Boolean((await getConfig(env)).apiToken);
+export async function hasApiToken(env: CloudflarePlatform): Promise<boolean> {
+  return Boolean((await cloudflareConfig(env)).apiToken);
 }
 
-export async function cf<T>(env: Platform, method: string, path: string, body?: unknown): Promise<T> {
+export async function cf<T>(env: CloudflarePlatform, method: string, path: string, body?: unknown): Promise<T> {
   return cfRequest<T>(env, method, path, body === undefined ? undefined : { body: JSON.stringify(body), contentType: "application/json" });
 }
 
 /** A call with a body that is not JSON, such as Vectorize's newline-delimited vectors. */
 export async function cfRequest<T>(
-  env: Platform,
+  env: CloudflarePlatform,
   method: string,
   path: string,
   send?: { body: string; contentType: string },
   signal?: AbortSignal,
 ): Promise<T> {
-  const token = (await getConfig(env)).apiToken;
+  const token = (await cloudflareConfig(env)).apiToken;
   if (!token) {
     throw notConfigured("No Cloudflare API token is set. Add the FLAREMAIL_CF_API_TOKEN secret, or set up the domain by hand.");
   }
-  const base = env.vars.FLAREMAIL_CF_API_URL?.trim().replace(/\/$/, "") || API;
+  const base = env.bindings.FLAREMAIL_CF_API_URL?.trim().replace(/\/$/, "") || API;
   const res = await fetch(`${base}${path}`, {
     method,
     headers: {
@@ -75,7 +76,7 @@ export interface Zone {
   account: { id: string; name: string };
 }
 
-export async function listZones(env: Platform): Promise<Zone[]> {
+export async function listZones(env: CloudflarePlatform): Promise<Zone[]> {
   const zones: Zone[] = [];
   for (let page = 1; page <= 20; page++) {
     const batch = await cf<Zone[]>(env, "GET", `/zones?per_page=50&page=${page}`);
@@ -86,7 +87,7 @@ export async function listZones(env: Platform): Promise<Zone[]> {
 }
 
 /** Finds the zone that a domain belongs to: the domain itself or its closest parent. */
-export async function findZone(env: Platform, domain: string): Promise<Zone | null> {
+export async function findZone(env: CloudflarePlatform, domain: string): Promise<Zone | null> {
   const labels = domain.split(".");
   for (let i = 0; i <= labels.length - 2; i++) {
     const name = labels.slice(i).join(".");
@@ -105,11 +106,11 @@ export interface Account {
  * The account ID: from CF_ACCOUNT_ID, or found once through the API token, and remembered
  * either way. A token that reaches several accounts needs CF_ACCOUNT_ID.
  */
-export async function accountId(env: Platform): Promise<string | null> {
-  const config = await getConfig(env);
+export async function accountId(env: CloudflarePlatform): Promise<string | null> {
+  const config = await cloudflareConfig(env);
   if (config.accountId) {
     // A deploy resets CF_ACCOUNT_ID to wrangler.jsonc's "", so D1 keeps the last one set.
-    if (config.accountIdUnsaved) await saveSettings(env, { [SETTING.accountId]: config.accountId });
+    if (config.accountIdUnsaved) await saveSettings(env, { [CF_SETTING.accountId]: config.accountId });
     return config.accountId;
   }
   if (!config.apiToken) return null;
@@ -121,17 +122,17 @@ export async function accountId(env: Platform): Promise<string | null> {
     const ids = [...new Set(zones.map((z) => z.account.id))];
     id = ids.length === 1 ? ids[0]! : null;
   }
-  if (id) await saveSettings(env, { [SETTING.accountId]: id });
+  if (id) await saveSettings(env, { [CF_SETTING.accountId]: id });
   return id;
 }
 
 /** The Worker's name, for routing rules and its Custom Domains. */
-export async function workerName(env: Platform): Promise<string> {
-  return (await getConfig(env)).workerName;
+export async function workerName(env: CloudflarePlatform): Promise<string> {
+  return (await cloudflareConfig(env)).workerName;
 }
 
 /** Whether the account has a Worker with this name, or null when the API cannot tell. */
-export async function workerExists(env: Platform, account: string, name: string): Promise<boolean | null> {
+export async function workerExists(env: CloudflarePlatform, account: string, name: string): Promise<boolean | null> {
   try {
     await cf(env, "GET", `/accounts/${account}/workers/scripts/${encodeURIComponent(name)}/settings`);
     return true;
@@ -145,7 +146,7 @@ export async function workerExists(env: Platform, account: string, name: string)
  * fails because no Worker has that name, as when the Worker was renamed, says so and how to fix
  * it, in place of whatever the endpoint answers.
  */
-export async function withWorkerName<T>(env: Platform, call: (worker: string) => Promise<T>): Promise<T> {
+export async function withWorkerName<T>(env: CloudflarePlatform, call: (worker: string) => Promise<T>): Promise<T> {
   const worker = await workerName(env);
   try {
     return await call(worker);
@@ -170,7 +171,7 @@ interface RawSendResult {
 }
 
 export async function sendRawRest(
-  env: Platform,
+  env: CloudflarePlatform,
   account: string,
   input: { from: string; recipients: string[]; mime: string },
 ): Promise<RawSendResult> {

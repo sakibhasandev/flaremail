@@ -1,27 +1,18 @@
-// The deployment's configuration: the web inbox's hostname, Cloudflare Access,
-// the owner, the Cloudflare API token and the proxy for mail apps.
+// The deployment's configuration: the web inbox's hostname, the owner, the
+// defaults and the proxy for mail apps.
 //
-// The API token is always the FLAREMAIL_CF_API_TOKEN secret, and the account ID
-// the CF_ACCOUNT_ID variable, which the Deploy button both asks for. A deploy
-// resets CF_ACCOUNT_ID to wrangler.jsonc's "", so it is kept here as well. The
-// rest, onboarding stores in the directory's settings table. A Worker variable
-// that is set takes precedence, so an owner can always override what onboarding
-// stored, for example to recover sign-in from the dashboard.
+// Setup stores it in the directory's settings table. A variable that the host
+// sets (HostVars) takes precedence, so an owner can always override what setup
+// stored. The platform's own settings, such as Cloudflare's account and Access
+// application (cloudflare/config.ts), are in the same table and read with it.
 
 import { DEFAULT_DEPLOYMENT_DEFAULTS, type DeploymentDefaults } from "@flaremail/api";
 import { aiSettings } from "./ai/settings";
 import type { Platform } from "./platform";
-import { normalizeTeamDomain } from "./auth/access";
 import { getSettings, putSetting, removeSetting } from "./directory/directory";
 
 export const SETTING = {
   webHostname: "web_hostname",
-  accessTeamDomain: "access_team_domain",
-  accessAud: "access_aud",
-  accessAppId: "access_app_id",
-  accessPolicyId: "access_policy_id",
-  accountId: "cf_account_id",
-  workerName: "worker_name",
   setupCompletedAt: "setup_completed_at",
   setupSession: "setup_session",
   defaults: "defaults",
@@ -61,20 +52,7 @@ const CONFIG_KEYS = Object.values(SETTING).filter((k) => !NOT_CONFIG.has(k));
 
 export interface Config {
   webHostname: string | null;
-  accessTeamDomain: string | null;
-  accessAud: string | null;
-  /** The Access application and policy that onboarding created, kept in step with flaremail's people. */
-  accessAppId: string | null;
-  accessPolicyId: string | null;
-  /** Web hostname and Access come from Worker variables. */
-  signInFromVars: boolean;
   ownerEmail: string | null;
-  /** The FLAREMAIL_CF_API_TOKEN secret. */
-  apiToken: string | null;
-  accountId: string | null;
-  /** CF_ACCOUNT_ID is set and D1 does not hold it yet. accountId() then stores it. */
-  accountIdUnsaved: boolean;
-  workerName: string;
   setupComplete: boolean;
   defaults: DeploymentDefaults;
   /** The proxy for mail apps: its hostname and the server it points at. */
@@ -82,6 +60,8 @@ export interface Config {
   proxyIpv4: string | null;
   proxyIpv6: string | null;
   apiUrl: string | null;
+  /** The platform's own settings that are stored (Platform.hostSettings), by name. */
+  host: ReadonlyMap<string, string>;
 }
 
 let cached: { config: Config; at: number } | null = null;
@@ -93,7 +73,8 @@ export function invalidateConfig(): void {
   cached = null;
 }
 
-const value = (v: string | undefined | null) => (v && v.trim() ? v.trim() : null);
+/** A variable or setting, or null when it is missing or blank. */
+export const value = (v: string | undefined | null) => (v && v.trim() ? v.trim() : null);
 
 /**
  * Reads the configuration. While setup is unfinished it is read on every request, so the
@@ -101,30 +82,19 @@ const value = (v: string | undefined | null) => (v && v.trim() ? v.trim() : null
  */
 export async function getConfig(env: Platform): Promise<Config> {
   if (cached && cached.config.setupComplete && Date.now() - cached.at < CACHE_MS) return cached.config;
-  const stored = await getSettings(env.db, CONFIG_KEYS);
+  const stored = await getSettings(env.db, [...CONFIG_KEYS, ...env.hostSettings]);
   const get = (key: string) => value(stored.get(key));
 
-  const varsWeb = value(env.vars.WEB_HOSTNAME);
-  const varsAccount = value(env.vars.CF_ACCOUNT_ID);
-  const teamDomain = value(env.vars.ACCESS_TEAM_DOMAIN) ?? get(SETTING.accessTeamDomain);
   const config: Config = {
-    webHostname: (varsWeb ?? get(SETTING.webHostname))?.toLowerCase() ?? null,
-    accessTeamDomain: teamDomain ? normalizeTeamDomain(teamDomain) : null,
-    accessAud: value(env.vars.ACCESS_AUD) ?? get(SETTING.accessAud),
-    accessAppId: get(SETTING.accessAppId),
-    accessPolicyId: get(SETTING.accessPolicyId),
-    signInFromVars: Boolean(varsWeb),
+    webHostname: (value(env.vars.WEB_HOSTNAME) ?? get(SETTING.webHostname))?.toLowerCase() ?? null,
     ownerEmail: value(env.vars.OWNER_EMAIL)?.toLowerCase() ?? null,
-    apiToken: value(env.vars.FLAREMAIL_CF_API_TOKEN),
-    accountId: varsAccount ?? get(SETTING.accountId),
-    accountIdUnsaved: varsAccount !== null && varsAccount !== get(SETTING.accountId),
-    workerName: value(env.vars.WORKER_NAME) ?? get(SETTING.workerName) ?? "flaremail",
     setupComplete: Boolean(get(SETTING.setupCompletedAt)),
     defaults: parseDefaults(get(SETTING.defaults)),
     proxyHostname: get(SETTING.proxyHostname),
     proxyIpv4: get(SETTING.proxyIpv4),
     proxyIpv6: get(SETTING.proxyIpv6),
     apiUrl: get(SETTING.apiUrl),
+    host: new Map(env.hostSettings.flatMap((key) => (stored.has(key) ? [[key, stored.get(key)!]] : []))),
   };
   cached = { config, at: Date.now() };
   return config;
@@ -148,4 +118,18 @@ function parseDefaults(raw: string | null): DeploymentDefaults {
   } catch {
     return DEFAULT_DEPLOYMENT_DEFAULTS;
   }
+}
+
+/**
+ * Where programs reach the API. On an API hostname it is that hostname. On the web hostname it
+ * is the API hostname the owner last used (saved by GET /v1/proxy), or else the host's own
+ * address for it, remembered once found so the host is asked only once.
+ */
+export async function apiOrigin(env: Platform, requestUrl: string, web: boolean): Promise<string | null> {
+  if (!web) return new URL(requestUrl).origin;
+  const config = await getConfig(env);
+  if (config.apiUrl) return config.apiUrl;
+  const url = await env.apiUrl();
+  if (url) await saveSettings(env, { [SETTING.apiUrl]: url });
+  return url;
 }

@@ -59,13 +59,12 @@ assistantRoutes.post("/mailboxes/:mailbox/assistant", async (c) => {
   const history = await stub.assistantAsk(user.id, id, question, HISTORY_MESSAGES);
   const reader = await readerOf(c, mailbox);
   // The tools read mail as the person asking, with the credential they asked with.
-  const access = c.req.header("Cf-Access-Jwt-Assertion");
   const tools = inProcessContext({
     mailboxId: mailbox.id,
     origin: new URL(c.req.url).origin,
     keyId: `assistant:${user.id}`,
     addresses: reader.addresses,
-    credential: access ? { "Cf-Access-Jwt-Assertion": access } : {},
+    credential: c.env.signIn.credential(c.req.raw),
     call: c.get("call"),
     limits: ASSISTANT_TEXT_LIMITS,
   });

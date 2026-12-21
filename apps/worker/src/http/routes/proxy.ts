@@ -1,6 +1,6 @@
 // /v1/proxy: setting up the proxy for mail apps (design section 7.2), for the
 // owner, during setup and afterwards. flaremail points the proxy's name at the
-// owner's server through the Cloudflare API, gives the command that installs
+// owner's server (Platform.proxyDns), gives the command that installs
 // the proxy there, tests it the way a mail app would reach it, and asks the
 // updater that the install command leaves there to update it.
 
@@ -8,13 +8,13 @@ import { Hono } from "hono";
 import type { ProxyHostnameCheck, ProxyServerRequest, ProxySettings, ProxyTestResult, ProxyUpdateStatus } from "@flaremail/api";
 import type { Platform } from "../../platform";
 import { requireOwner } from "../../auth/context";
-import { getConfig, saveSettings, SETTING } from "../../config";
-import { apiOrigin, checkProxyHostname, setProxyServer } from "../../cloudflare/proxy";
+import { apiOrigin, getConfig, saveSettings, SETTING } from "../../config";
 import { installCommand } from "../../proxy/install";
 import { testProxy } from "../../proxy/test";
 import { latestProxyVersion, proxyUpdateStatus, requestProxyUpdate } from "../../proxy/update";
 import { isValidDomain, normalizeDomain } from "../../lib/address";
 import { badRequest } from "../../lib/errors";
+import { canonicalIpv6 } from "../../lib/ip";
 import { readJson, requireString, type HonoEnv } from "../util";
 
 export const proxyRoutes = new Hono<HonoEnv>();
@@ -63,13 +63,7 @@ proxyRoutes.get("/proxy", async (c) => {
 proxyRoutes.get("/proxy/hostname-check", async (c) => {
   requireOwner(c.get("auth"));
   const hostname = hostnameParam(c.req.query("hostname"));
-  const { records: _records, zone_id: _zone, ...check } = await checkProxyHostname(
-    c.env,
-    hostname,
-    optional(c.req.query("ipv4")),
-    optional(c.req.query("ipv6")),
-  );
-  const res: ProxyHostnameCheck = check;
+  const res: ProxyHostnameCheck = await c.env.proxyDns.check(hostname, optional(c.req.query("ipv4")), optional(c.req.query("ipv6")));
   return c.json(res);
 });
 
@@ -78,7 +72,11 @@ proxyRoutes.put("/proxy", async (c) => {
   const body = await readJson<ProxyServerRequest>(c);
   const ipv4 = optional(body.ipv4);
   if (!ipv4) throw badRequest("Enter the server's public IPv4 address.");
-  await setProxyServer(c.env, { hostname: hostnameParam(body.hostname), ipv4, ipv6: optional(body.ipv6) });
+  const hostname = hostnameParam(body.hostname);
+  const givenIpv6 = optional(body.ipv6);
+  const ipv6 = givenIpv6 && (canonicalIpv6(givenIpv6) ?? givenIpv6);
+  await c.env.proxyDns.point({ hostname, ipv4, ipv6 }, (await getConfig(c.env)).proxyHostname);
+  await saveSettings(c.env, { [SETTING.proxyHostname]: hostname, [SETTING.proxyIpv4]: ipv4, [SETTING.proxyIpv6]: ipv6 });
   return c.json(await settings(c.env, c.req.url, c.get("web")));
 });
 

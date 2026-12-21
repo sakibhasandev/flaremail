@@ -2,7 +2,7 @@
 // the Deploy button. The person who deployed confirms it is them with the API
 // token they gave the button, answers a few pages (domain, themselves, people,
 // defaults, theme, sign-in), and flaremail then sets everything up in their
-// Cloudflare account while they watch. See apps/worker/src/http/routes/onboarding.ts.
+// Cloudflare account while they watch. See apps/worker/src/cloudflare/routes.ts.
 //
 // The pages are laid out like the web inbox: the steps in a sidebar over the
 // chosen background, and each page on a solid pane beside it, so the Theme
