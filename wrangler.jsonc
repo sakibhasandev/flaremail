@@ -1,5 +1,5 @@
 // The flaremail Worker. This file is at the repository root so that the
-// Deploy to Cloudflare button can build the whole workspace (see README).
+// Deploy to Cloudflare button can build the whole workspace (see CONTRIBUTING.md).
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "flaremail",
@@ -112,6 +112,6 @@
   "keep_vars": true,
   // Secrets, set with `wrangler secret put` or in the dashboard:
   //   FLAREMAIL_CF_API_TOKEN  Cloudflare API token that flaremail sets itself
-  //                           up with (README, Deploy). Setup asks for it once
+  //                           up with (README, Set up flaremail). Setup asks for it once
   //                           more, to tell that the visitor deployed.
 }
