@@ -16,8 +16,8 @@ import type { BatchItem, BatchResponse } from "drizzle-orm/batch";
 import type { BaseSQLiteDatabase } from "drizzle-orm/sqlite-core";
 import type { DomainRow } from "../directory/directory";
 import type * as directorySchema from "../directory/schema";
-import type { MailImport } from "../import/job";
-import type { Mailbox } from "../mailbox/mailbox";
+import type { ImportHostCalls, MailImport } from "../import/job";
+import type { Mailbox, MailboxHostCalls } from "../mailbox/mailbox";
 import type { EventsMessage } from "../queues/events";
 
 export interface Platform {
@@ -162,17 +162,64 @@ export type Remote<T> = {
     : never;
 };
 
-/** The methods of the platform's object, not flaremail's. */
-type ObjectLifecycle = "fetch" | "alarm" | "webSocketMessage" | "webSocketClose" | "webSocketError";
+/** What callers reach of a mailbox: all but what its host calls. */
+export type MailboxHandle = Remote<Omit<Mailbox, MailboxHostCalls>>;
 
-export type MailboxHandle = Remote<Omit<Mailbox, ObjectLifecycle>>;
+/** What callers reach of an import: all but what its host calls. */
+export type ImportHandle = Remote<Omit<MailImport, ImportHostCalls>>;
 
 export interface Mailboxes extends Objects<MailboxHandle> {
   /** Opens the web inbox's live updates of a mailbox: a WebSocket upgrade request, answered with the upgrade. */
   live(id: string, request: Request): Promise<Response>;
 }
 
-export type ImportHandle = Remote<Omit<MailImport, ObjectLifecycle>>;
+/** One timer an object sets for itself. When it goes off, the host calls the object's onTimer(), again later if that throws. */
+export interface Timer {
+  /** When it goes off, in milliseconds, or null when it is not set. */
+  get(): Promise<number | null>;
+  /** Sets it, in place of an earlier time. */
+  set(at: number): Promise<void>;
+  clear(): Promise<void>;
+}
+
+/**
+ * What one mailbox's object (mailbox/mailbox.ts) runs on. The host makes one object per mailbox
+ * at a time, applies the migrations in migrations/mailbox that its database lacks, and calls
+ * start() before anything else.
+ */
+export interface MailboxHost {
+  /** The mailbox's own SQLite database, with FTS5, which nothing else opens. Its calls are synchronous. */
+  db: BaseSQLiteDatabase<"sync", any>;
+  /** Runs a change to the database as one transaction: all of it, or none when it throws. */
+  transaction<T>(change: () => T): T;
+  /** A query's rows, read one at a time rather than all held at once. */
+  rows<T extends Record<string, string | number | null>>(query: string): Iterable<T>;
+  timer: Timer;
+  /** The open live updates of the mailbox (Mailboxes.live). */
+  live: LiveSockets;
+  /** Deletes everything the object stores. */
+  deleteAll(): Promise<void>;
+}
+
+/** The WebSockets of the web inboxes that show a mailbox. The host opens each with Mailbox.greeting(), and answers "ping" with "pong". */
+export interface LiveSockets {
+  count(): number;
+  /** Sends text to every one of them. */
+  send(text: string): void;
+  close(reason: string): void;
+}
+
+/** What one import's object (import/job.ts) runs on. */
+export interface ImportHost {
+  /** Keeps values by key. */
+  store: {
+    get<T>(key: string): Promise<T | undefined>;
+    put<T>(key: string, value: T): Promise<void>;
+  };
+  timer: Timer;
+  /** Deletes everything the object stores. */
+  deleteAll(): Promise<void>;
+}
 
 // ---------------------------------------------------------------- signing in
 

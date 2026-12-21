@@ -1,11 +1,10 @@
-import type { MailImport } from "../import/job";
-import type { Mailbox } from "../mailbox/mailbox";
 import type { EventsMessage } from "../queues/events";
+import type { MailboxObject, MailImportObject } from "./objects";
 
 /** The Worker's bindings (wrangler.jsonc), with the types that `wrangler types` cannot know. Only cloudflare/ and index.ts see them. */
 export interface Bindings extends Omit<Env, "MAILBOX" | "IMPORTS" | "EVENTS"> {
-  MAILBOX: DurableObjectNamespace<Mailbox>;
-  IMPORTS: DurableObjectNamespace<MailImport>;
+  MAILBOX: DurableObjectNamespace<MailboxObject>;
+  IMPORTS: DurableObjectNamespace<MailImportObject>;
   EVENTS: Queue<EventsMessage>;
   /** Secret. The Cloudflare API token that flaremail sets itself up with, and sends raw MIME with. */
   FLAREMAIL_CF_API_TOKEN?: string;

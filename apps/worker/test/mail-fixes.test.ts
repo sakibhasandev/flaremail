@@ -35,7 +35,7 @@ import { parseMessage } from "../src/mail/mime";
 import { storeFailureNotice } from "../src/mail/notice";
 import { prepareRaw, sendRaw } from "../src/mail/send";
 import { findUnsubscribe } from "../src/mail/unsubscribe";
-import { refuseLegacySchema } from "../src/mailbox/mailbox";
+import { refuseLegacySchema } from "../src/cloudflare/objects";
 import type { ImportItem, ImportItemResult } from "../src/mailbox/types";
 import { processSendingEvent, type SendingEvent } from "../src/cloudflare/sending-events";
 import { cloudflarePlatform } from "../src/cloudflare/platform";

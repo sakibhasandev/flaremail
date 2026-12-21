@@ -1,16 +1,16 @@
-// The Mailbox Durable Object: one per mailbox, reached by mailbox ID.
+// The Mailbox object: one per mailbox, reached by mailbox ID (Platform.mailboxes).
 //
 // It holds the mailbox's folders, the message index (UIDs, flags, headers,
 // MIME structure), the full-text search index, records of sent messages, and
 // the open WebSockets that receive change notifications. Message bodies are
-// in R2; rows here point at them by key.
+// in Platform.files; rows here point at them by key.
 //
-// An object runs one request at a time, and every change happens inside one
+// Each mailbox has one object at a time, and every change happens inside one
 // synchronous transaction, so UIDs and the change counter (modseq) only ever
-// increase. Its tables are in schema.ts and search.ts; it applies the
-// migrations it lacks when it starts.
+// increase. Its tables are in schema.ts and search.ts. What it runs on, a
+// MailboxHost, applies the migrations it lacks before it starts: on Cloudflare
+// a Durable Object (cloudflare/objects.ts).
 
-import { DurableObject } from "cloudflare:workers";
 import {
   and,
   asc,
@@ -31,8 +31,6 @@ import {
   sql,
   type SQL,
 } from "drizzle-orm";
-import { drizzle, type DrizzleSqliteDODatabase } from "drizzle-orm/durable-sqlite";
-import { migrate } from "drizzle-orm/durable-sqlite/migrator";
 import { alias, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import { CATEGORIES, contactMatches, labelSearchName } from "@flaremail/api";
 import type {
@@ -70,9 +68,7 @@ import type {
   SenderRule,
   FlagChange,
 } from "@flaremail/api";
-import type { Bindings } from "../cloudflare/bindings";
-import { cloudflarePlatform } from "../cloudflare/platform";
-import type { Platform } from "../platform";
+import type { MailboxHost, Platform } from "../platform";
 import { ApiError, badRequest, conflict, notFound } from "../lib/errors";
 import { formatUidSet, parseUidSet, type UidRange } from "../lib/uidset";
 import { applyFlagChange, flagsToColumns, rowFlags, sameFlags } from "./flags";
@@ -81,7 +77,6 @@ import { categorize } from "../mail/categories";
 import { failureNoticeKey } from "../mail/notice";
 import { unsubscribeFromHeader } from "../mail/unsubscribe";
 import { randomId } from "../lib/crypto";
-import migrations from "../../migrations/mailbox/migrations.js";
 import {
   aiAnswers,
   assistantConversations,
@@ -672,45 +667,24 @@ export function buildFtsQuery(q: string): string | null {
   return groups.map((g) => (g.length > 1 ? `(${g.join(" OR ")})` : g[0])).join(" AND ");
 }
 
-/**
- * Stops a mailbox made before flaremail used Drizzle's migrations. Its tables
- * were created by hand-written SQL and versioned by `meta.schema_version`; the
- * migrator would try to create them again and fail with "table already
- * exists". Its data is not converted: such a deployment starts again with a
- * new D1 database and new mailboxes.
- */
-export function refuseLegacySchema(storage: SqlStorage): void {
-  const tables = new Set(
-    storage
-      .exec<{ name: string }>("SELECT name FROM sqlite_master WHERE type = 'table' AND name IN ('__drizzle_migrations', 'meta', 'folders', 'messages')")
-      .toArray()
-      .map((r) => r.name),
-  );
-  if (tables.has("__drizzle_migrations") || tables.size === 0) return;
-  throw new Error(
-    "This mailbox was created by a version of flaremail from before its storage moved to Drizzle migrations " +
-      "(commit 1467d77, \"Use Drizzle ORM for D1 and the Mailbox objects\"), and this version cannot open it. " +
-      "Its data is not converted: the deployment needs a fresh D1 database and new mailboxes.",
-  );
-}
+/** The methods that the mailbox's host calls, not its callers. */
+export const MAILBOX_HOST_CALLS = ["start", "greeting", "onTimer"] as const;
+export type MailboxHostCalls = (typeof MAILBOX_HOST_CALLS)[number];
 
-export class Mailbox extends DurableObject<Bindings> {
-  private db: DrizzleSqliteDODatabase;
+export class Mailbox {
+  private db: MailboxHost["db"];
 
-  constructor(ctx: DurableObjectState, env: Bindings) {
-    super(ctx, env);
-    this.db = drizzle(ctx.storage);
-    ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair("ping", "pong"));
-    ctx.blockConcurrencyWhile(async () => {
-      refuseLegacySchema(ctx.storage.sql);
-      await migrate(this.db, migrations);
-      this.seed();
-      if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(Date.now() + DAY);
-    });
+  constructor(
+    private host: MailboxHost,
+    private env: Pick<Platform, "files" | "jobs">,
+  ) {
+    this.db = host.db;
   }
 
-  private get platform(): Platform {
-    return cloudflarePlatform(this.env);
+  /** Gets the mailbox ready, once its database has every migration. The host calls it before anything else. */
+  async start(): Promise<void> {
+    this.seed();
+    if ((await this.host.timer.get()) === null) await this.host.timer.set(Date.now() + DAY);
   }
 
   // ---------------------------------------------------------------- schema
@@ -718,7 +692,7 @@ export class Mailbox extends DurableObject<Bindings> {
   /** Gives a new mailbox its system folders and counters. */
   private seed(): void {
     if (this.meta("modseq") !== undefined) return;
-    this.ctx.storage.transactionSync(() => {
+    this.host.transaction(() => {
       const now = Date.now();
       let validity = Math.floor(now / 1000);
       for (const [name, role] of DEFAULT_FOLDERS) {
@@ -766,55 +740,29 @@ export class Mailbox extends DurableObject<Bindings> {
 
   // ---------------------------------------------------------------- live updates
 
-  /** Accepts a WebSocket that receives `LiveEvent`s. The Worker forwards upgrade requests here. */
-  override async fetch(request: Request): Promise<Response> {
-    if (request.headers.get("Upgrade")?.toLowerCase() !== "websocket") {
-      return new Response("Expected a WebSocket upgrade", { status: 426 });
-    }
-    const pair = new WebSocketPair();
-    const [client, server] = Object.values(pair) as [WebSocket, WebSocket];
-    this.ctx.acceptWebSocket(server);
+  /** The first `LiveEvent` a newly opened socket is sent. */
+  greeting(): string {
     const hello: LiveEvent = { type: "hello", modseq: this.metaNumber("modseq") };
-    server.send(JSON.stringify(hello));
-    return new Response(null, { status: 101, webSocket: client });
-  }
-
-  override async webSocketMessage(ws: WebSocket, message: string | ArrayBuffer): Promise<void> {
-    if (message === "ping") ws.send("pong");
-  }
-
-  override async webSocketClose(ws: WebSocket, code: number): Promise<void> {
-    try {
-      ws.close(code === 1005 || code === 1006 ? 1000 : code, "closing");
-    } catch {
-      // Already closed.
-    }
+    return JSON.stringify(hello);
   }
 
   private notify(folderIds: Iterable<number>, foldersChanged = false): void {
-    const sockets = this.ctx.getWebSockets();
-    if (sockets.length === 0) return;
+    if (this.host.live.count() === 0) return;
     const event: LiveEvent = {
       type: "changed",
       modseq: this.metaNumber("modseq"),
       folder_ids: [...new Set(folderIds)],
       folders_changed: foldersChanged,
     };
-    const text = JSON.stringify(event);
-    for (const ws of sockets) {
-      try {
-        ws.send(text);
-      } catch {
-        // The socket closed; the runtime removes it.
-      }
-    }
+    this.host.live.send(JSON.stringify(event));
   }
 
   // ---------------------------------------------------------------- maintenance
 
-  override async alarm(): Promise<void> {
+  /** The day's maintenance. */
+  async onTimer(): Promise<void> {
     const now = Date.now();
-    this.ctx.storage.transactionSync(() => {
+    this.host.transaction(() => {
       const cutoff = now - TOMBSTONE_TTL;
       const pruned = this.db
         .select({ m: max(removed.modseq) })
@@ -831,7 +779,7 @@ export class Mailbox extends DurableObject<Bindings> {
     });
     // In case a search index job was lost.
     if (this.searchIndexPending()) await this.queueSearchIndex();
-    await this.ctx.storage.setAlarm(now + DAY);
+    await this.host.timer.set(now + DAY);
   }
 
   usage(): MailboxUsage {
@@ -853,17 +801,11 @@ export class Mailbox extends DurableObject<Bindings> {
     return keys.filter((key) => this.isReferenced(key));
   }
 
-  /** Deletes everything this object stores. The Worker deletes the R2 objects. */
+  /** Deletes everything this object stores. The messages' files are deleted apart (queues/events.ts). */
   async destroy(): Promise<void> {
-    for (const ws of this.ctx.getWebSockets()) {
-      try {
-        ws.close(1000, "mailbox deleted");
-      } catch {
-        // Ignore.
-      }
-    }
-    await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll();
+    this.host.live.close("mailbox deleted");
+    await this.host.timer.clear();
+    await this.host.deleteAll();
   }
 
   // ---------------------------------------------------------------- folders
@@ -1004,7 +946,7 @@ export class Mailbox extends DurableObject<Bindings> {
 
   createFolder(name: string): Folder {
     const clean = this.validateFolderName(name);
-    const created = this.ctx.storage.transactionSync(() => {
+    const created = this.host.transaction(() => {
       if (this.folderByName(clean)) throw conflict(`A folder named ${clean} already exists.`);
       const levels = clean.split("/");
       const modseq = this.nextModseq();
@@ -1022,7 +964,7 @@ export class Mailbox extends DurableObject<Bindings> {
 
   updateFolder(ref: FolderRef, update: { name?: string; subscribed?: boolean }): Folder {
     const row = this.folderRow(ref);
-    this.ctx.storage.transactionSync(() => {
+    this.host.transaction(() => {
       const modseq = this.nextModseq();
       if (update.name !== undefined && update.name.trim() !== row.name) {
         if (row.role === "inbox") throw badRequest("INBOX cannot be renamed.");
@@ -1052,7 +994,7 @@ export class Mailbox extends DurableObject<Bindings> {
     const row = this.folderRow(ref);
     if (row.role) throw badRequest(`The ${row.role} folder cannot be deleted.`);
     if (this.subfolders(row.name).limit(1).get()) throw conflict("Delete or move the folders inside this one first.");
-    const { keys, removed } = this.ctx.storage.transactionSync(() => {
+    const { keys, removed } = this.host.transaction(() => {
       const rows = this.db.select(TARGET).from(messages).where(eq(messages.folder_id, row.id)).all();
       const modseq = this.nextModseq();
       const removedKeys = this.removeRows(rows, modseq);
@@ -1238,10 +1180,10 @@ export class Mailbox extends DurableObject<Bindings> {
    */
   private buildContacts(): void {
     if (this.metaNumber("contacts_version") === CONTACTS_VERSION) return;
-    this.ctx.storage.transactionSync(() => {
+    this.host.transaction(() => {
       const built = new Map<string, Contact>();
-      // A raw cursor reads one row at a time, where Drizzle would hold every message at once.
-      const rows = this.ctx.storage.sql.exec<{ role: FolderRole | null; from_json: string | null; to_json: string; cc_json: string; envelope: string | null; received_at: number }>(
+      // Read one row at a time, where Drizzle would hold every message at once.
+      const rows = this.host.rows<{ role: FolderRole | null; from_json: string | null; to_json: string; cc_json: string; envelope: string | null; received_at: number }>(
         `SELECT f.role, m.from_json, m.to_json, m.cc_json, CASE WHEN f.role = 'sent' THEN m.envelope END AS envelope, m.received_at
          FROM messages m JOIN folders f ON f.id = m.folder_id
          WHERE f.role IS NULL OR f.role NOT IN ('drafts', 'junk', 'trash')`,
@@ -1374,7 +1316,7 @@ export class Mailbox extends DurableObject<Bindings> {
 
   /** Stores an incoming message in Inbox or Junk, or a delivery-failure notice. Called once per mailbox for each delivery. */
   async deliver(input: DeliverInput): Promise<DeliverResult> {
-    const result = this.ctx.storage.transactionSync((): DeliverResult => {
+    const result = this.host.transaction((): DeliverResult => {
       if (this.hasDelivery(input.dedupe_key)) return { status: "duplicate" };
       if (input.quota_bytes !== null && this.metaNumber("storage_bytes") + input.size > input.quota_bytes) {
         return { status: "full" };
@@ -1395,7 +1337,7 @@ export class Mailbox extends DurableObject<Bindings> {
 
   /** Stores a message in a folder: imports, drafts, IMAP APPEND, Sent copies and notices. */
   async append(input: AppendInput): Promise<AppendResult> {
-    const result = this.ctx.storage.transactionSync((): AppendResult => {
+    const result = this.host.transaction((): AppendResult => {
       if (
         input.quota_bytes !== undefined &&
         input.quota_bytes !== null &&
@@ -1476,7 +1418,7 @@ export class Mailbox extends DurableObject<Bindings> {
   async importMessages(items: ImportItem[], quotaBytes: number | null): Promise<ImportItemResult[]> {
     const folderIds = new Set<number>();
     let foldersChanged = false;
-    const results = this.ctx.storage.transactionSync(() => {
+    const results = this.host.transaction(() => {
       let modseq: number | null = null;
       const nextModseq = () => (modseq ??= this.nextModseq());
       return items.map((item): ImportItemResult => {
@@ -1952,7 +1894,7 @@ export class Mailbox extends DurableObject<Bindings> {
     const orphans = keys.filter((k) => !this.isReferenced(k));
     for (let i = 0; i < orphans.length; i += 1000) {
       try {
-        await this.platform.files.delete(orphans.slice(i, i + 1000));
+        await this.env.files.delete(orphans.slice(i, i + 1000));
       } catch (err) {
         // The daily sweep removes objects that were left behind.
         console.error("R2 delete failed", err);
@@ -1964,7 +1906,7 @@ export class Mailbox extends DurableObject<Bindings> {
     checkBatch(req);
     const work: BatchWork = { learn: opts.spam_examples_for !== undefined, keys: [], touched: new Set(), examples: new Map() };
     let toEmbed = false;
-    const result = this.ctx.storage.transactionSync((): BatchResult => {
+    const result = this.host.transaction((): BatchResult => {
       const done = this.runBatch(req, work);
       if (work.examples.size) toEmbed = this.labelSpamExamples(work.examples);
       return done;
@@ -2304,7 +2246,7 @@ export class Mailbox extends DurableObject<Bindings> {
   /** Asks the queue to embed new examples. If that fails, the next example's job embeds them too. */
   private async queueSpamExamples(mailboxId: string): Promise<void> {
     try {
-      await this.platform.jobs.send({ kind: "spam_examples", mailbox_id: mailboxId });
+      await this.env.jobs.send({ kind: "spam_examples", mailbox_id: mailboxId });
     } catch (err) {
       console.error("Could not queue spam examples to embed", err);
     }
@@ -2343,7 +2285,7 @@ export class Mailbox extends DurableObject<Bindings> {
 
   /** Stores examples' embeddings, made by `model`. Returns how many still wait for one. */
   saveSpamExampleVectors(model: string, vectors: { message_id: string; vector: Float32Array }[]): number {
-    this.ctx.storage.transactionSync(() => {
+    this.host.transaction(() => {
       for (const v of vectors) {
         // An example deleted meanwhile, as one of more than 500, stays deleted.
         this.db.update(spamExamples).set({ model, vector: v.vector }).where(eq(spamExamples.message_id, v.message_id)).run();
@@ -2388,7 +2330,7 @@ export class Mailbox extends DurableObject<Bindings> {
 
   /** Starts feeding a new, empty index: the mailbox's mail, oldest first, then new mail as it comes. */
   async startSearchIndex(mailboxId: string): Promise<void> {
-    this.ctx.storage.transactionSync(() => {
+    this.host.transaction(() => {
       this.setMeta("search_index_for", mailboxId);
       this.setMeta("search_index_upto", 0);
       this.db.delete(meta).where(eq(meta.key, "search_index_job")).run();
@@ -2399,7 +2341,7 @@ export class Mailbox extends DurableObject<Bindings> {
 
   /** Stops feeding the index, when search by meaning is turned off. The Worker deletes the index. */
   stopSearchIndex(): void {
-    this.ctx.storage.transactionSync(() => {
+    this.host.transaction(() => {
       this.db.delete(meta).where(inArray(meta.key, ["search_index_for", "search_index_upto", "search_index_job"])).run();
       this.db.delete(searchIndexDeletes).run();
     });
@@ -2426,7 +2368,7 @@ export class Mailbox extends DurableObject<Bindings> {
     if (queued && Date.now() - queued < SEARCH_INDEX_JOB_STALE) return;
     this.setMeta("search_index_job", Date.now());
     try {
-      await this.platform.jobs.send({ kind: "search_index", mailbox_id: mailboxId }, { delaySeconds: SEARCH_INDEX_JOB_DELAY });
+      await this.env.jobs.send({ kind: "search_index", mailbox_id: mailboxId }, { delaySeconds: SEARCH_INDEX_JOB_DELAY });
     } catch (err) {
       this.db.delete(meta).where(eq(meta.key, "search_index_job")).run();
       console.error("Could not queue a search index job", err);
@@ -2484,7 +2426,7 @@ export class Mailbox extends DurableObject<Bindings> {
    */
   searchIndexDone(done: { upto: number; embedded: string[]; deleted: string[] }): boolean {
     if (!this.searchIndexFor()) return false;
-    return this.ctx.storage.transactionSync(() => {
+    return this.host.transaction(() => {
       this.setMeta("search_index_upto", Math.max(this.metaNumber("search_index_upto"), done.upto));
       if (done.deleted.length) {
         this.db
@@ -2711,7 +2653,7 @@ export class Mailbox extends DurableObject<Bindings> {
    * questions and answers, then refuses more.
    */
   assistantAsk(userId: string, conversationId: string, question: AssistantMessage, history: number): AssistantMessage[] {
-    return this.ctx.storage.transactionSync(() => {
+    return this.host.transaction(() => {
       const exists = this.hasAssistantConversation(userId, conversationId);
       if (exists) {
         const n: number = this.db
@@ -2756,7 +2698,7 @@ export class Mailbox extends DurableObject<Bindings> {
 
   /** Adds an answer to a person's conversation, unless they deleted the conversation meanwhile. */
   assistantAnswer(userId: string, conversationId: string, answer: AssistantMessage): void {
-    this.ctx.storage.transactionSync(() => {
+    this.host.transaction(() => {
       if (this.hasAssistantConversation(userId, conversationId)) this.addAssistantMessage(userId, conversationId, answer);
     });
   }
@@ -2785,7 +2727,7 @@ export class Mailbox extends DurableObject<Bindings> {
 
   /** Deletes one of a person's conversations. False when they have no such conversation. */
   deleteAssistantConversation(userId: string, id: string): boolean {
-    return this.ctx.storage.transactionSync(() =>
+    return this.host.transaction(() =>
       this.deleteAssistantConversations(and(eq(assistantConversations.user_id, userId), eq(assistantConversations.id, id))!) > 0,
     );
   }
@@ -2795,7 +2737,7 @@ export class Mailbox extends DurableObject<Bindings> {
    * mailbox, or everyone's, when an admin turns the feature off.
    */
   clearAssistant(userIds?: string[]): void {
-    this.ctx.storage.transactionSync(() => {
+    this.host.transaction(() => {
       if (userIds === undefined) {
         this.db.delete(assistantMessages).run();
         this.db.delete(assistantConversations).run();
@@ -2869,7 +2811,7 @@ export class Mailbox extends DurableObject<Bindings> {
     limit: number;
     original_message_id: string | null;
   }): BeginSendResult {
-    return this.ctx.storage.transactionSync((): BeginSendResult => {
+    return this.host.transaction((): BeginSendResult => {
       if (input.idempotency_key) {
         const existing = this.db
           .select({ id: outbound.id, result: outbound.result, updated_at: outbound.updated_at })
@@ -2915,7 +2857,7 @@ export class Mailbox extends DurableObject<Bindings> {
 
   /** Records a send. `failed` lists recipients Email Sending refused, with why. */
   completeSend(outboundId: number, result: SendResult, failed: { address: string; detail: string }[] = []): void {
-    this.ctx.storage.transactionSync(() => {
+    this.host.transaction(() => {
       this.db
         .update(outbound)
         .set({ state: "sent", result: JSON.stringify(result), sent_message_id: result.sent_copy?.id ?? null, updated_at: Date.now() })
@@ -2947,7 +2889,7 @@ export class Mailbox extends DurableObject<Bindings> {
 
   /** Undoes beginSend after Email Sending refused the message, so a retry can try again. */
   failSend(outboundId: number, recipientCount: number): void {
-    this.ctx.storage.transactionSync(() => {
+    this.host.transaction(() => {
       this.db.delete(outboundRecipients).where(eq(outboundRecipients.outbound_id, outboundId)).run();
       this.db.delete(outbound).where(eq(outbound.id, outboundId)).run();
       if (this.meta("sends_day") === new Date().toISOString().slice(0, 10)) {
@@ -2957,7 +2899,7 @@ export class Mailbox extends DurableObject<Bindings> {
   }
 
   applyDeliveryEvent(input: DeliveryEventInput): DeliveryEventResult {
-    return this.ctx.storage.transactionSync((): DeliveryEventResult => {
+    return this.host.transaction((): DeliveryEventResult => {
       const ref = this.db
         .select({ outbound_id: outboundRefs.outbound_id })
         .from(outboundRefs)

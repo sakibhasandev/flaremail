@@ -4,7 +4,7 @@ import { describe, expect, it } from "vitest";
 import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { ImportJob } from "@flaremail/api";
-import type { MailImport } from "../src/import/job";
+import type { MailImport } from "../src/index";
 import type { ImportState } from "../src/import/run";
 
 function state(status: ImportJob["status"]): ImportState {

@@ -1,8 +1,8 @@
-// The MailImport Durable Object: one per IMAP import, reached by import ID.
+// The MailImport object: one per IMAP import, reached by import ID (Platform.imports).
 //
 // It holds the import's settings (including the provider password, until
 // the import ends) and its position in each folder, and runs the import in
-// steps from its alarm: each run connects, imports for up to a minute, saves
+// steps from its timer: each run connects, imports for up to a minute, saves
 // its place and schedules the next. A run that fails for a reason that may
 // pass waits and tries again. After each step it publishes the job's
 // progress to the directory's `imports` table, which the API reads.
@@ -10,12 +10,9 @@
 // When the import ends, for any reason, the object deletes everything it
 // stored, so the password is kept no longer than needed.
 
-import { DurableObject } from "cloudflare:workers";
 import { eq } from "drizzle-orm";
 import type { ImportErrorCode, ImportJob, ImportProviderId } from "@flaremail/api";
-import type { Bindings } from "../cloudflare/bindings";
-import { cloudflarePlatform } from "../cloudflare/platform";
-import type { Platform } from "../platform";
+import type { ImportHost, Platform } from "../platform";
 import { getMailbox } from "../directory/directory";
 import { imports } from "../directory/schema";
 import { ApiError } from "../lib/errors";
@@ -64,20 +61,25 @@ function describeError(err: unknown, host: string): { code: ImportErrorCode; mes
   return { code: "internal", message: err instanceof Error ? err.message : "Something went wrong." };
 }
 
-export class MailImport extends DurableObject<Bindings> {
+/** The methods that the import's host calls, not its callers. */
+export const IMPORT_HOST_CALLS = ["onTimer"] as const;
+export type ImportHostCalls = (typeof IMPORT_HOST_CALLS)[number];
+
+export class MailImport {
   /** Set by cancel(), so a run in progress stops instead of saving. */
   private stopped = false;
 
-  private get platform(): Platform {
-    return cloudflarePlatform(this.env);
-  }
+  constructor(
+    private host: ImportHost,
+    private env: Platform,
+  ) {}
 
   private async load(): Promise<ImportState | null> {
-    return (await this.ctx.storage.get<ImportState>("state")) ?? null;
+    return (await this.host.store.get<ImportState>("state")) ?? null;
   }
 
   private async publish(job: ImportJob): Promise<void> {
-    await this.platform.db
+    await this.env.db
       .update(imports)
       .set({ status: job.status, job, updated_at: job.updated_at })
       .where(eq(imports.id, job.id));
@@ -87,7 +89,7 @@ export class MailImport extends DurableObject<Bindings> {
     if (this.stopped) throw new ImportStopped();
     state.job.updated_at = Date.now();
     summarize(state);
-    await this.ctx.storage.put("state", state);
+    await this.host.store.put("state", state);
     await this.publish(state.job);
   }
 
@@ -99,7 +101,7 @@ export class MailImport extends DurableObject<Bindings> {
   async start(input: StartImportInput): Promise<ImportJob> {
     const { host, port } = input.config;
     try {
-      const client = await connectAndLogin(this.platform.sockets, input.config, input.config.username, input.config.password);
+      const client = await connectAndLogin(this.env.sockets, input.config, input.config.username, input.config.password);
       await client.logout();
     } catch (err) {
       // Only the message crosses RPC, so turn it into an API error here.
@@ -130,8 +132,8 @@ export class MailImport extends DurableObject<Bindings> {
       finished_at: null,
     };
     const state: ImportState = { job, config: input.config, folders: null, failures: 0, crashes: 0, running_since: null };
-    await this.ctx.storage.put("state", state);
-    await this.platform.db
+    await this.host.store.put("state", state);
+    await this.env.db
       .insert(imports)
       .values({
         id: job.id,
@@ -143,28 +145,29 @@ export class MailImport extends DurableObject<Bindings> {
         created_at: now,
         updated_at: now,
       });
-    await this.ctx.storage.setAlarm(now);
+    await this.host.timer.set(now);
     return job;
   }
 
   /** Stops the import and deletes what it stored. Mail already imported stays. */
   async cancel(): Promise<void> {
     this.stopped = true;
-    await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll();
+    await this.host.timer.clear();
+    await this.host.deleteAll();
   }
 
-  /** Starts a run if the import is active but nothing is scheduled, for example after a lost alarm. */
+  /** Starts a run if the import is active but nothing is scheduled, for example after a lost timer. */
   async ensureScheduled(): Promise<void> {
     const state = await this.load();
     if (!state || (state.job.status !== "running" && state.job.status !== "waiting")) return;
-    if ((await this.ctx.storage.getAlarm()) === null) await this.ctx.storage.setAlarm(Date.now());
+    if ((await this.host.timer.get()) === null) await this.host.timer.set(Date.now());
   }
 
-  override async alarm(): Promise<void> {
+  /** One run of the import. */
+  async onTimer(): Promise<void> {
     const state = await this.load();
     if (!state || (state.job.status !== "running" && state.job.status !== "waiting")) return;
-    const mailbox = await getMailbox(this.platform.db, state.job.mailbox_id);
+    const mailbox = await getMailbox(this.env.db, state.job.mailbox_id);
     if (!mailbox) {
       // The mailbox was deleted, and its imports with it.
       await this.cancel();
@@ -177,12 +180,12 @@ export class MailImport extends DurableObject<Bindings> {
     let client: ImapClient | null = null;
     try {
       await this.save(state);
-      client = await connectAndLogin(this.platform.sockets, state.config, state.config.username, state.config.password);
+      client = await connectAndLogin(this.env.sockets, state.config, state.config.username, state.config.password);
       const outcome = await runImport(state, {
         client,
-        mailbox: this.platform.mailboxes.get(mailbox.id),
-        putRaw: (raw) => putRaw(this.platform, mailbox.id, raw),
-        deleteRaw: (keys) => deleteUnreferenced(this.platform, mailbox.id, keys),
+        mailbox: this.env.mailboxes.get(mailbox.id),
+        putRaw: (raw) => putRaw(this.env, mailbox.id, raw),
+        deleteRaw: (keys) => deleteUnreferenced(this.env, mailbox.id, keys),
         quotaBytes: mailbox.quota_bytes,
         save: (s) => this.save(s),
         now: () => Date.now(),
@@ -199,7 +202,7 @@ export class MailImport extends DurableObject<Bindings> {
         await this.finish(state, "done", null);
       } else {
         await this.save(state);
-        await this.ctx.storage.setAlarm(Date.now() + 1000);
+        await this.host.timer.set(Date.now() + 1000);
       }
     } catch (err) {
       if (err instanceof ImportStopped || this.stopped) return;
@@ -233,7 +236,7 @@ export class MailImport extends DurableObject<Bindings> {
     state.job.error = error;
     state.job.retry_at = Date.now() + wait;
     await this.save(state);
-    await this.ctx.storage.setAlarm(state.job.retry_at);
+    await this.host.timer.set(state.job.retry_at);
   }
 
   private async finish(state: ImportState, status: "done" | "failed", error: ImportJob["error"]): Promise<void> {
@@ -247,7 +250,7 @@ export class MailImport extends DurableObject<Bindings> {
     state.job.updated_at = now;
     await this.publish(state.job);
     // The password and positions are no longer needed; the directory keeps the summary.
-    await this.ctx.storage.deleteAlarm();
-    await this.ctx.storage.deleteAll();
+    await this.host.timer.clear();
+    await this.host.deleteAll();
   }
 }

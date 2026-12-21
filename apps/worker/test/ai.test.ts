@@ -606,7 +606,7 @@ describe("the spam filter's examples", () => {
     );
   const label = async (id: string) => (await rows()).find((r) => r.message_id === id)?.label;
   /** What the mailbox object puts on the queue while `fn` runs. */
-  const queuedBy = (fn: (mailbox: import("../src/mailbox/mailbox").Mailbox) => Promise<void>) =>
+  const queuedBy = (fn: (mailbox: import("../src/cloudflare/objects").MailboxObject) => Promise<void>) =>
     runInDurableObject(stub(), async (instance) => {
       const objectEnv = (instance as unknown as { env: Bindings }).env;
       const real = objectEnv.EVENTS;

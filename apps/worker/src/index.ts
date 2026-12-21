@@ -8,8 +8,7 @@ import { handleSendingEventsBatch } from "./cloudflare/sending-events";
 import { dailyTasks, handleJobs, receiveEmail } from "./engine";
 import type { EventsMessage } from "./queues/events";
 
-export { Mailbox } from "./mailbox/mailbox";
-export { MailImport } from "./import/job";
+export { MailboxObject as Mailbox, MailImportObject as MailImport } from "./cloudflare/objects";
 
 export default {
   fetch(request, env, ctx) {
