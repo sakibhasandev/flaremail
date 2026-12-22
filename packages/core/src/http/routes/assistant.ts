@@ -13,7 +13,7 @@ import { randomId } from "../../lib/crypto";
 import { badRequest, forbidden, notConfigured, notFound } from "../../lib/errors";
 import { inProcessContext } from "../../mcp/tools";
 import { readJson, type Ctx, type HonoEnv } from "../util";
-import { readerOf } from "./mail";
+import { readerOf } from "./mailbox-ai";
 
 export const assistantRoutes = new Hono<HonoEnv>();
 

@@ -1,6 +1,6 @@
 # flaremail HTTP API
 
-The flaremail Worker serves an HTTP API under `/v1`. The web inbox, the mail proxy and your own programs all use it. Request and response types are in [`packages/api/src/index.ts`](../packages/api/src/index.ts); the names below refer to them.
+The flaremail Worker serves an HTTP API under `/v1`. The web inbox, the mail proxy and your own programs all use it. Request and response types are in [`packages/api/src`](../packages/api/src/index.ts); the names below refer to them.
 
 Every deployment also serves an interactive API reference at `/docs/` on its API hostname, such as `https://flaremail.example.workers.dev/docs/`, where you can try each endpoint with an API key, and the OpenAPI 3.1 document behind it at `/docs/openapi.json`. The web inbox links to it under **Settings → API keys**. Both are built from [`packages/api/src/routes.ts`](../packages/api/src/routes.ts) and the types; a Worker test keeps that list in step with the Worker's routes.
 

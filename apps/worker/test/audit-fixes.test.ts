@@ -13,7 +13,7 @@ import type { Bindings } from "../src/cloudflare/bindings";
 import type { AiModels } from "@flaremail/core/platform";
 import { findDetails } from "@flaremail/core/ai/details";
 import { getMailbox } from "@flaremail/core/directory/directory";
-import { byteRange } from "@flaremail/core/http/routes/mail";
+import { byteRange } from "@flaremail/core/http/routes/messages";
 import { handleEventsBatch, type EventsMessage } from "@flaremail/core/queues/events";
 import { cloudflarePlatform } from "../src/cloudflare/platform";
 import { aliceMailbox, API, deliver, fetchApp, json, textMessage, web, WEB, platform } from "./helpers";

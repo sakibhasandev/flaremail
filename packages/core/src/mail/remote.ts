@@ -13,7 +13,7 @@
 const REMOTE_TYPE = /^image\/[\w.+-]+$/i;
 
 /** The most of one image that is passed on. */
-export const REMOTE_LIMIT = 25 * 1024 * 1024;
+const REMOTE_LIMIT = 25 * 1024 * 1024;
 
 const REMOTE_TIMEOUT_MS = 20_000;
 const MAX_REDIRECTS = 5;

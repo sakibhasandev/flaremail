@@ -86,7 +86,7 @@ Search by meaning also needs `FLAREMAIL_CF_API_TOKEN` in `.dev.vars`, with **Vec
 | `pnpm check-types` | Type-checks every package. |
 | `pnpm lint` | Lints every package with oxlint ([.oxlintrc.json](.oxlintrc.json)). |
 | `pnpm build` | Builds the web inbox into `apps/web/dist`, which the Worker serves, and the API reference into `apps/web/dist/docs`. |
-| `pnpm --filter @flaremail/web dev:docs` | The API reference on Vite, while you change `packages/api/src/routes.ts`. |
+| `pnpm --filter @flaremail/web dev:docs` | The API reference on Vite, while you change the endpoints in `packages/api/src/routes`. |
 | `pnpm --filter @flaremail/core db:generate` | Writes migrations after a schema change ([below](#database-schemas)). |
 | `pnpm --filter @flaremail/worker types` | Regenerates `apps/worker/worker-configuration.d.ts` after a binding changes in `wrangler.jsonc`. |
 | `cd apps/proxy && go test ./...` | The proxy's tests. |
@@ -103,20 +103,26 @@ apps/
     migrations/directory/   D1 migrations, from the schema in packages/core
     test/                   tests of the Worker and of packages/core, in the Workers runtime
   web/      the web inbox: React, TanStack Router and TanStack Query, built by Vite
-    src/routes/   one file per page (TanStack Router file routes)
-    src/lib/      the inbox's logic, with its unit tests beside it
-    docs/         the API reference at /docs/ (Scalar), and the OpenAPI document it shows
+    src/routes/       one file per page (TanStack Router file routes)
+    src/components/   what pages are made of: a folder for each part of the inbox (list/, reader/, compose/,
+                      assistant/, mail/, import/, onboarding/), and ui/, the building blocks all of them use
+    src/lib/          the inbox's logic, with its unit tests beside it
+    docs/             the API reference at /docs/ (Scalar), and the OpenAPI document it shows
   proxy/    IMAP, POP3 and SMTP proxy in Go, shipped as a container
   counter/  the install counter at flaremail.sakibhasan.dev, run by the maintainer; not part of a deployment
 packages/
   core/     flaremail itself, whatever runs it: receiving, sending, mailboxes, imports, HTTP API
     src/engine.ts           its entry points
     src/platform/           the services it needs from what runs it, as interfaces
+    src/mailbox/            one mailbox: mailbox.ts is what callers can ask of it, the other files its parts
+    src/http/routes/        the HTTP API's endpoints, a file for each part of it
     src/ai/                 AI features; model names in models.ts, calls through run.ts
     migrations/mailbox/     each mailbox object's migrations, from src/mailbox/schema.ts
     test/                   a platform for tests that is not Cloudflare, and flaremail running on it in Node
   api/      API request and response types and the rules shared by the server and the web inbox,
-            and the list of endpoints (src/routes.ts) that the API reference is built from
+            and the list of endpoints that the API reference is built from
+    src/index.ts            exports the types, from a file for each part of the API
+    src/routes.ts           the list of endpoints, from the files in src/routes/
 docs/
   system-design.md   how and why
   api.md             HTTP API reference
@@ -145,20 +151,22 @@ wrangler.jsonc       the Worker's configuration, at the root so the Deploy butto
 - Code in `packages/core` takes `env`, a `Platform` ([packages/core/src/platform/index.ts](packages/core/src/platform/index.ts)), and never a binding, a Cloudflare type or the Cloudflare API. `pnpm lint` refuses the imports, and the package has none of Cloudflare's types to check against. Only `apps/worker` knows Cloudflare, and it imports the rest as `@flaremail/core/…`, such as `@flaremail/core/mail/send`.
 - When a feature needs something new from Cloudflare, add it to the `Platform` as what flaremail needs, not as what Cloudflare calls it. Then build it in `apps/worker/src/cloudflare` and in the test platform ([packages/core/test/platform.ts](packages/core/test/platform.ts)).
 - The mailbox and the import are plain classes that are given a database or a store, a timer and the open sockets (`MailboxHost`, `ImportHost`). [cloudflare/objects.ts](apps/worker/src/cloudflare/objects.ts) keeps each in a Durable Object. A public method you add to `Mailbox` can be called through `env.mailboxes.get(id)` with nothing else to change.
+- [mailbox/mailbox.ts](packages/core/src/mailbox/mailbox.ts) only passes calls on. The work is in the parts beside it, such as `folders.ts`, `arrivals.ts`, `searches.ts` and `outbound.ts`, which share a `MailboxStore` (the database, the change counter and the live updates). To add something, write it in the part it belongs to, or in a new one made in `Mailbox`'s constructor, then add the method to `Mailbox`. Parts are given the parts they need, and never each other in a circle.
 - Cloudflare is the only platform flaremail ships with. The one in `packages/core/test` keeps nothing and trusts a header for who is signed in, so don't deploy it.
 
 ### The HTTP API
 
-- Request and response types live in [packages/api/src/index.ts](packages/api/src/index.ts), shared by the Worker and the web inbox.
-- Every endpoint is listed in [packages/api/src/routes.ts](packages/api/src/routes.ts). The interactive API reference at `/docs/` and its OpenAPI document are built from that list, and `apps/worker/test/openapi.test.ts` fails when it and the Worker's routes disagree.
+- Request and response types live in [packages/api/src](packages/api/src), a file for each part of the API, shared by the Worker and the web inbox. Import them from `@flaremail/api`; a new file needs its line in [index.ts](packages/api/src/index.ts).
+- Every endpoint is listed in [packages/api/src/routes](packages/api/src/routes), and answered in [packages/core/src/http/routes](packages/core/src/http/routes). The interactive API reference at `/docs/` and its OpenAPI document are built from that list, and `apps/worker/test/openapi.test.ts` fails when it and the Worker's routes disagree.
 - Describe the endpoint in [docs/api.md](docs/api.md) too; the reference's build reads it as well.
 - Keep the hostname rule: the web hostname accepts only the Cloudflare Access token, and every other hostname only `Authorization: Bearer` ([design, section 8.1](docs/system-design.md#81-hostnames)).
 
 ### The web inbox
 
 - React, [TanStack Router](https://tanstack.com/router) with file routes in `apps/web/src/routes`, [TanStack Query](https://tanstack.com/query), and Tailwind CSS. The router plugin writes `src/routeTree.gen.ts`; don't edit it by hand.
-- Pages load their data with `useSuspenseQuery` under a `Suspense` keyed to the page, so a click answers at once. While something loads, show a spinner (`Spinner` or `Loading` in [components/ui.tsx](apps/web/src/components/ui.tsx)), not skeleton placeholders.
+- Pages load their data with `useSuspenseQuery` under a `Suspense` keyed to the page, so a click answers at once. While something loads, show a spinner (`Spinner` or `Loading` in [components/ui](apps/web/src/components/ui/feedback.tsx)), not skeleton placeholders.
 - Follow Gmail's patterns, URLs included: `/label/City+Bank` rather than numeric IDs, and a search box prefilled with the view's query (`label:billings`, `in:sent`). The inbox calls custom folders "labels", while the API and IMAP still say "folders".
+- A route file holds the page: its loader, its search parameters and how its parts fit together. The parts go in the folder of `src/components` for that part of the inbox. A component that needs the route's parameters uses `getRouteApi`, not an import of the route file, which would keep the page's code from loading on its own.
 - Put logic that can be tested without a browser in `src/lib`, with a `*.test.ts` beside it. These tests run in Node.
 
 ### The proxy

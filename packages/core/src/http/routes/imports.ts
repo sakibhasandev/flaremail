@@ -22,7 +22,7 @@ import { STALE_MS } from "../../import/job";
 import { cleanFolderName, roleByName } from "../../import/mapping";
 import { deleteUnreferenced, indexMessage, putRaw } from "../../mail/ingest";
 import type { ImportFolder } from "../../mailbox/types";
-import { folderRef, readRaw } from "./mail";
+import { folderRef, readRaw } from "./mailbox-request";
 import { optionalInt, readJson, requireString, type Ctx, type HonoEnv } from "../util";
 
 export const importRoutes = new Hono<HonoEnv>();
