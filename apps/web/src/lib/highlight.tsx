@@ -5,10 +5,10 @@
 // packages/core/src/mailbox/search-query.ts): each word matches the start of a word,
 // ignoring case and accents, and a quoted phrase matches its words in order.
 // `from:`, `to:`, `cc:`, `subject:` and `body:` mark only their part of a
-// message; `in:`, `label:`, `is:` and `category:` narrow a search and mark
-// nothing.
+// message; the terms that narrow a search (narrowsSearch in
+// packages/api/src/search.ts), such as `in:inbox`, mark nothing.
 
-import { searchTerms, type SearchTerm } from "@flaremail/api";
+import { narrowsSearch, searchTerms, type SearchTerm } from "@flaremail/api";
 import { createContext, useContext, useMemo, type ReactNode } from "react";
 
 /** The parts of a message a search looks in. */
@@ -18,8 +18,13 @@ export type Part = "sender" | "recipients" | "subject" | "body";
 type Highlighter = Partial<Record<Part, RegExp>>;
 
 const PARTS: Part[] = ["sender", "recipients", "subject", "body"];
-const FIELDS: Record<string, Part> = { from: "sender", to: "recipients", cc: "recipients", subject: "subject", body: "body" };
-const NARROWING = new Set(["in", "label", "is", "category"]);
+const FIELDS = new Map<string, Part>([
+  ["from", "sender"],
+  ["to", "recipients"],
+  ["cc", "recipients"],
+  ["subject", "subject"],
+  ["body", "body"],
+]);
 // What the server's search counts as part of a word; anything else separates words.
 const WORD = "[\\p{L}\\p{N}_]";
 const BETWEEN = "[^\\p{L}\\p{N}_]+";
@@ -40,11 +45,13 @@ function patternsOf(text: string, phrase: boolean): string[] {
 
 /**
  * One term of a query, `word`, `"a phrase"` or `field:word`: the parts it looks in, and
- * what it marks there. Null when it marks nothing, as a term that narrows the search.
+ * what it marks there. Null when it marks nothing, as a term that narrows the search, or
+ * the `OR` between two terms.
  */
-function marksOf({ op, value, phrase }: SearchTerm): { parts: Part[]; patterns: string[] } | null {
-  if (op && NARROWING.has(op)) return null;
-  const part = op ? FIELDS[op] : undefined;
+function marksOf(term: SearchTerm): { parts: Part[]; patterns: string[] } | null {
+  if (narrowsSearch(term) || term.raw === "OR") return null;
+  const { op, value, phrase } = term;
+  const part = op ? FIELDS.get(op) : undefined;
   // A field the search does not know is searched for as text, in every part.
   const text = op && !part ? `${op}:${value}` : value;
   const patterns = patternsOf(text, phrase);

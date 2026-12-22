@@ -95,7 +95,8 @@ export function parseMailto(link: string): { to: string; subject: string | null;
   } catch {
     return null;
   }
-  const params = new URLSearchParams(match[2] ?? "");
+  // A plus sign is itself here (RFC 6068), where URLSearchParams would read a space.
+  const params = new URLSearchParams((match[2] ?? "").replace(/\+/g, "%2B"));
   const get = (name: string) => {
     for (const [key, value] of params) if (key.toLowerCase() === name) return value;
     return null;

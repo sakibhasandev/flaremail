@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanCss, cssString, remoteViaWorker, urlKind } from "./messageUrls";
+import { cleanCss, cssString, remoteViaWorker, shownCids, urlKind } from "./messageUrls";
 
 const PAGE = "https://mail.example.com/mail/mb1/inbox/msg_1";
 const clean = (css: string) => cleanCss(css, PAGE).css;
@@ -270,5 +270,21 @@ describe("cleanCss with remote content allowed", () => {
     const css = rewrite(`a { b: url("https://cdn.example.net/a\\"b\\\\c);d") }`).css;
     expect(css).toBe(`a { b: url("${via(new URL('https://cdn.example.net/a"b\\c);d').href)}") }`);
     expect(css).not.toContain(`"b`);
+  });
+});
+
+describe("shownCids", () => {
+  it("finds the content IDs HTML shows, as attachments write them", () => {
+    const html = `<img src="cid:Logo@Example.com"><img src='CID:photo%40x.test'><td style="background:url(cid:bg@x)"><td style="background:url(&quot;cid:tile@x&quot;)"><img src="cid:a&amp;b@x">`;
+    expect(shownCids(html)).toEqual(new Set(["logo@example.com", "photo@x.test", "bg@x", "tile@x", "a&b@x"]));
+  });
+
+  it("reads an ID with spaces and brackets to the end of its attribute", () => {
+    expect(shownCids(`<img src="cid:Scan (1).png"><img src='cid:b (2).png'>`)).toEqual(new Set(["scan (1).png", "b (2).png"]));
+  });
+
+  it("takes a malformed percent-encoding as it is, and finds none in other HTML", () => {
+    expect(shownCids(`<img src="cid:50%off">`)).toEqual(new Set(["50%off"]));
+    expect(shownCids("<p>No pictures</p>")).toEqual(new Set());
   });
 });

@@ -18,7 +18,7 @@ import { imports } from "../directory/schema";
 import { ApiError } from "../lib/errors";
 import { deleteUnreferenced, putRaw } from "../mail/ingest";
 import { ImapError, connectAndLogin, quoteMessage, type ImapClient } from "./imap";
-import { ImportStopped, MailboxFull, runImport, summarize, type ImportConfig, type ImportState } from "./run";
+import { AllMailHidden, ImportStopped, MailboxFull, runImport, summarize, type ImportConfig, type ImportState } from "./run";
 
 /** How long one run imports before it saves and schedules the next. */
 const RUN_MS = 60_000;
@@ -44,6 +44,13 @@ function describeError(err: unknown, host: string): { code: ImportErrorCode; mes
     return {
       code: "mailbox_full",
       message: "The mailbox is full. Make room or raise its storage limit, then start the import again; it continues where it stopped.",
+    };
+  }
+  if (err instanceof AllMailHidden) {
+    return {
+      code: "all_mail_hidden",
+      message:
+        "Gmail hides All Mail from mail apps, and the import reads your mail from there. In Gmail, open Settings, then Labels, tick Show in IMAP next to All Mail, and start the import again.",
     };
   }
   if (err instanceof ImapError) {
@@ -217,7 +224,8 @@ export class MailImport implements HostedObject {
   private async handleFailure(state: ImportState, err: unknown): Promise<void> {
     const error = describeError(err, state.config.host);
     if (error.code === "internal") console.error("import failed", state.job.id, err);
-    if (error.code === "auth_failed" || error.code === "mailbox_full") {
+    // Trying again does not help until the person changes something.
+    if (error.code === "auth_failed" || error.code === "mailbox_full" || error.code === "all_mail_hidden") {
       await this.finish(state, "failed", error);
       return;
     }

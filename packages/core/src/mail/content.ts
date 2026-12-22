@@ -16,7 +16,9 @@ export function makeSnippet(text: string, length = 200): string {
     .join(" ")
     .replace(/\s+/g, " ")
     .trim();
-  return collapsed.length > length ? `${collapsed.slice(0, length - 1)}…` : collapsed;
+  if (collapsed.length <= length) return collapsed;
+  // An emoji is two UTF-16 units; half of one at the cut is left out.
+  return `${collapsed.slice(0, length - 1).replace(/[\uD800-\uDBFF]$/, "")}…`;
 }
 
 const MAX_SEARCH_BODY = 64 * 1024;

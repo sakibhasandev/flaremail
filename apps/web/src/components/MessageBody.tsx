@@ -14,6 +14,7 @@ import type { AttachmentInfo } from "@flaremail/api";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Button, cx, PlainButton, Spinner, Tip } from "./ui";
 import { Marked, useHighlight } from "../lib/highlight";
+import { contentId } from "../lib/messageUrls";
 import { afterPaint, fingerprint, PREPARE_AT_ONCE, preparedKey, preparedQuery } from "./prepareBody";
 
 const FRAME_STYLE = `
@@ -352,13 +353,7 @@ export function cidResolver(base: string, attachments: AttachmentInfo[]) {
   const byCid = new Map<string, number>();
   for (const a of attachments) if (a.content_id) byCid.set(a.content_id.toLowerCase(), a.index);
   return (cid: string): string | null => {
-    let id = cid;
-    try {
-      id = decodeURIComponent(cid);
-    } catch {
-      // Not percent-encoded after all, such as `cid:50%`.
-    }
-    const n = byCid.get(id.replace(/^<|>$/g, "").toLowerCase());
+    const n = byCid.get(contentId(cid));
     return n === undefined ? null : `${base}/attachments/${n}?inline=1`;
   };
 }

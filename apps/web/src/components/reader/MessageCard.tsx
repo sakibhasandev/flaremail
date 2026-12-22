@@ -13,6 +13,7 @@ import { showImagesByDefault, trustedImageSenders } from "../../lib/prefs";
 import { HtmlBody, TextBody, RemoteImagesBanner, cidResolver } from "../MessageBody";
 import { KeyDetailsCard, showsDetails } from "../KeyDetails";
 import { Marked } from "../../lib/highlight";
+import { shownCids } from "../../lib/messageUrls";
 import { Toggle } from "@base-ui/react/toggle";
 import { Avatar, cx, IconButton, Menu, MenuItem, MenuLinkItem, MenuTrigger, Tip, useToast } from "../ui";
 import { Attachments } from "./Attachments";
@@ -42,7 +43,8 @@ export function MessageCard({
   const { spamHold, heldBack } = images;
   const cidUrl = useMemo(() => cidResolver(base, m.attachments), [base, m.attachments]);
   // Inline images the HTML already shows are not listed again as attachments.
-  const listed = m.attachments.filter((a) => !(a.content_id && m.html?.includes(`cid:${a.content_id}`)));
+  const shown = useMemo(() => shownCids(m.html ?? ""), [m.html]);
+  const listed = m.attachments.filter((a) => !(a.content_id && shown.has(a.content_id.toLowerCase())));
 
   return (
     <article className="min-w-0">

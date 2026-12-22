@@ -7,7 +7,7 @@ import { normalizeAddress, splitAddress } from "../../lib/address";
 import { ApiError, badRequest } from "../../lib/errors";
 import { composeMessage, newMessageId } from "../../mail/compose";
 import { deleteUnreferenced, indexMessage, putRaw } from "../../mail/ingest";
-import { readAddress, readAddressList, readAttachments, sendFields, sendRaw } from "../../mail/send";
+import { checkContent, readAddress, readAddressList, readAttachments, sendFields, sendRaw } from "../../mail/send";
 import { optionalInt, readJson, type HonoEnv } from "../util";
 import { openMailbox, readRaw } from "./mailbox-request";
 
@@ -21,6 +21,7 @@ sendingRoutes.post("/mailboxes/:mailbox/drafts", async (c) => {
   const fromAddress = normalizeAddress(fromInput.address);
   if (!fromAddress || !addresses.includes(fromAddress)) throw badRequest("from must be an address of this mailbox.");
   if (body.subject !== undefined && typeof body.subject !== "string") throw badRequest("subject must be text.");
+  checkContent(body);
   const raw = composeMessage({
     from: { name: fromInput.name, address: fromAddress },
     to: readAddressList(body.to, "to"),
@@ -28,8 +29,8 @@ sendingRoutes.post("/mailboxes/:mailbox/drafts", async (c) => {
     bcc: readAddressList(body.bcc, "bcc"),
     replyTo: body.reply_to ? readAddress(body.reply_to, "reply_to") : null,
     subject: body.subject ?? "",
-    text: body.text,
-    html: body.html,
+    text: body.text ?? undefined,
+    html: body.html ?? undefined,
     inReplyTo: body.in_reply_to ?? null,
     references: body.references,
     attachments: readAttachments(body.attachments),

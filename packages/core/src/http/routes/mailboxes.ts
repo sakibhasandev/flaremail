@@ -154,7 +154,13 @@ mailboxRoutes.post("/mailboxes", async (c) => {
   const now = Date.now();
   // Before anything else is made, so a token that may not use Vectorize leaves nothing behind.
   const searchIndex = ai.semantic_search ? await createSearchIndex(c.env, mailboxId) : null;
-  const ruleId = await c.env.domains.addRoute(domain, `${local}@${domain.name}`);
+  let ruleId: string | null;
+  try {
+    ruleId = await c.env.domains.addRoute(domain, `${local}@${domain.name}`);
+  } catch (err) {
+    if (searchIndex) await c.env.jobs.send({ kind: "drop_search_index", index: searchIndex });
+    throw err;
+  }
   await c.env.db.insert(mailboxes).values({
     id: mailboxId,
     display_name: displayName,

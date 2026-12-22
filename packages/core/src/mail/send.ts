@@ -105,6 +105,23 @@ async function afterSend(
     .catch((err) => console.error("Could not tidy up after a send", err));
 }
 
+/**
+ * Records what became of a send. The message has already gone, and an error would have the
+ * client send it again, so a failure is tried once more and then logged rather than thrown.
+ */
+async function recordSent(
+  env: Platform,
+  mailboxId: string,
+  outboundId: number,
+  result: SendResult,
+  failed?: { address: string; detail: string }[],
+): Promise<void> {
+  const record = () => env.mailboxes.get(mailboxId).completeSend(outboundId, result, failed);
+  await record()
+    .catch(record)
+    .catch((err) => console.error("Could not record a send", err));
+}
+
 // ---------------------------------------------------------------- JSON sends
 
 /** One address from a JSON body: a string, or `{ name, address }`. */
@@ -122,6 +139,17 @@ export function readAddressList(list: unknown, field: string): EmailAddress[] {
   if (list === undefined || list === null) return [];
   if (!Array.isArray(list)) throw badRequest(`${field} must be a list of addresses.`);
   return list.map((a) => readAddress(a, field));
+}
+
+/** Refuses a draft or send whose text, HTML or threading is not text, before the message is written from them. A null counts as left out. */
+export function checkContent(body: Pick<SendRequest, "text" | "html" | "in_reply_to" | "references">): void {
+  if (typeof (body.text ?? "") !== "string") throw badRequest("text must be text.");
+  if (typeof (body.html ?? "") !== "string") throw badRequest("html must be text.");
+  const given: unknown = body.references ?? [];
+  if (!Array.isArray(given)) throw badRequest("references must be a list of message IDs.");
+  for (const id of [...given, body.in_reply_to ?? ""]) {
+    if (typeof id !== "string") throw badRequest("in_reply_to and references must be message IDs.");
+  }
 }
 
 /** A JSON send's addresses, attachments and threading, checked. */
@@ -148,6 +176,7 @@ function checkedAddresses(list: EmailAddress[], what: string): EmailAddress[] {
 
 async function readFields(env: Platform, mailbox: MailboxRow, body: SendRequest): Promise<Fields> {
   if (typeof body.subject !== "string") throw badRequest("subject is required.");
+  checkContent(body);
   if (!body.from) throw badRequest("from is required.");
   const fromInput = readAddress(body.from, "from");
   const from = { name: fromInput.name, address: await checkFrom(env, mailbox, fromInput.address) };
@@ -188,10 +217,9 @@ export function readAttachments(list: SendRequest["attachments"]): ComposeAttach
 /** The References header: the given list, ending with In-Reply-To when the list leaves it out. */
 function referencesOf(body: SendRequest): string[] {
   const given = body.references ?? [];
-  if (!Array.isArray(given)) throw badRequest("references must be a list of message IDs.");
-  for (const id of [...given, ...(body.in_reply_to === undefined ? [] : [body.in_reply_to])]) {
+  for (const id of [...given, body.in_reply_to ?? ""]) {
     // They are written into the header as given.
-    if (typeof id !== "string" || /[\x00-\x1f\x7f]/.test(id)) throw badRequest("in_reply_to and references must be message IDs.");
+    if (/[\x00-\x1f\x7f]/.test(id)) throw badRequest("in_reply_to and references must be message IDs.");
   }
   return body.in_reply_to && !given.includes(body.in_reply_to) ? [...given, body.in_reply_to] : [...given];
 }
@@ -202,7 +230,7 @@ function outgoingMessage(f: Fields, body: SendRequest): OutgoingMessage {
   if (body.in_reply_to) headers["In-Reply-To"] = body.in_reply_to;
   if (f.references.length) headers["References"] = f.references.join(" ");
   const { from, to, cc, bcc, replyTo, attachments } = f;
-  return { from, to, cc, bcc, replyTo, subject: body.subject, text: body.text, html: body.html, headers, attachments };
+  return { from, to, cc, bcc, replyTo, subject: body.subject, text: body.text ?? undefined, html: body.html ?? undefined, headers, attachments };
 }
 
 /** Keeps a copy in Sent. The message has already gone, so a failure is logged rather than thrown. */
@@ -221,8 +249,8 @@ async function keepSentCopy(
       bcc: f.bcc,
       replyTo: f.replyTo,
       subject: body.subject,
-      text: body.text,
-      html: body.html,
+      text: body.text ?? undefined,
+      html: body.html ?? undefined,
       inReplyTo: body.in_reply_to ?? null,
       references: f.references,
       attachments: f.attachments,
@@ -277,7 +305,7 @@ export async function sendFields(
     dropped: [],
     sent_copy: sentCopy,
   };
-  await env.mailboxes.get(mailbox.id).completeSend(started.outboundId, result);
+  await recordSent(env, mailbox.id, started.outboundId, result);
   return result;
 }
 
@@ -446,7 +474,7 @@ export async function sendRaw(
     dropped: [...sent.dropped, ...sent.failed.map((f) => f.address)],
     sent_copy: sentCopy,
   };
-  await env.mailboxes.get(mailbox.id).completeSend(started.outboundId, result, sent.failed);
+  await recordSent(env, mailbox.id, started.outboundId, result, sent.failed);
   // The client was told the message went, as a mail app is with SMTP's OK; a notice, as for a bounce, says who did not get it.
   for (const f of sent.failed) {
     await storeFailureNotice(env, mailbox.id, {

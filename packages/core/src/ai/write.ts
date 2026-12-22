@@ -170,20 +170,27 @@ export function readerLine(reader: Reader, now = Date.now()): string {
   return `Today is ${today}. Times are in ${reader.timeZone ?? "UTC"}. You are ${you}.`;
 }
 
+/**
+ * What a sender wrote, unable to open or close the <email> tags around it: the bracket of
+ * any such tag is escaped. Taking the tags out instead could join what is around one into another.
+ */
+function insideTags(text: string): string {
+  return text.replace(/<(?=\s*\/?\s*email\b)/gi, "&lt;");
+}
+
 /** One email, as the model is shown it: inside <email> tags, which the instructions say hold data. */
 export function emailBlock(m: WriterMessage, text: string, reader: Reader, place?: { n: number; of: number }): string {
-  // The sender's text must not close the tag early and write outside it.
-  const safe = text.replace(/<\/?email\b[^>]*>/gi, "");
-  const people = (list: EmailAddress[]) => list.map((a) => formatPerson(a, reader)).join(", ");
+  // Nothing the sender wrote, their name and the subject included, may close the tag early and write outside it.
+  const people = (list: EmailAddress[]) => insideTags(list.map((a) => formatPerson(a, reader)).join(", "));
   return [
     place ? `<email number="${place.n}" of="${place.of}">` : "<email>",
-    `From: ${m.from ? formatPerson(m.from, reader) : "unknown"}`,
+    `From: ${m.from ? people([m.from]) : "unknown"}`,
     `To: ${people(m.to) || "undisclosed recipients"}`,
     ...(m.cc.length ? [`Cc: ${people(m.cc)}`] : []),
     `Date: ${formatDate(m.date, reader.timeZone)}`,
-    `Subject: ${m.subject.replace(/<\/?email\b[^>]*>/gi, "") || "(no subject)"}`,
+    `Subject: ${insideTags(m.subject) || "(no subject)"}`,
     "",
-    safe,
+    insideTags(text),
     "</email>",
   ].join("\n");
 }

@@ -125,7 +125,13 @@ export function parseCopy(input: string): { repo: string; branch: string | null 
   if (!m) return null;
   const name = m[2]!;
   if (name === "." || name === "..") return null;
-  const branch = m[3] ? decodeURIComponent(m[3]) : null;
+  let branch: string | null = null;
+  try {
+    if (m[3]) branch = decodeURIComponent(m[3]);
+  } catch {
+    // A stray `%`, which no address GitHub shows has.
+    return null;
+  }
   if (branch !== null && (!BRANCH.test(branch) || branch.includes(".."))) return null;
   return { repo: `${m[1]}/${name}`, branch };
 }

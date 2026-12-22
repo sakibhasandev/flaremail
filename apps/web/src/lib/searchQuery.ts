@@ -1,7 +1,7 @@
 // Changing a search query the way Gmail's filter chips do: each chip adds, changes or
 // removes its own operator and leaves the rest of what was typed as it was.
 
-import { searchTerms, type SearchTerm } from "@flaremail/api";
+import { searchDay, searchTerms, type SearchTerm } from "@flaremail/api";
 
 /** `op:value`, quoting a value with spaces. */
 export function term(op: string, value: string): string {
@@ -48,10 +48,11 @@ function queryDay(isoDay: string): string {
   return isoDay.replace(/-/g, "/");
 }
 
-/** A date field's `2026-01-31`, from a day as `after:` and `before:` write it; undefined for other forms. */
+/** A date field's `2026-01-31`, from a day as `after:` and `before:` write it; undefined for other forms, and days that do not exist. */
 function isoDay(value: string): string | undefined {
-  const m = /^(\d{4})[/-](\d{1,2})[/-](\d{1,2})$/.exec(value);
-  return m ? `${m[1]}-${m[2]!.padStart(2, "0")}-${m[3]!.padStart(2, "0")}` : undefined;
+  const d = searchDay(value);
+  const pad = (n: number, length = 2) => String(n).padStart(length, "0");
+  return d ? `${pad(d.year, 4)}-${pad(d.month)}-${pad(d.day)}` : undefined;
 }
 
 /** The day after a date field's day, as a date field writes it. */

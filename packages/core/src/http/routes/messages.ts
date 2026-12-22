@@ -347,7 +347,8 @@ messageRoutes.get("/mailboxes/:mailbox/messages/:id/attachments/:n", async (c) =
       "Content-Security-Policy": "sandbox; default-src 'none'",
       "X-Content-Type-Options": "nosniff",
       "Cache-Control": "private, max-age=300",
-      "X-Flaremail-Content-Type": info.content_type,
+      // As the sender wrote it, unless a header cannot carry it.
+      "X-Flaremail-Content-Type": /^[\x20-\x7e]+$/.test(info.content_type) ? info.content_type : "application/octet-stream",
     },
   });
 });

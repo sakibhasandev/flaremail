@@ -184,6 +184,15 @@ export class Folders {
     return clean;
   }
 
+  /** Creates the folders above `path` that do not exist yet. Call inside a transaction. */
+  private insertAbove(path: string, modseq: number): void {
+    const levels = path.split("/");
+    for (let i = 1; i < levels.length; i++) {
+      const above = levels.slice(0, i).join("/");
+      if (!this.byName(above)) this.insert(above, modseq);
+    }
+  }
+
   /** Creates a folder at `path`. Call inside a transaction. */
   insert(path: string, modseq: number): FolderRow {
     return this.db
@@ -197,13 +206,9 @@ export class Folders {
     const clean = this.validateName(name);
     const created = this.store.transaction(() => {
       if (this.byName(clean)) throw conflict(`A folder named ${clean} already exists.`);
-      const levels = clean.split("/");
       const modseq = this.store.nextModseq();
-      let id = 0;
-      for (let i = 1; i <= levels.length; i++) {
-        const path = levels.slice(0, i).join("/");
-        id = (this.byName(path) ?? this.insert(path, modseq)).id;
-      }
+      this.insertAbove(clean, modseq);
+      const { id } = this.insert(clean, modseq);
       this.store.setMeta("folders_modseq", modseq);
       return id;
     });
@@ -225,6 +230,8 @@ export class Folders {
           this.db.update(folders).set({ name: to, highest_modseq: modseq }).where(eq(folders.id, id)).run();
         rename(row.id, name);
         for (const child of children) rename(child.id, name + child.name.slice(row.name.length));
+        // Mail apps list folders a level at a time, and do not show one whose parent is missing.
+        this.insertAbove(name, modseq);
       }
       if (update.subscribed !== undefined) {
         this.db

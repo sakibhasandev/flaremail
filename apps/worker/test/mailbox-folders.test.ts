@@ -88,6 +88,22 @@ describe("updating a folder", () => {
     expect(await names()).toEqual(expect.arrayContaining(["Workshop", "Workshop/Alpha", "Workshop/Work"]));
   });
 
+  it("makes the folders above a new name that do not exist yet, as creating one does", async () => {
+    const receipts = await byName("Receipts");
+    const before = (await changes(0)).modseq;
+    expect(await json<Folder>(update(receipts.id, { name: "Money/2026/Receipts" }))).toMatchObject({ id: receipts.id, name: "Money/2026/Receipts" });
+    expect(await names()).toEqual(expect.arrayContaining(["Money", "Money/2026", "Money/2026/Receipts"]));
+    expect((await byName("Money")).highest_modseq).toBeGreaterThan(before);
+    // A refused rename makes none.
+    expect(await error(update(receipts.id, { name: "Money/2026/Receipts/Nested/More" }))).toMatchObject({ status: 400 });
+    expect(await names()).not.toContain("Money/2026/Receipts/Nested");
+  });
+
+  it("refuses a name that is not text", async () => {
+    const work = await byName("Workshop");
+    expect(await error(web(`${mb()}/folders/${work.id}`, { method: "PATCH", body: { name: 7 } }))).toMatchObject({ status: 400, code: "bad_request" });
+  });
+
   it("answers 404 for a folder that does not exist", async () => {
     expect(await error(update(999_999, { name: "Nowhere" }))).toMatchObject({ status: 404, code: "not_found" });
   });

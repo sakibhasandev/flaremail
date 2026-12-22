@@ -81,52 +81,54 @@ export async function handleEmail(message: IncomingEmail, env: Platform): Promis
 
   let full = 0;
   const events: EventsMessage[] = [];
-  for (const mailbox of targets) {
-    // If anything below throws, the handler throws and Cloudflare answers
-    // with a temporary failure, so the sending server retries later. An R2
-    // object without an index row is removed by the daily sweep.
-    const key = await putRaw(env, mailbox.id, raw);
-    const answer = answers.get(mailbox.id);
-    const result = await env.mailboxes.get(mailbox.id).deliver({
-      r2_key: key,
-      size: raw.length,
-      received_at: receivedAt,
-      index,
-      search,
-      dedupe_key: dedupeKey,
-      sender,
-      junk,
-      quota_bytes: mailbox.quota_bytes,
-      spam: answer?.spam,
-      tab: answer?.tab,
-      details: answer?.details,
-    });
-    if (result.status !== "stored") await env.files.delete(key);
-    if (result.status === "full") full++;
-    if (result.status === "stored") {
-      const event: WebhookEvent = {
-        id: randomId("evt"),
-        type: "message.received",
-        created_at: receivedAt,
-        mailbox_id: mailbox.id,
-        data: {
-          message_id: result.id,
-          folder_id: result.folder_id,
-          from: index.from,
-          to: index.to,
-          recipient: `${rcpt.local}@${rcpt.domain}`,
-          subject: index.subject,
-          ...(result.ai && { ai: result.ai }),
-        },
-      };
-      events.push({ kind: "event", event, domain_ids: [recipient.domain.id] });
+  try {
+    for (const mailbox of targets) {
+      // If anything below throws, the handler throws and Cloudflare answers
+      // with a temporary failure, so the sending server retries later. An R2
+      // object without an index row is removed by the daily sweep.
+      const key = await putRaw(env, mailbox.id, raw);
+      const answer = answers.get(mailbox.id);
+      const result = await env.mailboxes.get(mailbox.id).deliver({
+        r2_key: key,
+        size: raw.length,
+        received_at: receivedAt,
+        index,
+        search,
+        dedupe_key: dedupeKey,
+        sender,
+        junk,
+        quota_bytes: mailbox.quota_bytes,
+        spam: answer?.spam,
+        tab: answer?.tab,
+        details: answer?.details,
+      });
+      if (result.status !== "stored") await env.files.delete(key);
+      if (result.status === "full") full++;
+      if (result.status === "stored") {
+        const event: WebhookEvent = {
+          id: randomId("evt"),
+          type: "message.received",
+          created_at: receivedAt,
+          mailbox_id: mailbox.id,
+          data: {
+            message_id: result.id,
+            folder_id: result.folder_id,
+            from: index.from,
+            to: index.to,
+            recipient: `${rcpt.local}@${rcpt.domain}`,
+            subject: index.subject,
+            ...(result.ai && { ai: result.ai }),
+          },
+        };
+        events.push({ kind: "event", event, domain_ids: [recipient.domain.id] });
+      }
     }
+  } finally {
+    // Also when a later mailbox failed: the mailboxes that have the message by then treat the
+    // sending server's next try as a duplicate, which sends no event.
+    await queueEvents(env, events);
   }
-  if (full === targets.length) {
-    message.reject("Mailbox full");
-    return;
-  }
-  await queueEvents(env, events);
+  if (full === targets.length) message.reject("Mailbox full");
 }
 
 /** Queues the message.received events for webhooks. */

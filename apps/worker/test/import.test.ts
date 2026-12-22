@@ -39,6 +39,10 @@ describe("IMAP parsing", () => {
     expect(decodeFolderName("Entw&APw-rfe")).toBe("Entwürfe");
     expect(decodeFolderName("&ZeVnLIqe-")).toBe("日本語");
     expect(decodeFolderName("Tom &- Jerry")).toBe("Tom & Jerry");
+    // Names a server sends without encoding them stay as written, rather than ending the import.
+    expect(decodeFolderName("R&D -x")).toBe("R&D -x");
+    expect(decodeFolderName("R&D-2026")).toBe("R&D-2026");
+    expect(decodeFolderName("AT&TX-old")).toBe("AT&TX-old");
   });
 
   it("reads INTERNALDATE with its zone", () => {
@@ -105,6 +109,7 @@ describe("folder and label mapping", () => {
     expect(gmailFolder(["\\Draft"])).toEqual({ role: "drafts" });
     expect(gmailFolder([])).toEqual({ role: "archive" });
     expect(gmailFolder(["Spam", "Inbox"])).toEqual({ role: "junk" });
+    expect(gmailFolder(["constructor"])).toEqual({ name: "constructor" });
   });
 
   it("reads Takeout labels and flags", () => {
@@ -250,6 +255,20 @@ describe("importing from Gmail", () => {
     const done = await runUntilDone(again.id);
     expect(done).toMatchObject({ status: "done", imported: 0, duplicates: 5 });
     expect(servers.flatMap((s) => s.commands).some((c) => c.includes("BODY.PEEK[]"))).toBe(false);
+  });
+
+  it("says what to change in Gmail when it hides All Mail, rather than finishing with nothing", async () => {
+    serve({ ...gmail, folders: gmail.folders.filter((f) => f.name !== "[Gmail]/All Mail") });
+    const started = await json<ImportJob>(
+      web(`${mb()}/imports`, {
+        method: "POST",
+        body: { provider: "gmail", username: "me@gmail.test", password: "abcdefghijklmnop", include_trash_and_junk: true },
+      }),
+    );
+    const ended = await runUntilDone(started.id);
+    expect(ended).toMatchObject({ status: "failed", imported: 0 });
+    expect(ended.error?.message).toMatch(/Show in IMAP/);
+    expect((await web(`${mb()}/imports/${ended.id}`, { method: "DELETE" })).status).toBe(204);
   });
 
   it("lists imports, newest first, and removes them", async () => {

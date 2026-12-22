@@ -9,7 +9,7 @@ import { composeMessage, encodeHeaderText } from "@flaremail/core/mail/compose";
 import { makeSnippet } from "@flaremail/core/mail/content";
 import { formatUidSet, inRanges, parseUidSet } from "@flaremail/core/lib/uidset";
 import { deliveryAddress, normalizeAddress } from "@flaremail/core/lib/address";
-import { buildFtsQuery, parseSearchQuery, timeRange } from "@flaremail/core/mailbox/search-query";
+import { buildFtsQuery, findSearchFolder, parseSearchQuery, timeRange } from "@flaremail/core/mailbox/search-query";
 import { threadSubject } from "@flaremail/core/mailbox/writer";
 import { mime } from "./helpers";
 
@@ -235,6 +235,12 @@ describe("search queries", () => {
     expect(buildFtsQuery("  ...  ")).toBeNull();
   });
 
+  it("reads a term named like something every object has as words", () => {
+    expect(buildFtsQuery("constructor:foo")).toBe('("constructor"* "foo"*)');
+    expect(parseSearchQuery("is:constructor report")).toMatchObject({ is: [], text: "is:constructor report" });
+    expect(findSearchFolder([{ name: "constructor", role: null }], { op: "in", name: "constructor" })).toMatchObject({ name: "constructor" });
+  });
+
   it("splits Gmail's narrowing operators from the words", () => {
     expect(parseSearchQuery('label:"City Bank" in:Sent is:starred category:primary from:bob report')).toEqual({
       folders: [
@@ -268,6 +274,9 @@ describe("search queries", () => {
       times: [],
       text: "has:drive older_than:soon after:yesterday",
     });
+    // Days the calendar does not have, as with the day and month swapped.
+    expect(parseSearchQuery("after:2026/31/01 before:2026-02-30")).toMatchObject({ times: [], text: "after:2026/31/01 before:2026-02-30" });
+    expect(parseSearchQuery("after:2028/2/29").times).toEqual([{ op: "after", value: "2028/2/29" }]);
   });
 
   it("turns date operators into a range of received times", () => {
@@ -286,6 +295,10 @@ describe("search queries", () => {
     expect(timeRange([{ op: "older_than", value: "1y" }], now).until).toBe(Date.UTC(2025, 11, 11, 12));
     expect(timeRange([{ op: "after", value: "1767225600" }], now).since).toBe(1767225600_000);
     expect(timeRange([], now)).toEqual({ since: null, until: null });
+    // A month that lacks today's day counts to its last one.
+    expect(timeRange([{ op: "newer_than", value: "1m" }], Date.UTC(2026, 2, 31, 12)).since).toBe(Date.UTC(2026, 1, 28, 12));
+    expect(timeRange([{ op: "older_than", value: "1y" }], Date.UTC(2028, 1, 29, 12)).until).toBe(Date.UTC(2027, 1, 28, 12));
+    expect(timeRange([{ op: "older_than", value: "14m" }], Date.UTC(2026, 0, 31, 12)).until).toBe(Date.UTC(2024, 10, 30, 12));
   });
 
   it("groups subjects regardless of reply prefixes", () => {
@@ -301,6 +314,8 @@ describe("addresses", () => {
 
   it("leaves the attribution line and quotes out of snippets", () => {
     expect(makeSnippet("Thanks!\n\nOn Mon, 7 Dec 2026, Bob <bob@x.test> wrote:\n> earlier")).toBe("Thanks!");
+    // Cut before an emoji rather than through it.
+    expect(makeSnippet(`${"x".repeat(198)}🎉 party`)).toBe(`${"x".repeat(198)}…`);
   });
 });
 
@@ -380,5 +395,7 @@ describe("unsubscribe links", () => {
       body: "please",
     });
     expect(parseMailto("https://list.test")).toBeNull();
+    // A plus sign is itself in a mailto: link (RFC 6068), as in a token the list must get back unchanged.
+    expect(parseMailto("mailto:leave@list.test?subject=stop%20a+b/c==")?.subject).toBe("stop a+b/c==");
   });
 });

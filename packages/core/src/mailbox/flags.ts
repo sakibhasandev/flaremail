@@ -3,13 +3,8 @@
 import type { FlagChange } from "@flaremail/api";
 import { badRequest } from "../lib/errors";
 
-const SYSTEM_FLAG_COLUMNS = {
-  "\\seen": ["\\Seen", "seen"],
-  "\\answered": ["\\Answered", "answered"],
-  "\\flagged": ["\\Flagged", "flagged"],
-  "\\deleted": ["\\Deleted", "deleted"],
-  "\\draft": ["\\Draft", "draft"],
-} as const;
+/** The system flags by their name in lower case, as IMAP writes them. */
+const SYSTEM_FLAGS = new Map(["\\Seen", "\\Answered", "\\Flagged", "\\Deleted", "\\Draft"].map((flag) => [flag.toLowerCase(), flag]));
 
 interface FlagColumns {
   seen: number;
@@ -29,8 +24,8 @@ const MAX_KEYWORDS = 64;
 
 /** Normalizes a flag: system flags get their canonical case; invalid flags are refused. */
 function normalizeFlag(flag: string): string {
-  const lower = flag.toLowerCase();
-  if (lower in SYSTEM_FLAG_COLUMNS) return SYSTEM_FLAG_COLUMNS[lower as keyof typeof SYSTEM_FLAG_COLUMNS][0];
+  const system = SYSTEM_FLAGS.get(flag.toLowerCase());
+  if (system) return system;
   if (flag.startsWith("\\")) throw badRequest(`Unknown system flag ${flag}.`);
   if (!KEYWORD.test(flag)) throw badRequest(`Invalid keyword ${JSON.stringify(flag)}.`);
   return flag;

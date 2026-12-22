@@ -1,24 +1,23 @@
 // Reads what a person types in the search box: Gmail's operators, dates and words. Nothing here
 // touches the database; searches.ts runs what this makes.
 
-import { CATEGORIES, labelSearchName, searchTerms } from "@flaremail/api";
+import { labelSearchName, narrowsSearch, searchDay, searchTerms } from "@flaremail/api";
 import type { Category, FolderRole, SearchTerm } from "@flaremail/api";
-import { MESSAGE_FILTERS } from "./filters";
 import type { FolderRow } from "./rows";
 import { DAY } from "./store";
 import type { MessageFilter } from "./types";
 
 /** `in:` names for system folders, with Gmail's words for the same folders. */
-const IN_ROLES: Record<string, FolderRole> = {
-  inbox: "inbox",
-  sent: "sent",
-  drafts: "drafts",
-  draft: "drafts",
-  archive: "archive",
-  junk: "junk",
-  spam: "junk",
-  trash: "trash",
-};
+const IN_ROLES = new Map<string, FolderRole>([
+  ["inbox", "inbox"],
+  ["sent", "sent"],
+  ["drafts", "drafts"],
+  ["draft", "drafts"],
+  ["archive", "archive"],
+  ["junk", "junk"],
+  ["spam", "junk"],
+  ["trash", "trash"],
+]);
 
 export interface SearchQuery {
   /** `in:` and `label:` terms, lower case. */
@@ -45,58 +44,40 @@ interface TimeTerm {
   value: string;
 }
 
-const DAY_VALUE = /^(?:\d{4}[/-]\d{1,2}[/-]\d{1,2}|\d{9,11})$/;
-const SPAN_VALUE = /^\d{1,4}[dwmy]$/;
-
-/** A narrowing operator: the values it takes, and how a value it takes narrows the query. A term with any other value stays text. */
-interface SearchOperator {
-  takes: (value: string) => boolean;
-  read: (out: SearchQuery, value: string) => void;
-}
+/** How a narrowing operator's value narrows the query. */
+type ReadOperator = (out: SearchQuery, value: string) => void;
 
 /** `in:` and `label:` name a folder; `in:anywhere` takes in Junk and Trash. */
-function folderOperator(op: "in" | "label"): SearchOperator {
-  return {
-    takes: (value) => value !== "",
-    read: (out, value) => {
-      if (op === "in" && value === "anywhere") out.anywhere = true;
-      else out.folders.push({ op, name: labelSearchName(value) });
-    },
+function folderOperator(op: "in" | "label"): ReadOperator {
+  return (out, value) => {
+    if (op === "in" && value === "anywhere") out.anywhere = true;
+    else out.folders.push({ op, name: labelSearchName(value) });
   };
 }
 
-/** A date operator, kept as `op`, whose value is written as `pattern` wants. */
-function timeOperator(op: TimeTerm["op"], pattern: RegExp): SearchOperator {
-  return { takes: (value) => pattern.test(value), read: (out, value) => out.times.push({ op, value }) };
+/** A date operator, kept as `op`. */
+function timeOperator(op: TimeTerm["op"]): ReadOperator {
+  return (out, value) => out.times.push({ op, value });
 }
 
-/** The narrowing operators by name, in a Map so that no name finds what objects inherit. */
-const SEARCH_OPERATORS = new Map<string, SearchOperator>([
+/** The narrowing operators by name. Which values each takes is in packages/api/src/search.ts (narrowsSearch), which the web inbox reads too. */
+const SEARCH_OPERATORS = new Map<string, ReadOperator>([
   ["in", folderOperator("in")],
   ["label", folderOperator("label")],
-  ["is", { takes: (value) => value in MESSAGE_FILTERS, read: (out, value) => out.is.push(value as MessageFilter) }],
-  [
-    "category",
-    {
-      takes: (value) => value === "primary" || CATEGORIES.includes(value as Category),
-      read: (out, value) => out.categories.push(value as Category | "primary"),
-    },
-  ],
+  ["is", (out, value) => out.is.push(value as MessageFilter)],
+  ["category", (out, value) => out.categories.push(value as Category | "primary")],
   [
     "has",
-    {
-      takes: (value) => value === "attachment" || value === "attachments",
-      read: (out) => {
-        out.attachment = true;
-      },
+    (out) => {
+      out.attachment = true;
     },
   ],
-  ["after", timeOperator("after", DAY_VALUE)],
-  ["newer", timeOperator("after", DAY_VALUE)],
-  ["before", timeOperator("before", DAY_VALUE)],
-  ["older", timeOperator("before", DAY_VALUE)],
-  ["newer_than", timeOperator("newer_than", SPAN_VALUE)],
-  ["older_than", timeOperator("older_than", SPAN_VALUE)],
+  ["after", timeOperator("after")],
+  ["newer", timeOperator("after")],
+  ["before", timeOperator("before")],
+  ["older", timeOperator("before")],
+  ["newer_than", timeOperator("newer_than")],
+  ["older_than", timeOperator("older_than")],
 ]);
 
 /** Splits Gmail's narrowing operators (`in:`, `label:`, `is:`, `category:`, `has:`, dates) from the words of a search. */
@@ -104,9 +85,8 @@ export function parseSearchQuery(q: string): SearchQuery {
   const out: SearchQuery = { folders: [], anywhere: false, is: [], categories: [], attachment: false, times: [], text: "" };
   const rest: string[] = [];
   for (const term of searchTerms(q)) {
-    const operator = term.op === undefined ? undefined : SEARCH_OPERATORS.get(term.op);
-    const value = term.value.toLowerCase();
-    if (operator?.takes(value)) operator.read(out, value);
+    const read = narrowsSearch(term) ? SEARCH_OPERATORS.get(term.op!) : undefined;
+    if (read) read(out, term.value.toLowerCase());
     else rest.push(term.raw);
   }
   out.text = rest.join(" ");
@@ -123,7 +103,7 @@ export function isNarrowed(parsed: SearchQuery): boolean {
  * `in:spam`, or any folder by its name; `label:` only a folder the person made.
  */
 export function findSearchFolder<F extends Pick<FolderRow, "name" | "role">>(all: F[], term: SearchQuery["folders"][number]): F | undefined {
-  const role = term.op === "in" ? IN_ROLES[term.name] : undefined;
+  const role = term.op === "in" ? IN_ROLES.get(term.name) : undefined;
   return role
     ? all.find((f) => f.role === role)
     : all.find((f) => (term.op === "in" || !f.role) && labelSearchName(f.name) === term.name);
@@ -145,26 +125,36 @@ function zoneOffset(timeZone: string | undefined, at: number): number {
 
 /** The start of a day as `after:` and `before:` write it, in `timeZone`; or a time in seconds. */
 function dayStart(value: string, timeZone: string | undefined): number {
-  if (/^\d+$/.test(value)) return Number(value) * 1000;
-  const [y, m, d] = value.split(/[/-]/).map(Number) as [number, number, number];
-  const utc = Date.UTC(y, m - 1, d);
+  const day = searchDay(value);
+  if (!day) return Number(value) * 1000;
+  const utc = Date.UTC(day.year, day.month - 1, day.day);
   // The zone's offset at its own midnight, which differs from UTC midnight's around a change of clocks.
   return utc - zoneOffset(timeZone, utc - zoneOffset(timeZone, utc));
+}
+
+/** `now` less some months by the calendar: the same day and time, or the month's last day when it is shorter. */
+function monthsBefore(months: number, now: number): number {
+  const at = new Date(now);
+  const day = at.getUTCDate();
+  // From the 1st, which every month has: 31 March less a month would otherwise be "31 February", 3 March.
+  at.setUTCDate(1);
+  at.setUTCMonth(at.getUTCMonth() - months);
+  const last = new Date(Date.UTC(at.getUTCFullYear(), at.getUTCMonth() + 1, 0)).getUTCDate();
+  return at.setUTCDate(Math.min(day, last));
 }
 
 /** `now` less a span such as `7d` or `6m`; months and years by the calendar. */
 function spanBefore(value: string, now: number): number {
   const n = Number(value.slice(0, -1));
-  const at = new Date(now);
   switch (value.at(-1)) {
     case "d":
       return now - n * DAY;
     case "w":
       return now - n * 7 * DAY;
     case "m":
-      return at.setUTCMonth(at.getUTCMonth() - n);
+      return monthsBefore(n, now);
     default:
-      return at.setUTCFullYear(at.getUTCFullYear() - n);
+      return monthsBefore(n * 12, now);
   }
 }
 
@@ -185,17 +175,17 @@ export function timeRange(times: TimeTerm[], now: number, timeZone?: string): { 
 }
 
 /** The search index's columns that `from:`, `to:`, `cc:`, `subject:` and `body:` search. */
-const FTS_COLUMNS: Record<string, string> = {
-  from: "sender",
-  to: "recipients",
-  cc: "recipients",
-  subject: "subject",
-  body: "body",
-};
+const FTS_COLUMNS = new Map([
+  ["from", "sender"],
+  ["to", "recipients"],
+  ["cc", "recipients"],
+  ["subject", "subject"],
+  ["body", "body"],
+]);
 
 /** One term of a search as an FTS5 expression: a quoted phrase, or words that each match as a prefix; null when it has no word. */
 function ftsTerm({ op, value, phrase }: SearchTerm): string | null {
-  const column = op && FTS_COLUMNS[op];
+  const column = op && FTS_COLUMNS.get(op);
   const text = op && !column ? `${op}:${value}` : value;
   // Keep only characters the tokenizer indexes; the rest separate words.
   const tokens = text

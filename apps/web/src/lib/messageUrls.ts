@@ -15,6 +15,25 @@
 /** What an image or media URL in a message points at, for deciding whether to load it. */
 type UrlKind = "cid" | "inline" | "remote" | "local";
 
+/** What follows `cid:` in a message, as content IDs are compared: decoded, without angle brackets, in lower case. */
+export function contentId(cid: string): string {
+  let id = cid;
+  try {
+    id = decodeURIComponent(cid);
+  } catch {
+    // Not percent-encoded after all, such as `cid:50%`.
+  }
+  return id.replace(/^<|>$/g, "").toLowerCase();
+}
+
+/** The content IDs of the attachments that HTML shows through `cid:`, as `contentId` writes them. */
+export function shownCids(html: string): Set<string> {
+  // To the end of a quoted attribute, as an ID such as `scan (1).png` has spaces and brackets in it; or of a CSS url().
+  const shown = [...html.matchAll(/(?:"\s*cid:([^"]+)"|'\s*cid:([^']+)'|cid:([^"'\s)>]+))/gi)];
+  // In a style attribute, a quote around the url() is written `&quot;`.
+  return new Set(shown.map((m) => contentId((m[1] ?? m[2] ?? m[3]!.replace(/&quot;.*$/, "")).trim().replace(/&amp;/g, "&"))));
+}
+
 /** A hostname without the trailing dots that still name the same host. */
 function bareHost(hostname: string): string {
   let end = hostname.length;

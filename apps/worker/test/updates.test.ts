@@ -225,7 +225,7 @@ describe("parseCopy", () => {
   });
 
   it("refuses anything else", () => {
-    for (const s of ["", "you", "-you/flaremail", "you/..", "https://github.com/you", "https://evil.example/github.com/you/flaremail", "you/flaremail/tree/a b"]) {
+    for (const s of ["", "you", "-you/flaremail", "you/..", "https://github.com/you", "https://evil.example/github.com/you/flaremail", "you/flaremail/tree/a b", "https://github.com/you/flaremail/tree/100%"]) {
       expect(parseCopy(s), s).toBeNull();
     }
   });

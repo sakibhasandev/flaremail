@@ -174,13 +174,14 @@ func ftsKeys(c *imap.SearchCriteria) []ftsKey {
 }
 
 // ftsQuery writes a query for the Worker's search: one word is matched as a
-// prefix, several words as a phrase. An empty result matches everything.
+// prefix, several words as a phrase. A lone OR is quoted, because the Worker
+// reads it as its operator. An empty result matches everything.
 func ftsQuery(k ftsKey) string {
 	v := strings.TrimSpace(strings.ReplaceAll(k.value, `"`, " "))
 	if v == "" {
 		return ""
 	}
-	if strings.ContainsAny(v, " \t:") {
+	if strings.ContainsAny(v, " \t:") || v == "OR" && !k.body {
 		v = `"` + v + `"`
 	}
 	if k.body {

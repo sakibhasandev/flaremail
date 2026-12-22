@@ -28,6 +28,7 @@ import {
   type ComposeState,
 } from "../../lib/compose";
 import { formatBytes, parseAddressInput } from "../../lib/format";
+import { shownCids } from "../../lib/messageUrls";
 import { composeBodies, htmlToPlain, textToHtml } from "../../lib/richtext";
 import { Dialog } from "@base-ui/react/dialog";
 import { Popover } from "@base-ui/react/popover";
@@ -131,6 +132,7 @@ function composeTitle(search: ComposeSearch) {
 function requestBody(s: ComposeState, displayName: string) {
   // HTML like other webmail, with a plain-text version for mail apps that want one.
   const { html, text } = composeBodies(s.html, s.quote);
+  const shown = shownCids(html);
   return {
     from: { name: displayName, address: s.from },
     to: parseAddressInput(s.to).addresses,
@@ -143,7 +145,7 @@ function requestBody(s: ComposeState, displayName: string) {
     references: s.references,
     attachments: s.attachments.map((a) => {
       // An inline image whose quote was removed goes as an ordinary attachment.
-      const inline = a.disposition === "inline" && Boolean(a.content_id) && html.toLowerCase().includes(`cid:${a.content_id!.toLowerCase()}`);
+      const inline = a.disposition === "inline" && Boolean(a.content_id) && shown.has(a.content_id!.toLowerCase());
       return {
         filename: a.filename,
         content_type: a.content_type,
@@ -252,20 +254,8 @@ function ComposeForm({
   };
 
   /** Content IDs the quoted original shows as images; those attachments travel inline. */
-  const shownCids = useMemo(() => {
-    const ids = new Set<string>();
-    for (const m of (state.html + (state.quote ?? "")).matchAll(/cid:([^"'\s)>]+)/gi)) {
-      let id = m[1]!;
-      try {
-        id = decodeURIComponent(id);
-      } catch {
-        // Not percent-encoded after all.
-      }
-      ids.add(id.toLowerCase());
-    }
-    return ids;
-  }, [state.html, state.quote]);
-  const isShownInline = (a: ComposeAttachment) => a.disposition === "inline" && Boolean(a.content_id) && shownCids.has(a.content_id!.toLowerCase());
+  const quotedCids = useMemo(() => shownCids(state.html + (state.quote ?? "")), [state.html, state.quote]);
+  const isShownInline = (a: ComposeAttachment) => a.disposition === "inline" && Boolean(a.content_id) && quotedCids.has(a.content_id!.toLowerCase());
   const quoteImage = useCallback(
     (cid: string) => {
       const a = stateRef.current.attachments.find((x) => x.content_id?.toLowerCase() === cid.toLowerCase());

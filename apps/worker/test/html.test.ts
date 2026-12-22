@@ -20,6 +20,7 @@ describe("HTML as text", () => {
   it("keeps a `<` that starts no tag, breaks lines at block ends and collapses white space", () => {
     expect(htmlToText("1 < 2 <> 3 <")).toBe("1 3 <");
     expect(htmlToText("x<br>y</div>z<h1>h</h1>w&amp;&#x41;")).toBe("x\ny\nz h\nw&A");
+    expect(htmlToText("&constructor; &valueOf;")).toBe("&constructor; &valueOf;");
     expect(htmlToText("  spaced \t out  \n\n  lines  ")).toBe("spaced out\nlines");
   });
 });

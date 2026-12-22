@@ -38,6 +38,25 @@ function resumeKey(mailboxId: string, file: File): string {
   return `flaremail.import.${mailboxId}.${file.name}.${file.size}.${file.lastModified}`;
 }
 
+/** How many of a file's first messages an earlier import got through; 0 when the browser keeps no storage. */
+function readPlace(key: string): number {
+  try {
+    return Number(localStorage.getItem(key) ?? 0) || 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Remembers that place, or forgets it. Storage that is full or blocked only means the next import starts over. */
+function savePlace(key: string, place: number | null): void {
+  try {
+    if (place === null) localStorage.removeItem(key);
+    else localStorage.setItem(key, String(place));
+  } catch {
+    // The server recognizes the messages it already has.
+  }
+}
+
 async function* messagesOf(file: File, onBytes: (n: number) => void): AsyncGenerator<MboxItem> {
   if (await looksLikeMbox(file)) {
     yield* readMbox(file, MAX_MESSAGE_BYTES, onBytes);
@@ -125,7 +144,7 @@ function resumePoint(key: string, from: number): (index: number) => void {
   return (index) => {
     finished.add(index);
     while (finished.delete(contiguous)) contiguous++;
-    localStorage.setItem(key, String(contiguous));
+    savePlace(key, contiguous);
   };
 }
 
@@ -144,7 +163,7 @@ interface ImportRun {
  */
 async function uploadFile(file: File, key: string, bytesBefore: number, run: ImportRun): Promise<unknown> {
   const { mailboxId, target, signal, progress, report } = run;
-  const resumeFrom = Number(localStorage.getItem(key) ?? 0) || 0;
+  const resumeFrom = readPlace(key);
   const markDone = resumePoint(key, resumeFrom);
   const uploads = new Uploads();
   let index = 0;
@@ -225,7 +244,7 @@ export async function importFiles(opts: {
       throw failure;
     }
     if (signal.aborted) break;
-    localStorage.removeItem(key);
+    savePlace(key, null);
     bytesBefore += file.size;
     progress.bytesRead = bytesBefore;
   }

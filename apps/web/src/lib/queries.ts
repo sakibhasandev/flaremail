@@ -304,7 +304,6 @@ export function useSearchSort(mb: string, chosen: SearchSort | undefined): Searc
   return ai.data?.semantic_search && chosen !== "newest" ? "relevance" : "newest";
 }
 
-/** How far search by meaning has got through a mailbox's mail. */
 /** The person's conversations with Ask your inbox, the most recent first. */
 export const assistantConversationsQuery = (mb: string) =>
   queryOptions({
@@ -320,6 +319,7 @@ export const assistantConversationQuery = (mb: string, id: string) =>
     staleTime: 0,
   });
 
+/** How far search by meaning has got through a mailbox's mail. */
 export const searchIndexQuery = (mb: string) =>
   queryOptions({
     queryKey: [...keys.mailbox(mb), "ai", "search-index"] as const,

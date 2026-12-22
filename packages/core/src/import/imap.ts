@@ -179,11 +179,21 @@ function commandSegments(tag: string, args: CommandArg[], literalPlus: boolean):
 
 // ---------------------------------------------------------------- folder names
 
-/** Decodes an IMAP folder name from modified UTF-7 (RFC 3501, section 5.1.3). */
+/**
+ * Decodes an IMAP folder name from modified UTF-7 (RFC 3501, section 5.1.3). Some servers send
+ * names without encoding them, such as `R&D-2026`; what cannot be decoded stays as written.
+ */
 export function decodeFolderName(name: string): string {
-  return name.replace(/&([^-]*)-/g, (_, b64: string) => {
+  return name.replace(/&([A-Za-z0-9+,]*)-/g, (written, b64: string) => {
     if (b64 === "") return "&";
-    const bin = atob(b64.replace(/,/g, "/").padEnd(Math.ceil(b64.length / 4) * 4, "="));
+    let bin: string;
+    try {
+      bin = atob(b64.replace(/,/g, "/").padEnd(Math.ceil(b64.length / 4) * 4, "="));
+    } catch {
+      return written;
+    }
+    // Encoded characters take two bytes each.
+    if (bin.length % 2) return written;
     let out = "";
     for (let k = 0; k + 1 < bin.length; k += 2) out += String.fromCharCode((bin.charCodeAt(k) << 8) | bin.charCodeAt(k + 1));
     return out;
@@ -629,12 +639,12 @@ function readFetchItems(items: ImapValue[]): FetchedMessage {
   return msg;
 }
 
-/** Wraps any error from talking to the server as an ImapError. */
 /** A server's or runtime's message without its closing period, to quote inside a sentence. */
 export function quoteMessage(message: string): string {
   return message.replace(/[.\s]+$/, "");
 }
 
+/** Wraps any error from talking to the server as an ImapError. */
 function toImapError(err: unknown): ImapError {
   if (err instanceof ImapError) return err;
   const message = quoteMessage(err instanceof Error ? err.message : String(err));

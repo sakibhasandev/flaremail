@@ -356,6 +356,28 @@ describe("attachments", () => {
     await notAsked.body?.cancel();
   });
 
+  it("are downloaded whatever the sender wrote as their type", async () => {
+    const raw = mime([
+      "From: Eve <eve@sender.test>",
+      "To: alice@example.com",
+      "Subject: odd types",
+      "Message-ID: <odd-types@sender.test>",
+      'Content-Type: multipart/mixed; boundary="b"',
+      "",
+      ...["application/文档", "application/a\0b"].flatMap((type) => ["--b", `Content-Type: ${type}`, "Content-Disposition: attachment", "", "data"]),
+      "--b--",
+      "",
+    ]);
+    expect(await deliver(raw, "eve@sender.test", "alice@example.com")).toBeNull();
+    const inbox = await json<Page<MessageSummary>>(web(`/v1/mailboxes/${alice.id}/messages?folder=inbox`));
+    const odd = inbox.items.find((m) => m.subject === "odd types")!.id;
+    for (const n of [0, 1]) {
+      const res = await web(`/v1/mailboxes/${alice.id}/messages/${odd}/attachments/${n}`);
+      expect([n, res.status, res.headers.get("X-Flaremail-Content-Type")]).toEqual([n, 200, "application/octet-stream"]);
+      expect(await res.text()).toBe("data");
+    }
+  });
+
   it("refuse a number that is not an attachment's, and a message that is not there", async () => {
     expect(await refusal(web(path(2)))).toEqual([404, "Attachment not found."]);
     expect(await refusal(web(path("x")))).toEqual([400, "n must be a non-negative integer."]);
@@ -477,6 +499,9 @@ describe("changes to mailboxes and people", () => {
     expect(await refusal(patch("usr_nope", { role: "member" }))).toEqual([404, "User not found."]);
     expect(await refusal(patch(bob.id, { mailbox_ids: ["mbx_nope"] }))).toEqual([400, "Mailbox mbx_nope does not exist."]);
     expect(await refusal(patch(bob.id, { role: "domain_admin", domain_ids: ["dom_nope"] }))).toEqual([400, "Domain dom_nope does not exist."]);
+    // A refused change changes nothing, the role included.
+    const people = (await json<{ items: User[] }>(web("/v1/users"))).items;
+    expect(people.find((u) => u.id === bob.id)!.role).toBe("member");
     expect(await refusal(patch(bob.id, { role: "member" }, BOB))).toEqual([403, "Only the owner can do this."]);
     expect(await refusal(web(`/v1/users/${me.user!.id}`, { method: "DELETE" }))).toEqual([409, "You cannot remove yourself."]);
     // An owner's key is not a person, and cannot remove the last owner either.

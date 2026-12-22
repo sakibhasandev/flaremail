@@ -34,13 +34,13 @@ const ROLE_NAMES: Record<FolderRole, string[]> = {
   archive: ["archive", "archives"],
 };
 
-const SPECIAL_USE: Record<string, FolderRole> = {
-  "\\sent": "sent",
-  "\\drafts": "drafts",
-  "\\junk": "junk",
-  "\\trash": "trash",
-  "\\archive": "archive",
-};
+const SPECIAL_USE = new Map<string, FolderRole>([
+  ["\\sent", "sent"],
+  ["\\drafts", "drafts"],
+  ["\\junk", "junk"],
+  ["\\trash", "trash"],
+  ["\\archive", "archive"],
+]);
 
 /** The order folders are imported in: Inbox first, Junk and Trash last. */
 const ROLE_ORDER: Record<string, number> = { inbox: 0, sent: 1, drafts: 2, archive: 3, name: 4, junk: 5, trash: 6 };
@@ -78,7 +78,7 @@ type OrderedFolder = PlannedFolder & { order: number };
 
 /** The role a folder's SPECIAL-USE attribute gives it, if any. */
 function specialUse(f: ListedFolder): FolderRole | null {
-  return f.attributes.map((a) => SPECIAL_USE[a]).find(Boolean) ?? null;
+  return f.attributes.map((a) => SPECIAL_USE.get(a)).find(Boolean) ?? null;
 }
 
 /** Junk and Trash, which are imported only when asked. */
@@ -140,29 +140,29 @@ export function describeTarget(target: ImportTarget): string {
 // ---------------------------------------------------------------- Gmail labels
 
 /** Gmail's system labels as IMAP (X-GM-LABELS) and Takeout (X-Gmail-Labels) name them, in lower case. */
-const GMAIL_SYSTEM: Record<string, "spam" | "trash" | "draft" | "sent" | "inbox" | "chat" | "ignore"> = {
-  "\\spam": "spam",
-  spam: "spam",
-  "\\trash": "trash",
-  trash: "trash",
-  "\\draft": "draft",
-  draft: "draft",
-  drafts: "draft",
-  "\\sent": "sent",
-  sent: "sent",
-  "sent mail": "sent",
-  "\\inbox": "inbox",
-  inbox: "inbox",
-  chat: "chat",
-  chats: "chat",
-  "\\important": "ignore",
-  important: "ignore",
-  "\\starred": "ignore",
-  starred: "ignore",
-  unread: "ignore",
-  opened: "ignore",
-  archived: "ignore",
-};
+const GMAIL_SYSTEM = new Map<string, "spam" | "trash" | "draft" | "sent" | "inbox" | "chat" | "ignore">([
+  ["\\spam", "spam"],
+  ["spam", "spam"],
+  ["\\trash", "trash"],
+  ["trash", "trash"],
+  ["\\draft", "draft"],
+  ["draft", "draft"],
+  ["drafts", "draft"],
+  ["\\sent", "sent"],
+  ["sent", "sent"],
+  ["sent mail", "sent"],
+  ["\\inbox", "inbox"],
+  ["inbox", "inbox"],
+  ["chat", "chat"],
+  ["chats", "chat"],
+  ["\\important", "ignore"],
+  ["important", "ignore"],
+  ["\\starred", "ignore"],
+  ["starred", "ignore"],
+  ["unread", "ignore"],
+  ["opened", "ignore"],
+  ["archived", "ignore"],
+]);
 
 function isCategoryLabel(label: string): boolean {
   return /^(category |\\?category)/i.test(label) || /^\^smart/i.test(label);
@@ -184,7 +184,7 @@ function sortGmailLabels(labels: string[]): { kinds: Set<string>; own: string | 
   for (const raw of labels) {
     const label = raw.trim();
     if (!label) continue;
-    const kind = GMAIL_SYSTEM[label.toLowerCase()];
+    const kind = GMAIL_SYSTEM.get(label.toLowerCase());
     if (kind) {
       kinds.add(kind);
     } else if (!label.startsWith("\\") && !isCategoryLabel(label) && own === null) {
@@ -243,19 +243,19 @@ export function takeoutPlacement(header: string): { folder: ImportFolder; flags:
 
 // ---------------------------------------------------------------- flags
 
-const KEPT_FLAGS: Record<string, string> = {
-  "\\seen": "\\Seen",
-  "\\answered": "\\Answered",
-  "\\flagged": "\\Flagged",
-  "\\draft": "\\Draft",
-  $forwarded: "$Forwarded",
-};
+const KEPT_FLAGS = new Map([
+  ["\\seen", "\\Seen"],
+  ["\\answered", "\\Answered"],
+  ["\\flagged", "\\Flagged"],
+  ["\\draft", "\\Draft"],
+  ["$forwarded", "$Forwarded"],
+]);
 
 /** The flags worth keeping from the provider: read, answered, starred, draft and forwarded. */
 export function importFlags(flags: string[]): string[] {
   const out = new Set<string>();
   for (const f of flags) {
-    const kept = KEPT_FLAGS[f.toLowerCase()];
+    const kept = KEPT_FLAGS.get(f.toLowerCase());
     if (kept) out.add(kept);
   }
   return [...out];

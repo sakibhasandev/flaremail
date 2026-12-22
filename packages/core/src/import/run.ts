@@ -81,6 +81,8 @@ export interface RunDeps {
 
 export class ImportStopped extends Error {}
 export class MailboxFull extends Error {}
+/** Gmail lists no All Mail, which the account's settings can hide from mail apps. */
+export class AllMailHidden extends Error {}
 
 /** UIDs whose metadata is fetched at once. */
 const WINDOW = 200;
@@ -393,13 +395,18 @@ class ImportRun {
   }
 }
 
-/** Lists the account's folders on the first run, with how many messages each holds, and saves the plan. */
+/**
+ * Lists the account's folders on the first run, with how many messages each holds, and saves
+ * the plan. Throws AllMailHidden for a Gmail account without All Mail, where the import reads
+ * the mail from: it would otherwise finish with nothing imported.
+ */
 async function listFolders(state: ImportState, deps: RunDeps): Promise<SourceFolder[]> {
   const { client } = deps;
   const planned = planFolders(await client.list(), {
     gmail: client.isGmail,
     includeTrashAndJunk: state.config.include_trash_and_junk,
   });
+  if (client.isGmail && !planned.some((p) => "gmail_labels" in p.target)) throw new AllMailHidden();
   const folders: SourceFolder[] = [];
   state.folders = folders;
   for (const p of planned) {

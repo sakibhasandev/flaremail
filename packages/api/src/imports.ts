@@ -112,6 +112,8 @@ export type ImportErrorCode =
   | "connection_failed"
   | "provider_limit"
   | "mailbox_full"
+  /** Gmail's settings hide All Mail, which the import reads, from mail apps. */
+  | "all_mail_hidden"
   | "protocol"
   | "internal";
 

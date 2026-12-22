@@ -2,6 +2,7 @@
 
 import { Hono } from "hono";
 import type { CreateFolderRequest, EmptyFolderResult, UpdateFolderRequest } from "@flaremail/api";
+import { badRequest } from "../../lib/errors";
 import { optionalInt, readJson, requireString, type HonoEnv } from "../util";
 import { folderRef, openMailbox } from "./mailbox-request";
 
@@ -26,6 +27,8 @@ folderRoutes.get("/mailboxes/:mailbox/folders/:folder", async (c) => {
 folderRoutes.patch("/mailboxes/:mailbox/folders/:folder", async (c) => {
   const { stub } = await openMailbox(c, "write");
   const body = await readJson<UpdateFolderRequest>(c);
+  if (body.name !== undefined && typeof body.name !== "string") throw badRequest("name must be text.");
+  if (body.subscribed !== undefined && typeof body.subscribed !== "boolean") throw badRequest("subscribed must be true or false.");
   return c.json(await stub.updateFolder(folderRef(c.req.param("folder")), body));
 });
 

@@ -5,23 +5,24 @@
 // from every place they could start, which on a large message with no closing
 // tag takes far longer than a Worker may run.
 
-const ENTITIES: Record<string, string> = {
-  amp: "&",
-  lt: "<",
-  gt: ">",
-  quot: '"',
-  apos: "'",
-  nbsp: " ",
-  copy: "©",
-  reg: "®",
-  hellip: "…",
-  mdash: "—",
-  ndash: "–",
-  rsquo: "’",
-  lsquo: "‘",
-  rdquo: "”",
-  ldquo: "“",
-};
+/** Characters by the name HTML gives them. In a Map, so that no name in a message finds what objects inherit. */
+const ENTITIES = new Map([
+  ["amp", "&"],
+  ["lt", "<"],
+  ["gt", ">"],
+  ["quot", '"'],
+  ["apos", "'"],
+  ["nbsp", " "],
+  ["copy", "©"],
+  ["reg", "®"],
+  ["hellip", "…"],
+  ["mdash", "—"],
+  ["ndash", "–"],
+  ["rsquo", "’"],
+  ["lsquo", "‘"],
+  ["rdquo", "”"],
+  ["ldquo", "“"],
+]);
 
 /** Decodes character references. One that names no character, such as `&#x110000;`, is left as written. */
 export function decodeEntities(text: string): string {
@@ -30,7 +31,7 @@ export function decodeEntities(text: string): string {
       const n = code[1] === "x" || code[1] === "X" ? parseInt(code.slice(2), 16) : parseInt(code.slice(1), 10);
       return Number.isInteger(n) && n > 0 && n < 0x110000 ? String.fromCodePoint(n) : m;
     }
-    return ENTITIES[code.toLowerCase()] ?? m;
+    return ENTITIES.get(code.toLowerCase()) ?? m;
   });
 }
 

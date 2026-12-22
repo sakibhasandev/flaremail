@@ -85,6 +85,9 @@ func TestFTSQuery(t *testing.T) {
 		{body: false, value: `say "hi"`}:      `"say  hi"`,
 		{body: false, value: "subject:spoof"}: `"subject:spoof"`,
 		{body: true, value: "  "}:             "",
+		// The Worker reads a bare OR as its operator.
+		{body: false, value: "OR"}: `"OR"`,
+		{body: true, value: "OR"}:  "body:OR",
 	}
 	for k, want := range cases {
 		if got := ftsQuery(k); got != want {

@@ -41,6 +41,18 @@ describe("highlighter", () => {
     expect(highlighter("   ")).toBeNull();
     expect(highlighter("in:inbox label:Bills is:unread category:social")).toBeNull();
     expect(highlighter(`"" -- ...`)).toBeNull();
+    expect(highlighter("has:attachment after:2026/01/01 before:2026-02-01 newer:2026/1/1 older:1767225600 newer_than:7d OLDER_THAN:1Y")).toBeNull();
+  });
+
+  it("marks an operator's words when the search reads them as words", () => {
+    expect(marks("a drive has room", "has:drive")).toEqual(["drive", "has"]);
+    expect(marks("soon", "older_than:soon")).toEqual(["soon"]);
+    expect(marks("is important", "is:important")).toEqual(["is", "important"]);
+  });
+
+  it("marks either side of OR, and not the OR", () => {
+    expect(marks("order an invoice or a bill", "invoice OR bill")).toEqual(["invoice", "bill"]);
+    expect(marks("this or that", "or")).toEqual(["or"]);
   });
 
   it("marks a field's words only in its part", () => {

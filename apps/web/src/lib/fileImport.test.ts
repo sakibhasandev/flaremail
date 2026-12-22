@@ -187,6 +187,15 @@ describe("importFiles", () => {
     expect(upload).toHaveBeenCalledTimes(1);
   });
 
+  it("imports without a place to come back to when the browser refuses storage", async () => {
+    server({});
+    const refused = () => {
+      throw new DOMException("The quota has been exceeded.", "QuotaExceededError");
+    };
+    vi.stubGlobal("localStorage", { getItem: refused, setItem: refused, removeItem: refused });
+    expect(await start([mbox("a.mbox", "one", "two"), eml("b.eml", "three")]).done).toMatchObject({ imported: 3, resumed: 0 });
+  });
+
   it("stops between messages, and keeps the place it got to", async () => {
     const controller = new AbortController();
     upload.mockImplementation(async () => {

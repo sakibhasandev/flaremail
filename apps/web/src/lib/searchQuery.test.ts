@@ -32,6 +32,9 @@ describe("the Any time chip", () => {
   it("leaves dates it cannot show as a range alone", () => {
     expect(dateFilter("newer_than:2d")).toEqual({ kind: "other" });
     expect(dateFilter("after:1767225600")).toEqual({ kind: "other" });
+    // Days the calendar does not have, as with the day and month swapped.
+    expect(dateFilter("after:2026/31/01")).toEqual({ kind: "other" });
+    expect(dateFilter("before:2026-02-30")).toEqual({ kind: "other" });
     expect(dateFilter("after:2026/01/01 after:2026/02/01")).toEqual({ kind: "other" });
     expect(editQuery("in:sent newer_than:2d older:2026/1/1 x", withOps(DATE_OPS))).toBe("in:sent x");
   });

@@ -140,11 +140,11 @@ function encodeParam(name: string, value: string): string {
 
 function attachmentPart(a: ComposeAttachment): string {
   const headers = [
-    `Content-Type: ${a.contentType}; ${encodeParam("name", a.filename)}`,
-    `Content-Disposition: ${a.disposition ?? "attachment"}; ${encodeParam("filename", a.filename)}`,
+    `Content-Type: ${oneLine(a.contentType)}; ${encodeParam("name", a.filename)}`,
+    `Content-Disposition: ${oneLine(a.disposition ?? "attachment")}; ${encodeParam("filename", a.filename)}`,
     "Content-Transfer-Encoding: base64",
   ];
-  if (a.contentId) headers.push(`Content-ID: <${a.contentId.replace(/^<|>$/g, "")}>`);
+  if (a.contentId) headers.push(`Content-ID: <${oneLine(a.contentId).replace(/^<|>$/g, "")}>`);
   return `${headers.join(CRLF)}${CRLF}${CRLF}${base64Lines(a.content)}`;
 }
 

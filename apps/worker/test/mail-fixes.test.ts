@@ -33,7 +33,7 @@ import { htmlToText } from "@flaremail/core/mail/html";
 import { deleteUnreferenced, indexMessage, putRaw } from "@flaremail/core/mail/ingest";
 import { parseMessage } from "@flaremail/core/mail/mime";
 import { storeFailureNotice } from "@flaremail/core/mail/notice";
-import { prepareRaw, sendRaw } from "@flaremail/core/mail/send";
+import { prepareRaw, sendFields, sendRaw } from "@flaremail/core/mail/send";
 import { findUnsubscribe } from "@flaremail/core/mail/unsubscribe";
 import { refuseLegacySchema } from "../src/cloudflare/objects";
 import type { ImportItem, ImportItemResult } from "@flaremail/core/mailbox/types";
@@ -309,6 +309,75 @@ describe("sending", () => {
     expect(bad.status).toBe(400);
     const badRef = await web(`${mb()}/send`, { method: "POST", body: { ...message, in_reply_to: "<a@b>\r\nBcc: z@z.test" } });
     expect(badRef.status).toBe(400);
+  });
+
+  it("refuses drafts and sends whose text or threading is not text", async () => {
+    for (const bad of [{ text: 5 }, { html: { a: 1 } }, { in_reply_to: 5 }, { references: "<a@b>" }, { references: [5] }]) {
+      const label = JSON.stringify(bad);
+      expect((await web(`${mb()}/drafts`, { method: "POST", body: { ...message, ...bad } })).status, `draft ${label}`).toBe(400);
+      expect((await web(`${mb()}/send`, { method: "POST", body: { ...message, ...bad } })).status, `send ${label}`).toBe(400);
+    }
+  });
+
+  it("takes a null text or HTML as left out", async () => {
+    for (const [body, type] of [[{ text: null, html: "<p>Hi</p>" }, "text/html"], [{ text: "Hi", html: null }, "text/plain"]] as const) {
+      const draft = await json<{ id: string }>(web(`${mb()}/drafts`, { method: "POST", body: { ...message, ...body } }));
+      const raw = await (await web(`${mb()}/messages/${draft.id}/raw`)).text();
+      expect(raw).toContain(`Content-Type: ${type}`);
+      expect(raw).not.toContain("multipart/alternative");
+      expect((await web(`${mb()}/send`, { method: "POST", body: { ...message, ...body } })).status).toBe(200);
+    }
+  });
+
+  it("keeps an attachment's type, disposition and content ID inside their header lines", async () => {
+    const draft = await json<{ id: string }>(
+      web(`${mb()}/drafts`, {
+        method: "POST",
+        body: {
+          ...message,
+          subject: "attachment headers",
+          attachments: [
+            { filename: "a.txt", content_type: "text/plain\r\nX-Injected: type", content: btoa("a"), disposition: "attachment\r\nX-Injected: how", content_id: "a@b>\r\nX-Injected: id" },
+          ],
+        },
+      }),
+    );
+    const raw = await (await web(`${mb()}/messages/${draft.id}/raw`)).text();
+    expect(raw).toContain("X-Injected");
+    expect(raw).not.toMatch(/^X-Injected/m);
+  });
+
+  it("answers a send that went out as sent, even when recording it fails", async () => {
+    invalidateConfig();
+    const calls: string[] = [];
+    const EMAIL = {
+      send: async (m: { to: string }) => {
+        calls.push(m.to);
+        return { messageId: "<gone@cf.test>" };
+      },
+    };
+    const MAILBOX = {
+      getByName: (name: string) => {
+        const real = appEnv.MAILBOX.getByName(name);
+        return {
+          beginSend: (input: Parameters<typeof real.beginSend>[0]) => real.beginSend(input),
+          failSend: (id: number, n: number) => real.failSend(id, n),
+          completeSend: async () => {
+            throw new Error("Network connection lost.");
+          },
+        };
+      },
+    };
+    const bindings = { ...appEnv, FLAREMAIL_CF_API_TOKEN: undefined, EMAIL, MAILBOX } as unknown as Bindings;
+    const row = (await getMailbox(platform.db, mailbox.id))!;
+    const opts = { idempotencyKey: null, saveCopy: false };
+    const raw = mime(["From: alice@example.com", "To: bob@sender.test", "Subject: gone", "", "body", ""]);
+    const sent = await sendRaw(cloudflarePlatform(bindings), row, raw, { ...opts, recipients: ["bob@sender.test"] });
+    expect(sent.cloudflare_message_ids).toEqual(["<gone@cf.test>"]);
+    const fields = await sendFields(cloudflarePlatform(bindings), row, message, { idempotencyKey: null, defaultSaveCopy: false });
+    expect(fields.cloudflare_message_ids).toEqual(["<gone@cf.test>"]);
+    expect(calls).toHaveLength(2);
+    invalidateConfig();
   });
 
   it("refuses raw messages with a second From or another field allowed once", async () => {
@@ -682,6 +751,41 @@ describe("sender lists and duplicates", () => {
     // The same delivery handled again, byte for byte.
     await deliver(alert("Mon, 07 Dec 2026 13:00:00 +0000"), "sensor@device.test", "alice@example.com");
     expect(await copies()).toHaveLength(2);
+  });
+});
+
+// ---------------------------------------------------------------- one message for several mailboxes
+
+describe("mail to an address that several mailboxes share", () => {
+  it("still sends the webhook of a mailbox that stored it when a later one fails", async () => {
+    const second = await json<Mailbox>(web("/v1/mailboxes", { method: "POST", body: { display_name: "Second", address: "second@example.com" } }));
+    await json(web("/v1/addresses", { method: "POST", body: { address: "both@example.com", mailbox_ids: [mailbox.id, second.id] } }));
+    const events: { event: { type: string; mailbox_id: string } }[] = [];
+    let stored: string | null = null;
+    let failing = true;
+    const bindings = {
+      ...appEnv,
+      EVENTS: { sendBatch: async (batch: { body: (typeof events)[number] }[]) => void events.push(...batch.map((m) => m.body)) },
+      MAILBOX: {
+        getByName: (name: string) => {
+          const real = appEnv.MAILBOX.getByName(name);
+          return {
+            deliver: async (input: Parameters<typeof real.deliver>[0]) => {
+              // The first mailbox stores the message, and the other fails the first time.
+              if (failing && stored !== null && stored !== name) throw new Error("Network connection lost.");
+              stored ??= name;
+              return real.deliver(input);
+            },
+          };
+        },
+      },
+    } as unknown as Bindings;
+    const raw = textMessage({ to: "both@example.com", subject: "shared" });
+    await expect(deliver(raw, "eve@sender.test", "both@example.com", bindings)).rejects.toThrow("Network connection lost.");
+    // The sending server tries again, and the first mailbox has the message already.
+    failing = false;
+    expect(await deliver(raw, "eve@sender.test", "both@example.com", bindings)).toBeNull();
+    expect(events.map((e) => e.event.mailbox_id).sort()).toEqual([mailbox.id, second.id].sort());
   });
 });
 

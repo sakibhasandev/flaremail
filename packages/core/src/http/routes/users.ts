@@ -81,10 +81,11 @@ userRoutes.patch("/users/:user", async (c) => {
   const row = await getUser(c.env.db, id);
   if (!row) throw notFound("User");
   const body = await readJson<UpdateUserRequest>(c);
-  if (body.role !== undefined) await changeRole(c.env, row, body.role);
   const mailboxIds = body.mailbox_ids === undefined ? undefined : stringArray(body.mailbox_ids, "mailbox_ids");
   const domainIds = body.domain_ids === undefined ? undefined : stringArray(body.domain_ids, "domain_ids");
+  // Checked before the role changes, so a request that is refused changes nothing.
   await checkAccessLists(c.env, mailboxIds ?? [], domainIds ?? []);
+  if (body.role !== undefined) await changeRole(c.env, row, body.role);
   const before = mailboxIds === undefined ? [] : await userMailboxIds(c.env.db, id);
   await setUserAccess(c.env.db, id, mailboxIds, domainIds);
   if (mailboxIds !== undefined) await forgetConversations(c.env, before.filter((m) => !mailboxIds.includes(m)), [id]);
