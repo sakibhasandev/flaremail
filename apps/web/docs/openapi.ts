@@ -1,9 +1,10 @@
 // Builds the OpenAPI document that the API reference at /docs/ shows, from the
 // route list in packages/api/src/routes.ts and the request and response types
-// in packages/api/src/index.ts. It runs in Node: vite.docs.config.ts writes the
+// that packages/api/src/index.ts exports. It runs in Node: vite.docs.config.ts writes the
 // document into the build as docs/openapi.json, and openapi.test.ts checks it.
 
 import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createGenerator } from "ts-json-schema-generator";
 import {
@@ -38,7 +39,9 @@ const ACCESS: Record<RouteAccess, string> = {
 
 /** JSON Schemas for the types that index.ts exports, keyed by a name OpenAPI accepts. */
 function typeSchemas(typesPath = TYPES_PATH): Record<string, Schema> {
-  const source = readFileSync(typesPath, "utf8");
+  // index.ts exports everything from a file for each part of the API, and holds no types itself.
+  const parts = [...readFileSync(typesPath, "utf8").matchAll(/^export \* from "\.\/([\w-]+)";$/gm)].map((m) => m[1]!);
+  const source = parts.map((part) => readFileSync(join(dirname(typesPath), `${part}.ts`), "utf8")).join("\n");
   // Generic types, such as Page<T>, have no schema of their own; see contentSchema.
   const names = [...source.matchAll(/^export (?:interface|type) (\w+)(<)?/gm)].filter((m) => !m[2]).map((m) => m[1]!);
   const generator = createGenerator({
