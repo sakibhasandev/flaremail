@@ -2,12 +2,17 @@
 // of the public API.
 
 import type {
+  Category,
+  DetailsFeedback,
   EmailAddress,
   Envelope,
+  FlagChange,
   FolderRole,
   KeyDetails,
   MessageAi,
+  MessageIndexEntry,
   MimePart,
+  SearchSort,
   SendResult,
   SmartTabsResult,
   SpamFilterResult,
@@ -149,6 +154,59 @@ export interface AppendInput extends StoredObject {
   quota_bytes?: number | null;
 }
 
+export type MessageFilter = "unread" | "read" | "starred" | "unstarred";
+
+/** What `listMessages` lists. */
+export interface ListOptions {
+  /** A folder, or `all`: every folder but Junk and Trash, like Gmail's All Mail. */
+  folder?: FolderRef | "all";
+  thread?: string;
+  /** One row per conversation: its newest message in the list. */
+  group?: "thread";
+  is?: MessageFilter;
+  /** `primary` stands for mail in no category. */
+  categories?: (Category | "primary")[];
+  limit?: number;
+  cursor?: string;
+}
+
+/** What `search` looks for. */
+export interface SearchOptions {
+  q: string;
+  folder?: FolderRef;
+  /** The IANA time zone that `after:` and `before:` days are in; UTC if left out. */
+  tz?: string;
+  limit?: number;
+  cursor?: string;
+  /** `relevance`: the best matches first, by reciprocal rank fusion of the full-text index's own ranking and `meaning`. */
+  sort?: SearchSort;
+  /**
+   * With `relevance`: messages that search by meaning found, best first. Those that no
+   * longer exist or that the query's operators leave out are dropped here.
+   */
+  meaning?: string[];
+}
+
+/** Which index entries `fetchByUids` reads, and which of their large fields. */
+export interface FetchOptions {
+  folder: FolderRef;
+  uids: string;
+  fields: string[];
+  changed_since?: number;
+  limit?: number;
+  cursor?: string;
+}
+
+/** One message with its index fields, the key of its raw bytes, and what AI features worked out about it. */
+export type StoredMessage = MessageIndexEntry & { r2_key: string; references: string[]; ai: MessageAi | null };
+
+/** What `updateMessage` changes of a message. */
+export interface MessageUpdate {
+  flags?: FlagChange;
+  folder_id?: number;
+  details_feedback?: DetailsFeedback;
+}
+
 /** Where an imported message goes: a role folder, or a folder by name, created when missing. */
 export type ImportFolder = { role: FolderRole } | { name: string };
 
@@ -171,11 +229,26 @@ export type ImportItemResult =
   | { status: "duplicate" }
   | { status: "full" };
 
+export interface BeginSendInput {
+  idempotency_key: string | null;
+  subject: string;
+  recipients: string[];
+  limit: number;
+  original_message_id: string | null;
+}
+
 export type BeginSendResult =
   | { status: "started"; outbound_id: number }
   | { status: "replay"; result: SendResult }
   | { status: "in_progress" }
   | { status: "limit"; sends_today: number; limit: number };
+
+/** What a send was made from: the draft it was written in, and the message it answers or forwards. */
+export interface AfterSendInput {
+  draft_id?: string;
+  original_id?: string;
+  forwarded?: boolean;
+}
 
 export interface DeliveryEventInput {
   cloudflare_message_id: string;

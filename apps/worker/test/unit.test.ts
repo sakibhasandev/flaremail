@@ -9,7 +9,8 @@ import { composeMessage, encodeHeaderText } from "@flaremail/core/mail/compose";
 import { makeSnippet } from "@flaremail/core/mail/content";
 import { formatUidSet, inRanges, parseUidSet } from "@flaremail/core/lib/uidset";
 import { deliveryAddress, normalizeAddress } from "@flaremail/core/lib/address";
-import { buildFtsQuery, parseSearchQuery, threadSubject, timeRange } from "@flaremail/core/mailbox/mailbox";
+import { buildFtsQuery, parseSearchQuery, timeRange } from "@flaremail/core/mailbox/search-query";
+import { threadSubject } from "@flaremail/core/mailbox/writer";
 import { mime } from "./helpers";
 
 const text = (buf: Uint8Array, start: number, end: number) => new TextDecoder().decode(buf.subarray(start, end));

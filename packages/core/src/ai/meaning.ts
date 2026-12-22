@@ -15,7 +15,7 @@ import { getMailbox } from "../directory/directory";
 import { mailboxes } from "../directory/schema";
 import type { Platform } from "../platform";
 import type { SearchIndexItem, SearchIndexWork } from "../mailbox/types";
-import { parseSearchQuery } from "../mailbox/mailbox";
+import { parseSearchQuery } from "../mailbox/search-query";
 import { eq } from "drizzle-orm";
 import { SEARCH_EMBEDDER } from "./models";
 import { embeddingVectors, runModel } from "./run";

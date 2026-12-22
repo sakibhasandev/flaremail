@@ -47,7 +47,7 @@ import { parseHeaderFields, type HeaderField } from "../../mail/mime";
 import { readAddress, readAddressList, readAttachments, sendFields, sendRaw } from "../../mail/send";
 import { findUnsubscribe, parseMailto, postOneClick } from "../../mail/unsubscribe";
 import type { AiAnswerContent, AiSourceMessage, BatchOptions, FolderRef } from "../../mailbox/types";
-import type { MessageFilter } from "../../mailbox/mailbox";
+import type { MessageFilter } from "../../mailbox/types";
 import { intParam, optionalInt, readJson, requireString, type Ctx, type HonoEnv } from "../util";
 
 export const mailRoutes = new Hono<HonoEnv>();
