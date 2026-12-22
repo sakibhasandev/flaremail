@@ -5,7 +5,7 @@ import type { DeploymentDefaults } from "@flaremail/api";
 import { api } from "../../lib/api";
 import { defaultsQuery, keys, meQuery } from "../../lib/queries";
 import { defaultsOfLook, lookOfDefaults } from "../../lib/display";
-import { DefaultsFields } from "../../components/OnboardingSteps";
+import { DefaultsFields } from "../../components/onboarding/DefaultsStep";
 import { ThemeOptions } from "../../components/DisplaySettings";
 import { AiSwitches } from "../../components/AiFeatures";
 import { Button, Card, ErrorBox, Loading, PageHeader, Section, useToast } from "../../components/ui";

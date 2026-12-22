@@ -4,9 +4,9 @@
 import { useState } from "react";
 import { Popover } from "@base-ui/react/popover";
 import type { EmailAddress, MessageSummary, SearchSort } from "@flaremail/api";
-import { CaretDown, Check } from "./icons";
-import { Avatar, Button, cx, Dialog, Field, Form, Input, Menu, MenuItem, MenuRadioGroup, MenuRadioItem, MenuTrigger, PlainButton, PlainInput, popupClass } from "./ui";
-import { displayName } from "../lib/format";
+import { CaretDown, Check } from "../icons";
+import { Avatar, Button, cx, Dialog, Field, Form, Input, Menu, MenuItem, MenuRadioGroup, MenuRadioItem, MenuTrigger, PlainButton, PlainInput, popupClass } from "../ui";
+import { displayName } from "../../lib/format";
 import {
   DATE_OPS,
   DATE_PRESETS,
@@ -21,7 +21,7 @@ import {
   withDateRange,
   withOps,
   type DateFilter,
-} from "../lib/searchQuery";
+} from "../../lib/searchQuery";
 
 const chipClass = (active: boolean) =>
   cx(

@@ -1,11 +1,22 @@
+// The window a message is written in: new, a reply, a forward, or a draft opened again.
+
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ComposeSearch } from "../lib/composeWindow";
+import type { ComposeSearch } from "../../lib/composeWindow";
 import { useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
-import { FileText, Paperclip, Maximize2, Minimize2, Minus, Type, Link2, ImagePlus, Smile, PenLine, Sparkles, Trash2, X } from "./icons";
-import type { AppendResult, AssistAction, AssistResult, Mailbox, MessageDetail, SaveDraftRequest, SendRequest, SendResult } from "@flaremail/api";
-import { MAX_RECIPIENTS } from "@flaremail/api";
-import { api, ApiError, errorMessage, outcomeUnknown } from "../lib/api";
-import { aiSettingsQuery, keys, mbPath, meQuery, messageQuery } from "../lib/queries";
+import { Paperclip, Type, Link2, ImagePlus, Smile, PenLine, Trash2 } from "../icons";
+import {
+  MAX_RECIPIENTS,
+  type AppendResult,
+  type AssistAction,
+  type AssistResult,
+  type Mailbox,
+  type MessageDetail,
+  type SaveDraftRequest,
+  type SendRequest,
+  type SendResult,
+} from "@flaremail/api";
+import { api, ApiError, errorMessage, outcomeUnknown } from "../../lib/api";
+import { aiSettingsQuery, keys, mbPath, meQuery, messageQuery } from "../../lib/queries";
 import {
   draftState,
   emptyState,
@@ -15,17 +26,19 @@ import {
   replyState,
   type ComposeAttachment,
   type ComposeState,
-} from "../lib/compose";
-import { formatBytes, parseAddressInput } from "../lib/format";
-import { composeBodies, htmlToPlain, textToHtml } from "../lib/richtext";
-import { Collapsible } from "@base-ui/react/collapsible";
+} from "../../lib/compose";
+import { formatBytes, parseAddressInput } from "../../lib/format";
+import { composeBodies, htmlToPlain, textToHtml } from "../../lib/richtext";
 import { Dialog } from "@base-ui/react/dialog";
 import { Popover } from "@base-ui/react/popover";
 import { Toggle } from "@base-ui/react/toggle";
-import { Button, cx, ErrorBox, IconButton, Loading, Menu, MenuItem, MenuTrigger, PlainButton, PlainInput, PopupTheme, Select, Spinner, Tip, useConfirm, useToast } from "./ui";
+import { Button, cx, ErrorBox, IconButton, Loading, PlainButton, PlainInput, PopupTheme, Select, Tip, useConfirm, useToast } from "../ui";
 import { RichTextEditor, type RichTextEditorHandle } from "./RichTextEditor";
-import { HtmlBody } from "./MessageBody";
 import { RecipientRow } from "./RecipientRow";
+import { AttachmentList } from "./AttachmentList";
+import { ComposeHeader, type DraftStatus, type WindowMode } from "./ComposeHeader";
+import { ASSIST_DONE, HelpMeWrite } from "./HelpMeWrite";
+import { QuotedText } from "./QuotedText";
 
 /** Attachments are base64 in the JSON body; keep the whole message under the 25 MiB limit. */
 const MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024;
@@ -616,144 +629,5 @@ function ComposeForm({
   );
 }
 
-type DraftStatus = "idle" | "saving" | "saved" | "error";
-
-const DRAFT_STATUS: Record<DraftStatus, string> = { idle: "", saving: "Saving draft…", saved: "Draft saved", error: "Draft not saved" };
-
-type WindowMode = "dock" | "expanded" | "min";
-
-/** The window's title bar: its title, whether the draft is saved, and minimize, expand and close. Minimized, the title restores it. */
-function ComposeHeader({
-  title,
-  subject,
-  draftStatus,
-  mode,
-  setMode,
-  sending,
-  onClose,
-}: {
-  title: string;
-  subject: string;
-  draftStatus: DraftStatus;
-  mode: WindowMode;
-  setMode: (mode: WindowMode) => void;
-  sending: boolean;
-  onClose: () => void;
-}) {
-  const expanded = mode === "expanded";
-  return (
-    <div data-compose-header className="flex h-10 shrink-0 items-center gap-0.5 bg-subtle px-3">
-      <Dialog.Title render={<h1 />} className="min-w-0 flex-1 truncate pl-1 font-semibold">
-        {mode === "min" ? <PlainButton className="w-full truncate text-left" onClick={() => setMode("dock")}>{subject || title}</PlainButton> : title}
-      </Dialog.Title>
-      <span className="text-xs text-muted" aria-live="polite">
-        {DRAFT_STATUS[draftStatus]}
-      </span>
-      <IconButton label={mode === "min" ? "Restore" : "Minimize"} onClick={() => setMode(mode === "min" ? "dock" : "min")}><Minus className="size-4" /></IconButton>
-      <IconButton label={expanded ? "Dock" : "Expand"} onClick={() => setMode(expanded ? "dock" : "expanded")}>{expanded ? <Minimize2 className="size-4" /> : <Maximize2 className="size-4" />}</IconButton>
-      <IconButton label="Close" disabled={sending} onClick={onClose}>
-        <X className="size-4" />
-      </IconButton>
-    </div>
-  );
-}
-
-/** The quoted original under a reply or forward, folded away behind a button, with a way to remove it. */
-function QuotedText({
-  quote,
-  forwarded,
-  open,
-  setOpen,
-  image,
-  onRemove,
-}: {
-  quote: string;
-  forwarded: boolean;
-  open: boolean;
-  setOpen: (open: boolean) => void;
-  image: (cid: string) => string | null;
-  onRemove: () => void;
-}) {
-  const toggleLabel = open ? "Hide quoted text" : "Show quoted text";
-  return (
-    <Collapsible.Root open={open} onOpenChange={setOpen} className="px-4 pb-3">
-      <div className="flex items-center gap-2">
-        <Tip label={toggleLabel}>
-          <Collapsible.Trigger
-            className="rounded bg-subtle px-2 py-0.5 text-xs font-medium text-muted hover:bg-hover"
-            aria-label={toggleLabel}
-          >
-            •••
-          </Collapsible.Trigger>
-        </Tip>
-        {open && (
-          <PlainButton className="text-xs text-muted hover:text-fg" onClick={onRemove}>
-            {forwarded ? "Remove forwarded message" : "Remove quoted text"}
-          </PlainButton>
-        )}
-      </div>
-      <Collapsible.Panel className="mt-2 rounded-md border border-line p-2">
-        <HtmlBody html={quote} allowRemote={false} cidUrl={image} foldQuote={false} />
-      </Collapsible.Panel>
-    </Collapsible.Root>
-  );
-}
-
-/** The attachments under the message, each with its size and a button to remove it. */
-function AttachmentList({ attachments, onRemove }: { attachments: ComposeAttachment[]; onRemove: (a: ComposeAttachment) => void }) {
-  return (
-    <div className="flex flex-wrap gap-2 px-4 pb-3">
-      {attachments.map((a) => (
-        <span key={a.key} className="flex items-center gap-2 rounded-md border border-line py-1 pr-1 pl-2 text-[13px]">
-          <FileText className="size-4 text-muted" />
-          <span className="max-w-48 truncate">{a.filename}</span>
-          <span className="text-xs text-muted">{formatBytes(a.size)}</span>
-          <IconButton label={`Remove ${a.filename}`} className="size-6" onClick={() => onRemove(a)}>
-            <X className="size-3.5" />
-          </IconButton>
-        </span>
-      ))}
-    </div>
-  );
-}
-
-/** Help me write's menu, and its spinner while the writing model works. */
-function HelpMeWrite({ assisting, onAssist }: { assisting: AssistAction | null; onAssist: (action: AssistAction) => void }) {
-  return (
-    <Menu
-      side="top"
-      trigger={
-        <IconButton label={assisting ? "Writing…" : "Help me write"} disabled={assisting !== null} render={<MenuTrigger />}>
-          {assisting ? <Spinner className="text-accent" /> : <Sparkles className="size-4" />}
-        </IconButton>
-      }
-    >
-      {ASSIST_MENU.map(([action, label]) => (
-        <MenuItem key={action} onClick={() => onAssist(action)}>
-          {label}
-        </MenuItem>
-      ))}
-    </Menu>
-  );
-}
-
 const EMOJI = ["🙂", "👍", "🎉", "❤️", "👋", "✅"];
-
-/** Help me write's choices: what the writing model does with what is in the editor. */
-const ASSIST_MENU: [AssistAction, string][] = [
-  ["draft", "Write a draft from my notes"],
-  ["shorter", "Make it shorter"],
-  ["formal", "Make it more formal"],
-  ["friendly", "Make it more friendly"],
-  ["proofread", "Fix spelling and grammar"],
-];
-
-const ASSIST_DONE: Record<AssistAction, string> = {
-  draft: "Draft written.",
-  shorter: "Made shorter.",
-  formal: "Made more formal.",
-  friendly: "Made more friendly.",
-  proofread: "Spelling and grammar fixed.",
-};
-
 const UNDO_KEY = typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform) ? "⌘Z" : "Ctrl+Z";

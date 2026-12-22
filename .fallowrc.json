@@ -25,7 +25,7 @@
     { "file": "apps/web/src/routeTree.gen.ts", "exports": ["*"] },
     { "file": "packages/core/src/platform/index.ts", "exports": ["*"] },
     { "file": "apps/web/src/components/icons.tsx", "exports": ["Menu"] },
-    { "file": "apps/web/src/components/ui.tsx", "exports": ["Menu"] },
+    { "file": "apps/web/src/components/ui/{index.ts,menus.tsx}", "exports": ["Menu"] },
     { "file": "packages/core/src/directory/directory.ts", "exports": ["addressTargets"] },
     { "file": "packages/core/src/directory/schema.ts", "exports": ["addressTargets"] }
   ],

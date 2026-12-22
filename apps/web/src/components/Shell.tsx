@@ -18,7 +18,7 @@ import { Drawer } from "@base-ui/react/drawer";
 import { ArrowLeft, Menu as MenuIcon, Shield, X, type IconComponent } from "./icons";
 import { sidebarPreference } from "../lib/prefs";
 import { QuickSettingsButton, QuickSettingsContext, QuickSettingsPanel } from "./QuickSettings";
-import { AssistantButton, AssistantContext, AssistantPanel } from "./AssistantPanel";
+import { AssistantButton, AssistantContext, AssistantPanel } from "./assistant/AssistantPanel";
 import { meQuery } from "../lib/queries";
 import { AccountPanel } from "./AccountPanel";
 import { cx, IconButton, Tip } from "./ui";

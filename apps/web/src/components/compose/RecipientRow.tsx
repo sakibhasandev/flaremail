@@ -6,12 +6,12 @@ import { useContext, useLayoutEffect, useRef, useState, type ReactNode, type Ref
 import { useQuery } from "@tanstack/react-query";
 import { Autocomplete } from "@base-ui/react/autocomplete";
 import { contactWords, MAX_CONTACTS, type Contact } from "@flaremail/api";
-import { useDebounced } from "../lib/debounce";
-import { parseAddressInput } from "../lib/format";
-import { fold } from "../lib/highlight";
-import { contactSearchQuery, contactsQuery } from "../lib/queries";
-import { insertRecipient, recipientAt, recipientQuery, suggestRecipients } from "../lib/recipients";
-import { Avatar, cx, popupClass, PopupTheme } from "./ui";
+import { useDebounced } from "../../lib/debounce";
+import { parseAddressInput } from "../../lib/format";
+import { fold } from "../../lib/highlight";
+import { contactSearchQuery, contactsQuery } from "../../lib/queries";
+import { insertRecipient, recipientAt, recipientQuery, suggestRecipients } from "../../lib/recipients";
+import { Avatar, cx, popupClass, PopupTheme } from "../ui";
 
 /** How many suggestions show at once, as in Gmail. */
 const SHOWN = 8;

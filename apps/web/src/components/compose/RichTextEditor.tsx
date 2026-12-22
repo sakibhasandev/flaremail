@@ -9,9 +9,9 @@ import { useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type
 import { createPortal } from "react-dom";
 import { Toggle } from "@base-ui/react/toggle";
 import { Toolbar } from "@base-ui/react/toolbar";
-import { Undo2, Redo2, IndentDecrease, IndentIncrease, Bold, Italic, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline, ChevronDown, CaseSensitive, ALargeSmall, Baseline, AlignLeft, type IconComponent } from "./icons";
-import { escapeHtml, sanitizeEditorHtml, textToHtml } from "../lib/richtext";
-import { Button, Dialog, Field, Form, Input, Menu, MenuItem, MenuTrigger, PlainButton, Tip } from "./ui";
+import { Undo2, Redo2, IndentDecrease, IndentIncrease, Bold, Italic, List, ListOrdered, Quote, RemoveFormatting, Strikethrough, Underline, ChevronDown, CaseSensitive, ALargeSmall, Baseline, AlignLeft, type IconComponent } from "../icons";
+import { escapeHtml, sanitizeEditorHtml, textToHtml } from "../../lib/richtext";
+import { Button, Dialog, Field, Form, Input, Menu, MenuItem, MenuTrigger, PlainButton, Tip } from "../ui";
 
 export interface RichTextEditorHandle {
   /** Focuses the editor, with the caret at the start. */

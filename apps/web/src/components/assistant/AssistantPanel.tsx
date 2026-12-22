@@ -3,12 +3,12 @@
 // time the panel opens (AssistantChat.tsx), so the inbox does not carry it until then.
 
 import { Component, createContext, lazy, Suspense, useContext, type ReactNode, type RefObject } from "react";
-import { Sparkles } from "./icons";
-import { NewBuild } from "./NewBuild";
-import { SidePanel, SidePanelHeader } from "./SidePanel";
-import { cx, ErrorBox, PlainButton, Spinner, Tip } from "./ui";
-import { useCurrentMailbox } from "../lib/currentMailbox";
-import { isNewBuildError } from "../lib/newBuild";
+import { Sparkles } from "../icons";
+import { NewBuild } from "../NewBuild";
+import { SidePanel, SidePanelHeader } from "../SidePanel";
+import { cx, ErrorBox, PlainButton, Spinner, Tip } from "../ui";
+import { useCurrentMailbox } from "../../lib/currentMailbox";
+import { isNewBuildError } from "../../lib/newBuild";
 
 const AssistantChat = lazy(() => import("./AssistantChat"));
 
