@@ -67,8 +67,17 @@ export interface Mailbox {
   addresses: string[];
   /** Which AI features are on. Admins turn them on, with `PATCH /v1/mailboxes/{mailbox}`. */
   ai: MailboxAiSettings;
+  /** Its picture's ID, for `GET /v1/pictures/{picture}`, or null when it has none. A new picture gets a new ID. */
+  picture: Id | null;
   created_at: Millis;
 }
+
+/** The kinds of image a mailbox's picture can be. */
+export const PICTURE_TYPES = ["image/png", "image/jpeg", "image/webp"] as const;
+export type PictureType = (typeof PICTURE_TYPES)[number];
+
+/** The largest picture a mailbox can have. The web inbox makes pictures far smaller before it uploads them. */
+export const MAX_PICTURE_BYTES = 1024 * 1024;
 
 export interface MailboxUsage {
   storage_bytes: number;

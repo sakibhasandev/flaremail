@@ -81,6 +81,7 @@ import type {
   PendingSpamExample,
   SearchIndexWork,
   SearchOptions,
+  SenderChecks,
   StoredMessage,
 } from "./types";
 import { MessageWriter } from "./writer";
@@ -242,6 +243,10 @@ export class Mailbox implements HostedObject {
 
   getMessage(id: string): StoredMessage | null {
     return this.index.get(id);
+  }
+
+  senderChecks(ids: string[], authServId: string): SenderChecks[] {
+    return this.index.senderChecks(ids, authServId);
   }
 
   folderUids(ref: FolderRef, removedSince?: number): FolderUids {

@@ -114,6 +114,13 @@ export interface MessageSummary {
    * arrived. Only in folder and search pages and a message's detail, and only when one was found.
    */
   details?: KeyDetails;
+  /**
+   * The picture of the mailbox on this deployment that the message is from, for
+   * `GET /v1/pictures/{picture}`. Only in a message's detail and a conversation's messages
+   * (`thread`), and only when the message is known to be from that mailbox: its checks prove
+   * the sender's domain, or it is the mailbox's own mail in Sent or Drafts.
+   */
+  from_picture?: Id;
 }
 
 /**

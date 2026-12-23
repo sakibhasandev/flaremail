@@ -31,6 +31,7 @@ export const PATH_PARAMS: Record<string, string> = {
   domain: "A domain ID (`dom_…`).",
   address: "An address ID.",
   user: "A user ID (`usr_…`).",
+  picture: "A picture's ID (`pic_…`), from `Mailbox.picture` or a message's `from_picture`.",
   n: "The attachment's index in the message's `attachments`, from 0.",
   pattern: "The sender pattern, URL-encoded: an address such as `someone@example.com`, or `@example.com` for a whole domain.",
 };

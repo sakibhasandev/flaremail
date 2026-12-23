@@ -17,7 +17,7 @@ import type {
   SmartTabsResult,
   SpamFilterResult,
 } from "@flaremail/api";
-import type { JunkVerdict } from "../mail/auth-results";
+import type { AuthResults, JunkVerdict } from "../mail/auth-results";
 
 /** What the index keeps about a message, extracted once when it is stored. */
 export interface IndexFields {
@@ -199,6 +199,15 @@ export interface FetchOptions {
 
 /** One message with its index fields, the key of its raw bytes, and what AI features worked out about it. */
 export type StoredMessage = MessageIndexEntry & { r2_key: string; references: string[]; ai: MessageAi | null };
+
+/** What tells whether a message is from who it says (pictures.ts). */
+export interface SenderChecks {
+  id: string;
+  /** The role of the folder it is in. */
+  role: FolderRole | null;
+  /** The receiving server's checks, or null for a message that did not arrive through it, such as a Sent copy or an import. */
+  results: AuthResults | null;
+}
 
 /** What `updateMessage` changes of a message. */
 export interface MessageUpdate {

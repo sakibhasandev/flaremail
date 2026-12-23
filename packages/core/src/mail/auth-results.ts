@@ -54,6 +54,13 @@ export function readAuthResults(fields: HeaderField[], authServId: string): Auth
   return results;
 }
 
+/** Whether the checks prove that a message comes from the domain of its From address. No results prove nothing. */
+export function provesSender(results: Pick<AuthResults, "dmarc" | "signed_by"> | null, from: string): boolean {
+  if (!results || results.dmarc === "fail") return false;
+  // Without a DMARC policy to pass, the domain's own signature proves as much.
+  return results.dmarc === "pass" || (results.signed_by !== null && results.signed_by === domainOf(from));
+}
+
 export interface JunkVerdict {
   junk: boolean;
   reason: string | null;

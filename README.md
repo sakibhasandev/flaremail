@@ -23,7 +23,7 @@ flaremail gives you an inbox like Gmail's for addresses on domains you own, such
 
 ## What you get
 
-- **A web inbox that feels familiar.** Conversations, search, inbox tabs (Primary, Promotions, Social, Updates), labels, drafts, attachments, themes, and new mail that appears without reloading. You sign in with a one-time code sent to your email, so there is no password to forget.
+- **A web inbox that feels familiar.** Conversations, search, inbox tabs (Primary, Promotions, Social, Updates), labels, drafts, attachments, themes, a picture for each mailbox, and new mail that appears without reloading. You sign in with a one-time code sent to your email, so there is no password to forget.
 - **Your usual mail apps, if you want them.** Apple Mail, Outlook, Thunderbird and your phone's mail app work too, through a small helper you run on a server of your own ([Mail apps](#mail-apps)).
 - **Room for family or a team.** Any number of domains and mailboxes, at no cost per mailbox. Shared addresses such as `hello@` that several people read, a catch-all that takes mail for any address on a domain, and `you+anything@` addresses for sign-ups.
 - **Your old mail, brought along.** Import from Gmail, Yahoo, iCloud, AOL, Fastmail, Zoho or any other account that offers IMAP, or from a file such as a Google Takeout export. Folders, labels, dates, and read and starred marks come with it.

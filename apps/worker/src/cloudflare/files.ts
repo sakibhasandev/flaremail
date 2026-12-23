@@ -1,4 +1,4 @@
-// Raw messages in R2.
+// Raw messages and mailboxes' pictures in R2.
 
 import type { FileStore } from "@flaremail/core/platform";
 import type { Bindings } from "./bindings";

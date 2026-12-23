@@ -4,6 +4,8 @@ import { Fragment, useEffect, useState, type ReactNode } from "react";
 import { Button as BaseButton } from "@base-ui/react/button";
 import { Collapsible } from "@base-ui/react/collapsible";
 import { Separator as BaseSeparator } from "@base-ui/react/separator";
+import type { Id } from "@flaremail/api";
+import { pictureUrl } from "../../lib/pictures";
 import { Check, ChevronRight, Copy } from "../icons";
 import { Button } from "./buttons";
 import { cx } from "./classes";
@@ -15,8 +17,21 @@ export function Separator({ className }: { className?: string }) {
 const AVATAR_COLORS = ["#d9480f", "#2b8a3e", "#1971c2", "#9c36b5", "#e67700", "#0c8599", "#c2255c", "#5f3dc4"];
 const AVATAR_SIZES = { sm: "size-8 text-sm", md: "size-9 text-sm", lg: "size-14 text-2xl" };
 
-/** A round badge with a name's first letter, in a color picked from the name. Decorative. */
-export function Avatar({ name, size = "md" }: { name: string; size?: keyof typeof AVATAR_SIZES }) {
+/** A mailbox's picture, or else a round badge with a name's first letter, in a color picked from the name. Decorative. */
+export function Avatar({ name, picture, size = "md" }: { name: string; picture?: Id | null; size?: keyof typeof AVATAR_SIZES }) {
+  // One that does not load, such as one replaced since this was read, leaves the letter.
+  const [failed, setFailed] = useState<Id | null>(null);
+  if (picture && picture !== failed) {
+    return (
+      <img
+        src={pictureUrl(picture)}
+        alt=""
+        draggable={false}
+        onError={() => setFailed(picture)}
+        className={cx("shrink-0 rounded-full bg-subtle object-cover select-none", AVATAR_SIZES[size])}
+      />
+    );
+  }
   let h = 0;
   for (const ch of name) h = (h * 31 + ch.charCodeAt(0)) >>> 0;
   const letter = (name.match(/[\p{L}\p{N}]/u)?.[0] ?? "?").toUpperCase();

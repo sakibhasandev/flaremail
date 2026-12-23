@@ -7,13 +7,14 @@ import { embedSpamExamples } from "../ai/examples";
 import { dropSearchIndex, indexMailbox } from "../ai/meaning";
 import { getMailbox, getWebhook, matchingWebhooks, type WebhookRow } from "../directory/directory";
 import { hmacSha256Hex } from "../lib/crypto";
+import { deletePictures } from "../pictures";
 
 export type EventsMessage =
   /** An event to send to every matching webhook. */
   | { kind: "event"; event: WebhookEvent; domain_ids: string[] }
   /** One webhook call. Retried with a delay when the receiver fails. */
   | { kind: "deliver"; webhook_id: string; event: WebhookEvent }
-  /** Delete a deleted mailbox's raw messages from R2, one page at a time. */
+  /** Delete a deleted mailbox's raw messages from R2, one page at a time, and its picture. */
   | { kind: "purge_mailbox"; mailbox_id: string }
   /** Embed the spam examples a mailbox is waiting on (docs/ai-features.md, 4.2). */
   | { kind: "spam_examples"; mailbox_id: string }
@@ -57,7 +58,7 @@ async function deliverWebhook(webhook: WebhookRow, event: WebhookEvent, attempt:
 }
 
 /**
- * Deletes a deleted mailbox's object and its stored messages, a part at a time; true while
+ * Deletes a deleted mailbox's object, stored messages and picture, a part at a time; true while
  * there is more. Deleting a mailbox queues this before it starts, so that this finishes the
  * work if that request stops part way, and a mailbox still in the directory is left alone.
  */
@@ -66,7 +67,9 @@ async function purgeMailbox(env: Platform, mailboxId: string): Promise<boolean> 
   await env.mailboxes.get(mailboxId).destroy();
   const list = await env.files.list({ prefix: `mailboxes/${mailboxId}/`, limit: 1000 });
   if (list.files.length) await env.files.delete(list.files.map((f) => f.key));
-  return list.cursor !== undefined;
+  if (list.cursor !== undefined) return true;
+  await deletePictures(env, mailboxId);
+  return false;
 }
 
 /** Does what a message asks. False when it should be tried again later. */

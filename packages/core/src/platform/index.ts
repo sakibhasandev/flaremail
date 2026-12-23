@@ -30,7 +30,7 @@ export interface Platform {
   hostSettings: readonly string[];
   /** The directory: domains, addresses, mailboxes, people, credentials and settings. */
   db: Db;
-  /** Raw messages, under mailboxes/<mailbox_id>/<object_id>. */
+  /** Raw messages, under mailboxes/<mailbox_id>/<object_id>, and mailboxes' pictures, under pictures/<mailbox_id>/<picture_id>. */
   files: FileStore;
   /** Background work: webhook deliveries, mailbox purges, AI indexing (queues/events.ts). */
   jobs: JobQueue<EventsMessage>;

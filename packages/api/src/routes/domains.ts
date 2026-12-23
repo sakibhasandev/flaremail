@@ -142,6 +142,39 @@ export const DOMAIN_ROUTES: readonly RouteDoc[] = [
       "Deletes the mailbox, all its mail and the addresses that delivered only to it, and stops its imports. This cannot be undone. A domain admin can delete a mailbox only when all its addresses are on domains they administer; others get `404`.",
     access: "admin",
   },
+  {
+    method: "PUT",
+    path: "/v1/mailboxes/:mailbox/picture",
+    tag: "Mailboxes",
+    summary: "Set a mailbox's picture",
+    description:
+      "The body is the image itself: PNG, JPEG or WebP, up to 1 MiB (`413` above that). It is stored and served as it is, so send a square one, without details in its metadata that should stay private. It replaces any earlier picture, and `Mailbox.picture` gets a new ID. For callers with `manage` on the mailbox, which everyone who can open it in the web inbox has, and for its admins; others get `404`.",
+    access: "manage",
+    body: {
+      contentType: "image/png",
+      description: "The image's bytes.",
+      alternatives: [{ contentType: "image/jpeg" }, { contentType: "image/webp" }],
+    },
+    response: { type: "Mailbox" },
+  },
+  {
+    method: "DELETE",
+    path: "/v1/mailboxes/:mailbox/picture",
+    tag: "Mailboxes",
+    summary: "Remove a mailbox's picture",
+    description: "The web inbox shows the colored initial again. Callers are the same as for setting it.",
+    access: "manage",
+  },
+  {
+    method: "GET",
+    path: "/v1/pictures/:picture",
+    tag: "Mailboxes",
+    summary: "Get a picture",
+    description:
+      "The image that `Mailbox.picture` or a message's `from_picture` names. `404` once it has been replaced or removed.",
+    access: "any",
+    response: { contentType: "image/*", description: "The image, as `image/png`, `image/jpeg` or `image/webp`." },
+  },
 
   // ---------------------------------------------------------------- addresses
   {

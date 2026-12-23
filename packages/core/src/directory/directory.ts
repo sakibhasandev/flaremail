@@ -41,9 +41,9 @@ export interface AddressRow {
 /** IN lists stay below D1's limit of 100 bound parameters per query. */
 const CHUNK = 90;
 
-function chunks<T>(items: T[]): T[][] {
+function chunks<T>(items: T[], size = CHUNK): T[][] {
   const out: T[][] = [];
-  for (let i = 0; i < items.length; i += CHUNK) out.push(items.slice(i, i + CHUNK));
+  for (let i = 0; i < items.length; i += size) out.push(items.slice(i, i + size));
   return out;
 }
 
@@ -180,6 +180,7 @@ function toMailbox(row: MailboxRow, addresses: string[]): Mailbox {
     daily_send_limit: row.daily_send_limit,
     addresses,
     ai: aiSettings(row.ai),
+    picture: row.picture,
     created_at: row.created_at,
   };
 }
@@ -203,6 +204,45 @@ export async function listMailboxes(db: Db, ids?: string[]): Promise<Mailbox[]> 
 
 export async function getMailbox(db: Db, id: string): Promise<MailboxRow | null> {
   return (await db.select().from(mailboxes).where(eq(mailboxes.id, id)).get()) ?? null;
+}
+
+/** The mailbox whose picture has this ID. */
+export async function getMailboxByPicture(db: Db, picture: string): Promise<MailboxRow | null> {
+  return (await db.select().from(mailboxes).where(eq(mailboxes.picture, picture)).get()) ?? null;
+}
+
+/**
+ * The mailboxes with a picture that `wanted` are the addresses of, by address (`name@domain`, in
+ * normal form). An address that delivers to several mailboxes is no one mailbox's, and is left out.
+ */
+export async function mailboxPictures(db: Db, wanted: string[]): Promise<Map<string, { mailbox_id: string; picture: string }>> {
+  const targets = new Map<string, { mailbox_id: string; picture: string | null }[]>();
+  // Each address takes two bound parameters.
+  for (const chunk of chunks(wanted, CHUNK / 2)) {
+    const rows = await db
+      .select({ local: addresses.local_part, domain: domains.name, mailbox_id: mailboxes.id, picture: mailboxes.picture })
+      .from(addresses)
+      .innerJoin(domains, eq(domains.id, addresses.domain_id))
+      .innerJoin(addressTargetsTable, eq(addressTargetsTable.address_id, addresses.id))
+      .innerJoin(mailboxes, eq(mailboxes.id, addressTargetsTable.mailbox_id))
+      .where(
+        or(
+          ...chunk.map((a) => {
+            const at = a.lastIndexOf("@");
+            return and(eq(addresses.local_part, a.slice(0, at)), eq(domains.name, a.slice(at + 1)));
+          }),
+        ),
+      );
+    for (const { local, domain, ...target } of rows) {
+      const address = `${local}@${domain}`;
+      targets.set(address, [...(targets.get(address) ?? []), target]);
+    }
+  }
+  const found = new Map<string, { mailbox_id: string; picture: string }>();
+  for (const [address, [only, ...others]] of targets) {
+    if (only?.picture && !others.length) found.set(address, { mailbox_id: only.mailbox_id, picture: only.picture });
+  }
+  return found;
 }
 
 export async function allMailboxIds(db: Db): Promise<string[]> {

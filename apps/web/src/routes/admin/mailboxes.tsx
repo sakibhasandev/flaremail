@@ -7,6 +7,7 @@ import { api } from "../../lib/api";
 import { addressesQuery, adminMailboxesQuery, domainsQuery, keys, mailboxDetailQuery, meQuery, useRefreshAdmin, usersQuery } from "../../lib/queries";
 import { formatBytes } from "../../lib/format";
 import { AiSwitches } from "../../components/AiFeatures";
+import { MailboxPicture } from "../../components/MailboxPicture";
 import {
   Avatar,
   Badge,
@@ -64,7 +65,7 @@ function Mailboxes() {
                 key={m.id}
                 onOpen={() => setEditing(m)}
                 openLabel={`Edit ${m.display_name}`}
-                leading={<Avatar name={m.display_name} />}
+                leading={<Avatar name={m.display_name} picture={m.picture} />}
                 title={
                   <>
                     {m.display_name}
@@ -266,6 +267,7 @@ function EditMailboxForm({ detail, domains, onClose }: { detail: MailboxDetail; 
         <Usage label="Messages" value={u.message_count.toLocaleString()} />
         <Usage label="Sent today" value={`${u.sends_today} of ${detail.daily_send_limit}`} />
       </div>
+      <MailboxPicture mailbox={detail} />
       <Field label="Name">
         <Input value={name} onChange={(e) => setName(e.target.value)} maxLength={200} />
       </Field>

@@ -29,6 +29,13 @@
       "when": 1797279559308,
       "tag": "0003_search_index",
       "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "6",
+      "when": 1797995833417,
+      "tag": "0004_mailbox_picture",
+      "breakpoints": true
     }
   ]
 }

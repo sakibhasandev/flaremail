@@ -139,7 +139,7 @@ function MessageHeader({
           <ShieldAlert className="size-5" />
         </span>
       ) : (
-        <Avatar name={displayName(m.from)} />
+        <Avatar name={displayName(m.from)} picture={m.from_picture} />
       )}
       <div className="min-w-0 flex-1">
         <div className="flex flex-wrap items-baseline gap-x-2">

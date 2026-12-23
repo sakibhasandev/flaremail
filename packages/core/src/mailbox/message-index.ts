@@ -6,13 +6,15 @@ import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import type { FolderUids, MessageChanges, MessageIndexEntry, Page } from "@flaremail/api";
 import { badRequest } from "../lib/errors";
 import { formatUidSet, parseUidSet } from "../lib/uidset";
+import { readAuthResults } from "../mail/auth-results";
+import { parseHeaderFields } from "../mail/mime";
 import type { Folders } from "./folders";
 import { decodeCursor, encodeCursor } from "./paging";
 import type { Removals } from "./removals";
 import { SUMMARY, toSummary, uidsIn, type MessageRow, type SummaryRow } from "./rows";
-import { messages, removed } from "./schema";
+import { folders, messages, removed } from "./schema";
 import type { MailboxStore } from "./store";
-import type { FetchOptions, FolderRef, StoredMessage } from "./types";
+import type { FetchOptions, FolderRef, SenderChecks, StoredMessage } from "./types";
 
 /** The most messages of one change that `changesSince` sends past its page; a larger change asks for a reload. */
 const MAX_CHANGE_GROUP = 10_000;
@@ -118,6 +120,17 @@ export class MessageIndex {
       references: JSON.parse(row.refs) as string[],
       ai: row.ai,
     };
+  }
+
+  /** What tells whether messages are from who they say: the role of each one's folder, and the results that `authServId` wrote on it. */
+  senderChecks(ids: string[], authServId: string): SenderChecks[] {
+    return this.db
+      .select({ id: messages.id, role: folders.role, header: messages.header })
+      .from(messages)
+      .innerJoin(folders, eq(folders.id, messages.folder_id))
+      .where(sql`${messages.id} IN (SELECT value FROM json_each(${JSON.stringify(ids)}))`)
+      .all()
+      .map(({ id, role, header }) => ({ id, role, results: readAuthResults(parseHeaderFields(header), authServId) }));
   }
 
   changesSince(since: number, limit = 500): MessageChanges {

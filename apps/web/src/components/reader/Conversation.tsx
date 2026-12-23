@@ -179,7 +179,7 @@ function ThreadItem({
         fade && "animate-fade-in",
       )}
     >
-      <Avatar name={displayName(summary.from)} />
+      <Avatar name={displayName(summary.from)} picture={summary.from_picture} />
       <span className="min-w-0 flex-1">
         <span className="flex items-baseline gap-2">
           <span className="truncate text-sm font-semibold"><Marked text={displayName(summary.from)} part="sender" /></span>

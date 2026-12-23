@@ -1,20 +1,32 @@
 import { useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
+import type { Mailbox } from "@flaremail/api";
 import { ShieldAlert } from "./icons";
 import { imagePreference, keepMailPreference, showImagesByDefault, trustedImageSenders } from "../lib/prefs";
 import { forgetMail, openMailCache } from "../lib/persist";
 import { DensityOptions, ThemeOptions } from "./DisplaySettings";
+import { MailboxPicture } from "./MailboxPicture";
 import { Button, Card, CheckboxControl, PageHeader, Section } from "./ui";
 
-/** Display settings, kept in this browser. */
-export function GeneralSettings() {
+/** The mailbox's picture, for someone who has one, and display settings, kept in this browser. */
+export function GeneralSettings({ mailbox }: { mailbox?: Mailbox }) {
   const [always, setAlways] = useState(showImagesByDefault);
   const [trusted, setTrusted] = useState(() => trustedImageSenders.list().length);
   const [keep, setKeep] = useState(keepMailPreference.on);
   const qc = useQueryClient();
   return (
     <>
-      <PageHeader title="General" description="These settings are kept in this browser. Other browsers and mail apps keep their own." />
+      <PageHeader
+        title="General"
+        description={`${mailbox ? "Apart from the picture, these" : "These"} settings are kept in this browser. Other browsers and mail apps keep their own.`}
+      />
+      {mailbox && (
+        <Section title="Picture" description="Shown in place of the colored initial.">
+          <Card className="p-5">
+            <MailboxPicture mailbox={mailbox} />
+          </Card>
+        </Section>
+      )}
       <Section title="Theme" description="Light, dark, or a photo, gradient or color behind the inbox. Backgrounds show on wide screens.">
         <Card className="p-5">
           <ThemeOptions grouped className="grid-cols-3 sm:grid-cols-5 lg:grid-cols-6" />

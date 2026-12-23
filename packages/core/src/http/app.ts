@@ -38,6 +38,7 @@ import { messageRoutes } from "./routes/messages";
 import { sendingRoutes } from "./routes/sending";
 import { userRoutes } from "./routes/users";
 import { onboardingRoutes } from "./routes/onboarding";
+import { pictureRoutes } from "./routes/pictures";
 import { proxyRoutes } from "./routes/proxy";
 import { updateRoutes } from "./routes/updates";
 import { installCountRoutes } from "./routes/install-count";
@@ -310,6 +311,7 @@ export function createApp<E extends Env>(platformRoutes: Hono<E>): Hono<HonoEnv>
   app.route("/v1", accountRoutes);
   app.route("/v1", domainRoutes);
   app.route("/v1", mailboxRoutes);
+  app.route("/v1", pictureRoutes);
   app.route("/v1", addressRoutes);
   app.route("/v1", userRoutes);
   app.route("/v1", credentialRoutes);

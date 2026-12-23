@@ -7,7 +7,7 @@ import { Link, useRouterState } from "@tanstack/react-router";
 import { useQuery, useSuspenseQuery } from "@tanstack/react-query";
 import { Popover } from "@base-ui/react/popover";
 import type { Mailbox } from "@flaremail/api";
-import { ChevronDown, LogOut, Moon, Plus, Settings, X } from "./icons";
+import { Camera, ChevronDown, LogOut, Moon, Plus, Settings, X } from "./icons";
 import { foldersQuery, meQuery } from "../lib/queries";
 import { mailboxListPreference } from "../lib/prefs";
 import { signOut } from "../lib/persist";
@@ -45,7 +45,7 @@ export function AccountPanel() {
 
   return (
     <Popover.Root open={open} onOpenChange={setOpen}>
-      <AccountButton name={name} address={current?.addresses[0]} open={open} />
+      <AccountButton name={name} picture={current?.picture} address={current?.addresses[0]} open={open} />
       <Popover.Portal>
         <Popover.Positioner side="bottom" align="end" sideOffset={6} collisionPadding={8} className="z-50">
           <Popover.Popup
@@ -66,7 +66,7 @@ export function AccountPanel() {
 
             <div className="mt-1 flex flex-col overflow-hidden rounded-3xl">
               <div className={cx(card, "flex items-center gap-4 py-4 pr-3 pl-5")}>
-                <Avatar name={name} size="lg" />
+                {current ? <ChangePicture mailbox={current} onPick={close} /> : <Avatar name={name} size="lg" />}
                 <MailboxSummary name={name} mailbox={current} />
                 {others.length > 0 && <MailboxListToggle open={listOpen} onToggle={toggleList} />}
               </div>
@@ -117,7 +117,17 @@ export function AccountPanel() {
 }
 
 /** The avatar in the top bar that opens the panel, with the mailbox's name and address on hover. */
-function AccountButton({ name, address, open }: { name: string; address: string | undefined; open: boolean }) {
+function AccountButton({
+  name,
+  picture,
+  address,
+  open,
+}: {
+  name: string;
+  picture: Mailbox["picture"] | undefined;
+  address: string | undefined;
+  open: boolean;
+}) {
   return (
     <Tip
       disabled={open}
@@ -132,8 +142,28 @@ function AccountButton({ name, address, open }: { name: string; address: string 
         aria-label={`Account: ${address ? `${name}, ${address}` : name}`}
         className="ml-1 grid size-10 place-items-center rounded-full transition-[background-color,scale] duration-150 ease-smooth hover:bg-hover active:scale-95 data-popup-open:bg-hover"
       >
-        <Avatar name={name} size="sm" />
+        <Avatar name={name} picture={picture} size="sm" />
       </Popover.Trigger>
+    </Tip>
+  );
+}
+
+/** The open mailbox's picture, with Gmail's camera on it: a click goes to where it is changed. */
+function ChangePicture({ mailbox, onPick }: { mailbox: Mailbox; onPick: () => void }) {
+  return (
+    <Tip label="Change picture">
+      <Link
+        to="/$mailboxId/settings/general"
+        params={{ mailboxId: mailbox.id }}
+        onClick={onPick}
+        aria-label="Change picture"
+        className="relative shrink-0 rounded-full transition-[scale] duration-150 ease-smooth active:scale-95"
+      >
+        <Avatar name={mailbox.display_name} picture={mailbox.picture} size="lg" />
+        <span aria-hidden className="absolute -right-1 -bottom-1 grid size-6 place-items-center rounded-full border border-line bg-surface text-muted shadow-sm">
+          <Camera className="size-3.5" />
+        </span>
+      </Link>
     </Tip>
   );
 }
@@ -191,7 +221,7 @@ function OtherMailboxes({ mailboxes, open, onPick }: { mailboxes: Mailbox[]; ope
           onClick={onPick}
           className={cx(row, "mt-0.5 py-2.5")}
         >
-          <Avatar name={m.display_name} size="sm" />
+          <Avatar name={m.display_name} picture={m.picture} size="sm" />
           <span className="min-w-0 flex-1">
             <span className="block truncate font-medium">{m.display_name}</span>
             {m.addresses[0] && <span className="block truncate text-xs text-muted">{m.addresses[0]}</span>}

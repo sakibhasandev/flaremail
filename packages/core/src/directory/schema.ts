@@ -4,7 +4,7 @@
 // apps/worker/migrations/directory after a change here.
 
 import { sql } from "drizzle-orm";
-import { check, index, integer, primaryKey, sqliteTable, text, unique, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
+import { check, index, integer, primaryKey, sqliteTable, text, unique, uniqueIndex, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import type {
   ApiKeyKind,
   DomainSetupStep,
@@ -54,9 +54,11 @@ export const mailboxes = sqliteTable(
      * on the mailbox gets a new one, and turning it off deletes it.
      */
     search_index: text(),
+    /** Its picture's ID, which names the image in the file store (pictures.ts). Each new picture gets a new one. */
+    picture: text(),
     created_at: integer().notNull(),
   },
-  (t) => [check("mailboxes_status", oneOf(t.status, MAILBOX_STATUSES))],
+  (t) => [check("mailboxes_status", oneOf(t.status, MAILBOX_STATUSES)), uniqueIndex("mailboxes_picture").on(t.picture)],
 );
 
 export const domains = sqliteTable(

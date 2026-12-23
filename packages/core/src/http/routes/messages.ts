@@ -28,7 +28,8 @@ import { deleteUnreferenced, indexMessage, putRaw } from "../../mail/ingest";
 import { parseHeaderFields, type HeaderField } from "../../mail/mime";
 import { sendFields } from "../../mail/send";
 import { findUnsubscribe, parseMailto, postOneClick } from "../../mail/unsubscribe";
-import type { MessageFilter } from "../../mailbox/types";
+import type { MessageFilter, StoredMessage } from "../../mailbox/types";
+import { senderPictures } from "../../pictures";
 import { intParam, optionalInt, readJson, requireString, type Ctx, type HonoEnv } from "../util";
 import { batchOptions, folderRef, openMailbox, readRaw } from "./mailbox-request";
 
@@ -69,7 +70,11 @@ messageRoutes.get("/mailboxes/:mailbox/messages", async (c) => {
       }),
     );
   }
-  if (q.thread !== undefined) return c.json(await stub.listMessages({ thread: requireString(q.thread, "thread", 64) }));
+  if (q.thread !== undefined) {
+    const page = await stub.listMessages({ thread: requireString(q.thread, "thread", 64) });
+    const pictures = await senderPictures(c.env, mailbox.id, page.items);
+    return c.json({ ...page, items: page.items.map((m) => ({ ...m, from_picture: pictures.get(m.id) })) });
+  }
   return c.json(
     await stub.listMessages({
       folder: q.folder === "all" ? "all" : q.folder ? folderRef(q.folder) : "inbox",
@@ -171,16 +176,25 @@ async function messageOr404(c: Ctx) {
   return entry;
 }
 
+/** A stored message's text, attachments and headers, decoded. */
+async function readContent(env: Platform, entry: Pick<StoredMessage, "r2_key">) {
+  const obj = await env.files.get(entry.r2_key);
+  if (!obj) throw notFound("Message content");
+  return parseContent(await obj.arrayBuffer());
+}
+
 messageRoutes.get("/mailboxes/:mailbox/messages/:id", async (c) => {
   const entry = await messageOr404(c);
-  const obj = await c.env.files.get(entry.r2_key);
-  if (!obj) throw notFound("Message content");
-  const content = await parseContent(await obj.arrayBuffer());
+  const [content, pictures] = await Promise.all([
+    readContent(c.env, entry),
+    senderPictures(c.env, c.req.param("mailbox"), [entry]),
+  ]);
   const { header: _h, structure: _s, envelope: _e, r2_key: _k, references, ai, ...summary } = entry;
   const fields = parseHeaderFields(entry.header ?? "");
   const auth = readAuthResults(fields, c.env.inbound.authServId);
   const detail: MessageDetail = {
     ...summary,
+    from_picture: pictures.get(entry.id),
     headers: content.headers,
     reply_to: content.replyTo,
     bcc: content.bcc,
@@ -244,9 +258,7 @@ messageRoutes.post("/mailboxes/:mailbox/messages/:id/unsubscribe", async (c) => 
   const { mailbox, stub } = await openMailbox(c, "send");
   const entry = await stub.getMessage(c.req.param("id")!);
   if (!entry) throw notFound("Message");
-  const obj = await c.env.files.get(entry.r2_key);
-  if (!obj) throw notFound("Message content");
-  const content = await parseContent(await obj.arrayBuffer());
+  const content = await readContent(c.env, entry);
   const info = unsubscribeInfo(parseHeaderFields(entry.header ?? ""), content.html, content.text);
   if (!info) throw new ApiError(409, "conflict", "This message gives no way to unsubscribe.");
 
@@ -330,9 +342,7 @@ const INLINE_SAFE = new Set(["image/png", "image/jpeg", "image/gif", "image/webp
 messageRoutes.get("/mailboxes/:mailbox/messages/:id/attachments/:n", async (c) => {
   const entry = await messageOr404(c);
   const n = intParam(c.req.param("n"), "n");
-  const obj = await c.env.files.get(entry.r2_key);
-  if (!obj) throw notFound("Message content");
-  const content = await parseContent(await obj.arrayBuffer());
+  const content = await readContent(c.env, entry);
   const att = content.email.attachments[n];
   const info = content.attachments[n];
   if (!att || !info) throw notFound("Attachment");
