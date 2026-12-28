@@ -41,6 +41,7 @@ import { CATEGORIES, MAX_CONTACTS, type Category } from "@flaremail/api";
 import { api, ApiError } from "./api";
 import { STARRED } from "./format";
 import { setDeploymentDefaults, type InboxType } from "./display";
+import { leaveIfSomeoneElse } from "./persist";
 
 export const keys = {
   me: ["me"] as const,
@@ -71,6 +72,8 @@ export const meQuery = queryOptions({
   queryKey: keys.me,
   queryFn: async () => {
     const me = await api<Me>("/v1/me");
+    // Someone else signed in since this page was served: it loads again, and their answer is not shown in the meantime.
+    if (leaveIfSomeoneElse(me)) throw new Error("Someone else signed in. Loading the inbox again.");
     setDeploymentDefaults(me.defaults);
     return me;
   },

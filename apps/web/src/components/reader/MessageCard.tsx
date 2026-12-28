@@ -42,7 +42,7 @@ export function MessageCard({
   const images = useMessageImages(mailboxId, sender, inJunk, suspect, authFailed);
   const { spamHold, heldBack } = images;
   const cidUrl = useMemo(() => cidResolver(base, m.attachments), [base, m.attachments]);
-  // Inline images the HTML already shows are not listed again as attachments.
+  // Inline images the HTML already shows are not listed again as attachments. One it only links to is.
   const shown = useMemo(() => shownCids(m.html ?? ""), [m.html]);
   const listed = m.attachments.filter((a) => !(a.content_id && shown.has(a.content_id.toLowerCase())));
 

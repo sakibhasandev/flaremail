@@ -18,7 +18,7 @@ export const ACCOUNT_ROUTES: readonly RouteDoc[] = [
     tag: "Account",
     summary: "Exchange an app password for a proxy token",
     description:
-      "API hostname only. Exchanges an address and an app password for a proxy token (`fmp_…`) that opens that one mailbox for 10 minutes. This is how the mail proxy signs mail apps in. Failed attempts are throttled: `429` after 10 failures for one address from one client, 30 from one client, or 100 for one address, in 15 minutes.",
+      "API hostname only. Exchanges an address and an app password for a proxy token (`fmp_…`) that opens that one mailbox for 10 minutes. This is how the mail proxy signs mail apps in. Failed attempts are throttled: `429` after 10 failures for one address from one client or 30 from one client, in 15 minutes. After 100 failures for one address, further wrong passwords get `429` too, but the right one still signs in.",
     access: "none",
     body: { type: "SessionRequest" },
     response: { type: "SessionResponse" },

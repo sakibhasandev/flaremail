@@ -159,6 +159,11 @@ export function credentialPermissions(auth: AuthContext): Permission[] {
   return ["read", "send", "manage"];
 }
 
+/** Whether the credential may read mail. Every credential but an API key without `read` may. */
+export function readsMail(auth: AuthContext): boolean {
+  return auth.kind !== "api_key" || auth.permissions.has("read");
+}
+
 /** The API key permission each mailbox operation needs. */
 const NEED_PERMISSION: Record<MailboxNeed, Permission> = { read: "read", send: "send", write: "manage" };
 

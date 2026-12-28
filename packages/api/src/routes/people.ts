@@ -18,7 +18,7 @@ export const PEOPLE_ROUTES: readonly RouteDoc[] = [
     tag: "Users",
     summary: "Add a person",
     description:
-      "They sign in to the web inbox with `email`. `role` is `owner`, `domain_admin` or `member`; `mailbox_ids` are the mailboxes they can open, and `domain_ids` the domains a `domain_admin` administers. `409` when they are already a user. When setup created the Access application, its policy is updated too.",
+      "They sign in to the web inbox with `email`. `role` is `owner`, `domain_admin` or `member`; `mailbox_ids` are the mailboxes they can open, and `domain_ids` the domains a `domain_admin` administers, by ID or name. `409` when they are already a user. When setup created the Access application, its policy is updated too.",
     access: "owner",
     body: { type: "CreateUserRequest" },
     response: { type: "User", status: 201 },
@@ -29,7 +29,7 @@ export const PEOPLE_ROUTES: readonly RouteDoc[] = [
     tag: "Users",
     summary: "Update a person",
     description:
-      "Changes their role, mailboxes or domains; each list given replaces the old one. `409` when it would leave the deployment without an owner.",
+      "Changes their role, mailboxes or domains; each list given replaces the old one. Someone who stops being a `domain_admin` loses their domains. `409` when it would leave the deployment without an owner.",
     access: "owner",
     body: { type: "UpdateUserRequest" },
     response: { type: "User" },

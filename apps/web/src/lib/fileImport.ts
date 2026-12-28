@@ -10,6 +10,7 @@ import { MAX_MESSAGE_BYTES, type ImportMessageResult } from "@flaremail/api";
 import { ApiError, api } from "./api";
 import { mbPath } from "./queries";
 import { looksLikeMbox, readMbox, type MboxItem } from "./mbox";
+import { IMPORT_PLACE_PREFIX } from "./prefs";
 
 export interface FileImportProgress {
   /** The file being read, and its place in the list. */
@@ -35,7 +36,7 @@ const PARALLEL = 4;
 const RETRIES = 3;
 
 function resumeKey(mailboxId: string, file: File): string {
-  return `flaremail.import.${mailboxId}.${file.name}.${file.size}.${file.lastModified}`;
+  return `${IMPORT_PLACE_PREFIX}${mailboxId}.${file.name}.${file.size}.${file.lastModified}`;
 }
 
 /** How many of a file's first messages an earlier import got through; 0 when the browser keeps no storage. */

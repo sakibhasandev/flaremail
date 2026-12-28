@@ -11,7 +11,7 @@ import { MAX_MESSAGE_BYTES, type ImportJob } from "@flaremail/api";
 import { formatUidSet } from "../lib/uidset";
 import { indexMessage } from "../mail/ingest";
 import type { ImportCandidate, ImportItem, ImportItemResult } from "../mailbox/types";
-import type { FetchedMessage, ImapClient, ServerAddress } from "./imap";
+import { ImapError, type FetchedMessage, type ImapClient, type ServerAddress } from "./imap";
 import {
   decodeGmailLabels,
   describeTarget,
@@ -35,6 +35,8 @@ interface SourceFolder extends PlannedFolder {
   total: number;
   done: number;
   finished: boolean;
+  /** What the server said when it refused to open the folder, which is then left out. */
+  error?: string;
 }
 
 export interface ImportState {
@@ -48,6 +50,8 @@ export interface ImportState {
   crashes: number;
   /** Set while a run is in progress, so the next run can tell that one never finished. */
   running_since: number | null;
+  /** Waits in a row for the provider's limit to pass, with nothing copied between them. Absent in a state saved before this was counted. */
+  limit_waits?: number;
 }
 
 export interface RunDeps {
@@ -120,6 +124,7 @@ export function summarize(state: ImportState): void {
     target: describeTarget(f.target),
     total: f.total,
     done: f.done,
+    ...(f.error !== undefined && { error: f.error }),
   }));
   state.job.total = folders.reduce((n, f) => n + f.total, 0);
 }
@@ -136,6 +141,24 @@ function newEntry(state: ImportState, folder: SourceFolder, meta: FetchedMessage
     download: true,
     outcome: null,
   };
+}
+
+/**
+ * How much of the account an import has dealt with: messages handled and folders finished. It
+ * only grows, so a run that ends higher than it began got somewhere, however it ended.
+ */
+export function progressOf(state: ImportState): number {
+  const { imported, duplicates, skipped } = state.job;
+  return imported + duplicates + skipped + (state.folders ?? []).filter((f) => f.finished).length;
+}
+
+/**
+ * Whether the server answered a command about one folder with a plain refusal (`NO` or `BAD`):
+ * a shared folder the account may not read, or one deleted since it was listed. A limit, a
+ * refused sign-in and a lost connection are about the whole account, and are not this.
+ */
+function folderRefused(err: unknown): err is ImapError {
+  return err instanceof ImapError && err.kind === "protocol";
 }
 
 /** Messages to download together, with how many of them to download and their size. */
@@ -212,7 +235,20 @@ class ImportRun {
   /** Imports a folder from where it stopped. False when the budget ran out first. */
   async importFolder(folder: SourceFolder): Promise<boolean> {
     const { client } = this.deps;
-    const status = await client.examine(folder.name);
+    let status: Awaited<ReturnType<ImapClient["examine"]>>;
+    try {
+      status = await client.examine(folder.name);
+    } catch (err) {
+      if (!folderRefused(err)) throw err;
+      // One folder the server will not open must not keep the rest of the account from being
+      // imported. It is left out, and the job says so beside the folder.
+      console.warn("import: leaving out a folder the server would not open", folder.display, err.message);
+      folder.error = err.message;
+      folder.finished = true;
+      folder.total = folder.done;
+      await this.deps.save(this.state);
+      return true;
+    }
     if (folder.uid_validity !== null && status.uid_validity !== folder.uid_validity) {
       // The server renumbered the folder. Start it again; mail already
       // imported is recognized by its Message-ID.
@@ -245,7 +281,18 @@ class ImportRun {
     let group = newGroup();
     for (let k = 0; k < entries.length; k++) {
       const e = entries[k]!;
-      this.passOver(folder, e, existing[k]);
+      if (this.passOver(folder, e, existing[k])) {
+        // Saved before anything else is downloaded. Were the next message to stop the run too,
+        // the position would otherwise still be before this one, and every later run would
+        // skip this one again and stop at the next, for ever.
+        if (group.entries.length) await this.flush(folder, group.entries);
+        group = newGroup();
+        this.count(folder, e);
+        // The next message gets its own tries before it is skipped.
+        this.state.crashes = 0;
+        await this.deps.save(this.state);
+        continue;
+      }
       if (!e.download && group.entries.length === 0) {
         this.count(folder, e);
         continue;
@@ -271,17 +318,25 @@ class ImportRun {
     return group.downloads >= this.deps.groupSize || group.bytes >= GROUP_BYTES;
   }
 
-  /** Marks a message not to download: one the mailbox has, one too large, or the one to skip. */
-  private passOver(folder: SourceFolder, e: Entry, exists: boolean | undefined): void {
+  /**
+   * Marks a message not to download: one the mailbox has, one too large, or the one to skip.
+   * True for the one to skip: the first message that earlier runs would have downloaded.
+   */
+  private passOver(folder: SourceFolder, e: Entry, exists: boolean | undefined): boolean {
     if (exists) {
       e.download = false;
       e.outcome = "duplicate";
-    } else if ((e.meta.size ?? 0) > MAX_MESSAGE_BYTES || this.skipNext) {
-      e.download = false;
-      e.outcome = "skipped";
-      if (this.skipNext) console.warn("import: skipping a message that stopped earlier runs", folder.display, e.meta.uid);
-      this.skipNext = false;
+      return false;
     }
+    const tooLarge = (e.meta.size ?? 0) > MAX_MESSAGE_BYTES;
+    if (!tooLarge && !this.skipNext) return false;
+    e.download = false;
+    e.outcome = "skipped";
+    // A message too large was never downloaded, so it is not the one that stopped the runs.
+    if (tooLarge) return false;
+    console.warn("import: skipping a message that stopped earlier runs", folder.display, e.meta.uid);
+    this.skipNext = false;
+    return true;
   }
 
   /** Counts a message as handled, and moves the folder's position past it. */
@@ -410,7 +465,12 @@ async function listFolders(state: ImportState, deps: RunDeps): Promise<SourceFol
   const folders: SourceFolder[] = [];
   state.folders = folders;
   for (const p of planned) {
-    folders.push({ ...p, uid_validity: null, last_uid: 0, total: await client.messageCount(p.name), done: 0, finished: false });
+    // A folder the server will not count is still tried: opening it is what decides (importFolder).
+    const total = await client.messageCount(p.name).catch((err) => {
+      if (!folderRefused(err)) throw err;
+      return 0;
+    });
+    folders.push({ ...p, uid_validity: null, last_uid: 0, total, done: 0, finished: false });
   }
   await deps.save(state);
   return folders;

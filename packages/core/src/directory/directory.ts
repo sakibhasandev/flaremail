@@ -1,7 +1,7 @@
 // The directory in D1: domains, addresses, mailboxes, users and credentials.
 
-import { and, asc, desc, eq, inArray, lt, notInArray, or, sql, type SQL } from "drizzle-orm";
-import type { AnySQLiteColumn } from "drizzle-orm/sqlite-core";
+import { and, asc, desc, eq, exists, inArray, lt, ne, notInArray, or, sql, type SQL } from "drizzle-orm";
+import { alias, type AnySQLiteColumn } from "drizzle-orm/sqlite-core";
 import type { Address, ApiKey, AppPassword, ConnectedAgent, Domain, Mailbox, User, Webhook, WebhookEventType } from "@flaremail/api";
 import { aiSettings } from "../ai/settings";
 import type { Db } from "../platform";
@@ -501,8 +501,29 @@ export async function firstOwner(db: Db): Promise<UserRow | null> {
   return (await db.select().from(users).where(eq(users.role, "owner")).orderBy(asc(users.created_at)).limit(1).get()) ?? null;
 }
 
-export async function ownerCount(db: Db): Promise<number> {
-  return db.$count(users, eq(users.role, "owner"));
+/**
+ * Matches a user whom a change may stop being an owner: one who is not an owner, or not the
+ * only one. Part of the statement that makes the change, so that two owners who demote or
+ * remove each other at the same moment cannot both succeed, as a count read beforehand let them.
+ */
+function notTheLastOwner(db: Db, userId: string): SQL | undefined {
+  const other = alias(users, "other");
+  const anotherOwner = db
+    .select({ one: sql`1` })
+    .from(other)
+    .where(and(eq(other.role, "owner"), ne(other.id, userId)));
+  return and(eq(users.id, userId), or(ne(users.role, "owner"), exists(anotherOwner)));
+}
+
+/** Sets a user's role. False when that would leave the deployment without an owner, and nothing changed. */
+export async function setUserRole(db: Db, userId: string, role: UserRow["role"]): Promise<boolean> {
+  const where = role === "owner" ? eq(users.id, userId) : notTheLastOwner(db, userId);
+  return (await db.update(users).set({ role }).where(where).returning({ id: users.id })).length > 0;
+}
+
+/** Deletes a user. False when that would leave the deployment without an owner, and nothing changed. */
+export async function deleteUser(db: Db, userId: string): Promise<boolean> {
+  return (await db.delete(users).where(notTheLastOwner(db, userId)).returning({ id: users.id })).length > 0;
 }
 
 export async function userMailboxIds(db: Db, userId: string): Promise<string[]> {
@@ -743,13 +764,13 @@ export async function matchingWebhooks(
 // ---------------------------------------------------------------- login throttling
 
 /**
- * Whether any key has reached its limit of failures in the current window. Checked before a
- * login is tried, and failures are recorded after, so a burst of attempts can pass a limit by as
- * many as arrive at once. In exchange a login that works costs one read and no writes, and logins
+ * The keys that have reached their limit of failures in the current window. Read before a login
+ * is tried, and failures are recorded after, so a burst of attempts can pass a limit by as many
+ * as arrive at once. In exchange a login that works costs one read and no writes, and logins
  * that work at the same moment never refuse one another.
  */
-export async function isThrottled(db: Db, limits: [key: string, max: number][], windowMs: number): Promise<boolean> {
-  if (limits.length === 0) return false;
+export async function throttledKeys(db: Db, limits: [key: string, max: number][], windowMs: number): Promise<Set<string>> {
+  if (limits.length === 0) return new Set();
   const now = Date.now();
   const rows = await db
     .select()
@@ -760,10 +781,11 @@ export async function isThrottled(db: Db, limits: [key: string, max: number][], 
         limits.map(([k]) => k),
       ),
     );
-  return limits.some(([key, max]) => {
+  const reached = limits.filter(([key, max]) => {
     const r = rows.find((x) => x.key === key);
     return r !== undefined && now - r.window_start < windowMs && r.count >= max;
   });
+  return new Set(reached.map(([key]) => key));
 }
 
 /** Counts a failure against each key, each with one statement that adds to the count in place. */

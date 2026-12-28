@@ -32,9 +32,23 @@ function MailLayout() {
   useEffect(() => {
     if (location.pathname !== composePath) previous.current = location.href;
   }, [location, composePath]);
+  /** The window open now, for `launch`, which is made once and called later. */
+  const composeRef = useRef(compose);
+  composeRef.current = compose;
+  // Each save gives a draft a new ID, so the draft a window holds is soon not the one it was
+  // opened with, or it was opened to write a reply and has a draft all the same. This is that
+  // window and its draft's ID now, by which the Drafts list names it.
+  const openDraft = useRef<{ of: object; id: string } | null>(null);
+  // Goes up when what the window holds is opened again: the window is there already.
+  const [raised, setRaised] = useState(0);
   const launch = useCallback((search: ComposeSearch) => {
-    // Opening the same again keeps the window as it is.
-    setCompose((c) => (c?.mailboxId === mailboxId && JSON.stringify(c.search) === JSON.stringify(search) ? c : { mailboxId, search }));
+    const open = composeRef.current?.mailboxId === mailboxId ? composeRef.current : null;
+    const sameSearch = open !== null && JSON.stringify(open.search) === JSON.stringify(search);
+    const sameDraft = open !== null && search.draft !== undefined && openDraft.current?.of === open && openDraft.current.id === search.draft;
+    // Opening the same again keeps the window, with what is typed in it. Opened anew, it would
+    // save its draft as it closed, replacing the very draft the new window was about to read.
+    if (sameSearch || sameDraft) setRaised((n) => n + 1);
+    else setCompose({ mailboxId, search });
     const prefix = `/${encodeURIComponent(mailboxId)}/`;
     router.history.replace(previous.current?.startsWith(prefix) ? previous.current : prefix + "inbox");
   }, [mailboxId, router]);
@@ -59,6 +73,11 @@ function MailLayout() {
           search={compose.search}
           // Closes only this window: a send that finishes after another has opened leaves that one be.
           leave={() => setCompose((c) => (c === compose ? null : c))}
+          // Only while this window is the one open: a draft saved after its window closed is not in one.
+          onDraftId={(id) => {
+            if (composeRef.current === compose) openDraft.current = { of: compose, id };
+          }}
+          raised={raised}
         />
       )}
     </Shell>

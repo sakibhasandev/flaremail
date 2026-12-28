@@ -27,11 +27,16 @@ export interface DetailsSource {
 const PATTERN_TEXT = 20_000;
 
 /**
- * How much of the subject anything here reads. Real subjects are far shorter, and the
- * code patterns take time that grows with the square of a line's length, so a sender
- * could otherwise spend seconds of CPU on one message with a very long subject.
+ * How much of the subject anything here reads. Real subjects are far shorter, and the model
+ * is shown the subject whole.
  */
 const SUBJECT_TEXT = 1000;
+
+// The patterns run as a message arrives, before it is stored, on text its sender wrote. Each
+// is written to take time in proportion to the text, however long a line is: what they
+// repeat has a limit, and what is looked for around a phrase or label is looked for in a
+// stretch of fixed length. A sender could otherwise spend a minute of CPU on one message
+// whose body is a single long line, and the delivery would fail.
 
 /** The subject, then each line of the body's start, without the white space around them. */
 function lines(source: DetailsSource): string[] {
@@ -63,10 +68,11 @@ const NOT_SIGN_IN = /\b(?:promo(?:tional)?|discount|coupon|voucher|gift|referral
 /**
  * A code as it is usually written: 4 to 8 digits, perhaps in two groups, or 4 to 10
  * capitals and digits with at least one of each, perhaps in two groups. Not part of a
- * longer word or number, an amount, a time or a date.
+ * longer word or number, an amount, a time or a date. The digit and the capital are looked
+ * for no further than the code can reach, not to the end of a run of capitals.
  */
 const CODE_TOKEN =
-  /(?<![\p{L}\p{N}$€£¥₹৳#.,:/])(?:\d{3,4}[ -]\d{3,4}|\d{4,8}|(?=[A-Z0-9-]*\d)(?=[A-Z0-9-]*[A-Z])[A-Z0-9]{3,5}-[A-Z0-9]{3,5}|(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{4,10})(?![\p{L}\p{N}%]|[.,:/]\d)/gu;
+  /(?<![\p{L}\p{N}$€£¥₹৳#.,:/])(?:\d{3,4}[ -]\d{3,4}|\d{4,8}|(?=[A-Z0-9-]{0,10}\d)(?=[A-Z0-9-]{0,10}[A-Z])[A-Z0-9]{3,5}-[A-Z0-9]{3,5}|(?=[A-Z0-9]{0,9}\d)(?=[A-Z0-9]{0,9}[A-Z])[A-Z0-9]{4,10})(?![\p{L}\p{N}%]|[.,:/]\d)/gu;
 
 const HAS_CODE_TOKEN = new RegExp(CODE_TOKEN.source, "u");
 
@@ -76,6 +82,12 @@ const CODE_LINE = /^(?:\d(?: ?\d){3,7}|[A-Z0-9]{3,5}-[A-Z0-9]{3,5}|[A-Z0-9]{4,10
 /** How far from its phrase a code is looked for on the same line. */
 const CODE_BEFORE = 40;
 const CODE_AFTER = 60;
+/** More than the longest code, so that one at either end of that stretch is read with what is next to it. */
+const CODE_MARGIN = 24;
+/** How far before a phrase the word that says what kind of code it is can be. */
+const KIND_BEFORE = 48;
+/** The most phrases tried in one message. A real one has a few. */
+const MAX_PHRASES = 200;
 
 /**
  * What may not come between words and the value they introduce: another long number, or
@@ -97,7 +109,12 @@ function isCode(value: string): boolean {
  * The code nearest a phrase on one line, with nothing like another number between
  * them: the first after it, or else the last before it.
  */
-function codeNear(line: string, start: number, end: number): string | null {
+function codeNear(whole: string, phraseStart: number, phraseEnd: number): string | null {
+  // Only the stretch around the phrase is read, so a line's length does not count once for each of its phrases.
+  const from = Math.max(0, phraseStart - CODE_BEFORE - CODE_MARGIN);
+  const line = whole.slice(from, phraseEnd + CODE_AFTER + CODE_MARGIN);
+  const start = phraseStart - from;
+  const end = phraseEnd - from;
   let before: string | null = null;
   for (const m of line.matchAll(CODE_TOKEN)) {
     const at = m.index;
@@ -123,10 +140,12 @@ function codeForPhrase(all: string[], i: number, start: number, end: number): st
 /** A one-time code for signing in or confirming something, from patterns, or null. */
 export function findCode(source: DetailsSource): string | null {
   const all = lines(source);
+  let tried = 0;
   for (let i = 0; i < all.length; i++) {
     const line = all[i]!;
     for (const phrase of line.matchAll(CODE_PHRASE)) {
-      if (NOT_SIGN_IN.test(line.slice(0, phrase.index))) continue;
+      if (++tried > MAX_PHRASES) return null;
+      if (NOT_SIGN_IN.test(line.slice(Math.max(0, phrase.index - KIND_BEFORE), phrase.index))) continue;
       const code = codeForPhrase(all, i, phrase.index, phrase.index + phrase[0].length);
       if (code !== null) return code;
     }
@@ -147,6 +166,10 @@ const TRACKING_TOKEN_ONE = new RegExp(TRACKING_TOKEN.source, "u");
 
 /** How far after its label a tracking number is looked for on the same line. */
 const TRACKING_AFTER = 80;
+/** The longest line that can be a tracking number alone: 35 characters, spaced out, after a `#` or a colon. */
+const TRACKING_LINE = 80;
+/** The most labels tried in one message. */
+const MAX_LABELS = 200;
 
 /** Words a message about a parcel uses, in English and a few other languages. */
 const SHIPPING = /\b(?:ship(?:ped|ping|ment)|deliver(?:y|ed)|parcel|package|track(?:ing)?|dispatched|courier|versand|sendung|paket|envío|envio|colis|livraison|spedizione|pacco)/i;
@@ -201,14 +224,17 @@ function trackingForLabel(all: string[], i: number, end: number): string | null 
     if (isTrackingNumber(n)) return n;
   }
   // A number shown on its own, under its label.
-  const alone = /^[#:\s]*([0-9A-Z][0-9A-Z ]*[0-9A-Z])$/.exec(all[i + 1] ?? "")?.[1]?.replace(/ /g, "");
+  const next = all[i + 1] ?? "";
+  const alone = next.length > TRACKING_LINE ? null : /^[#:\s]*([0-9A-Z][0-9A-Z ]*[0-9A-Z])$/.exec(next)?.[1]?.replace(/ /g, "");
   return alone && isTrackingNumber(alone) ? alone : null;
 }
 
 /** A tracking number introduced as one, on the first line with a label that introduces one. */
 function labelledTracking(all: string[]): string | null {
+  let tried = 0;
   for (let i = 0; i < all.length; i++) {
     for (const label of all[i]!.matchAll(TRACKING_LABEL)) {
+      if (++tried > MAX_LABELS) return null;
       const n = trackingForLabel(all, i, label.index + label[0].length);
       if (n !== null) return n;
     }
@@ -248,6 +274,14 @@ const NUMBER = String.raw`\d+(?:[.,']\d{2,3}|\p{Zs}\d{3})*(?:[.,]\d{1,2})?`;
 const MARK = String.raw`[${CURRENCY_SIGNS}]|\b(?:${CURRENCIES.join("|")}|Tk|Rs\.?|kr|zł)\b`;
 /** An amount with its currency: the sign or code before the number, or after it. */
 const MONEY = new RegExp(String.raw`(?:${MARK})\p{Zs}?(${NUMBER})|(${NUMBER})\p{Zs}?(?:${MARK})`, "u");
+/**
+ * Whether text has an amount with its currency anywhere. It says what `MONEY.test` would, as
+ * a number starts and ends with a digit, without reading a long run of digits again from
+ * each digit in it.
+ */
+const HAS_MONEY = new RegExp(String.raw`(?:${MARK})\p{Zs}?\d|\d\p{Zs}?(?:${MARK})`, "u");
+/** The longest answer read as an amount. The model is asked for 40 characters at most. */
+const MAX_AMOUNT_TEXT = 80;
 
 /** Words a receipt, bill or refund uses, in English and a few other languages. */
 const BILLING =
@@ -285,6 +319,7 @@ function groupedAsThousands(first: string, rest: string[]): boolean {
 
 /** The amount in what the model copied: the part with its currency, and its number. */
 function readAmount(written: string): { text: string; value: number | null } | null {
+  if (written.length > MAX_AMOUNT_TEXT) return null;
   const money = MONEY.exec(written);
   if (money) return { text: money[0].trim(), value: amountValue(money[1] ?? money[2]!) };
   const numbers = written.match(new RegExp(String.raw`(?<![\d.,])${NUMBER}`, "gu")) ?? [];
@@ -357,7 +392,7 @@ export function fieldsToAsk(source: DetailsSource, found: KeyDetails): Field[] {
     fields.push("code");
   }
   if (!found.tracking && SHIPPING.test(text)) fields.push("tracking_number", "carrier");
-  if (MONEY.test(text) && BILLING.test(text)) fields.push("total", "currency", "kind");
+  if (HAS_MONEY.test(text) && BILLING.test(text)) fields.push("total", "currency", "kind");
   return fields;
 }
 

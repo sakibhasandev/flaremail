@@ -13,6 +13,7 @@ import type { AssistantConversation, AssistantConversationDetail, Mailbox, Page 
 import type { Bindings } from "../src/cloudflare/bindings";
 import { ASSISTANT } from "@flaremail/core/ai/models";
 import { keptAnswer, LOOK_FIRST, MAX_STEPS } from "@flaremail/core/ai/assistant";
+import { AI_ANSWERS_PER_DAY } from "@flaremail/core/http/routes/mailbox-ai";
 import { aliceMailbox, deliver, fetchApp, json, jsonBody, mime, web, WEB } from "./helpers";
 
 const appEnv = env as unknown as Bindings;
@@ -250,6 +251,30 @@ describe("Ask your inbox", () => {
     ]);
     // The question is not shown to the model twice.
     expect(JSON.stringify(ai.calls[0]!.input.messages).split("When is the dentist?")).toHaveLength(2);
+  });
+
+  it("counts each question once, and refuses one past the day's answers without keeping it", async () => {
+    const stub = env.MAILBOX.getByName(mailbox.id);
+    const count = () =>
+      runInDurableObject(stub, (_obj, state) =>
+        Number(state.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = 'ai_runs_count'").toArray()[0]?.value ?? 0),
+      );
+    const setCount = (n: number) =>
+      runInDurableObject(stub, (_obj, state) => void state.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES ('ai_runs_count', ?)", String(n)));
+    const before = await count();
+    const ai = standIn(searchThenAnswer);
+    await chunks(await ai.web(`${mb()}/assistant`, { method: "POST", body: { conversation_id: "conv-count-1", text: "Who is the plumber?" } }));
+    expect(ai.calls.length).toBeGreaterThan(1);
+    expect(await count()).toBe(before + 1);
+
+    await setCount(AI_ANSWERS_PER_DAY);
+    const asked = ai.calls.length;
+    const refused = await ai.web(`${mb()}/assistant`, { method: "POST", body: { conversation_id: "conv-count-2", text: "And the dentist?" } });
+    expect(refused.status).toBe(429);
+    expect(ai.calls).toHaveLength(asked);
+    expect((await conversations()).map((c) => c.id)).not.toContain("conv-count-2");
+    await setCount(before + 1);
+    expect((await web(`${mb()}/assistant/conversations/conv-count-1`, { method: "DELETE" })).status).toBe(204);
   });
 
   it("deletes conversations, and forgets them when the person loses the mailbox or the feature goes", async () => {

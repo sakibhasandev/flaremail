@@ -2,8 +2,10 @@
 // view that the API returns. Bodies are decoded with postal-mime.
 
 import PostalMime, { type Email, type Address } from "postal-mime";
-import type { AttachmentInfo, EmailAddress } from "@flaremail/api";
+import type { AttachmentInfo, EmailAddress, MimePart } from "@flaremail/api";
+import { randomId } from "../lib/crypto";
 import { anchors, decodeEntities, htmlToText } from "./html";
+import { parseMessage, type ParsedMessage } from "./mime";
 
 /** The line a mail app puts above a quoted reply, such as "On Mon, 7 Dec 2026, Bob <bob@x> wrote:". */
 const ATTRIBUTION = /^On .{4,300}wrote:$/;
@@ -51,10 +53,80 @@ interface ExtractedText {
   links: string[];
 }
 
+const encoder = new TextEncoder();
+
+/** The first part of a type that is shown as the body, not attached: in the message itself, never in one it carries. */
+function firstBodyPart(part: MimePart, subtype: "plain" | "html"): MimePart | null {
+  if (part.parts) {
+    for (const child of part.parts) {
+      const found = firstBodyPart(child, subtype);
+      if (found) return found;
+    }
+    return null;
+  }
+  const shown = part.type === "text" && part.subtype === subtype && part.disposition?.value !== "attachment";
+  return shown && part.body_end > part.body_start ? part : null;
+}
+
+/**
+ * A message with the same header as `raw` and only its first plain-text and first HTML part,
+ * each as written. postal-mime reads this one whatever it refused in the whole message.
+ */
+function bodyOnly(raw: Uint8Array, parsed: ParsedMessage): Uint8Array {
+  const boundary = randomId("flaremail-body", 32);
+  const kept = parsed.fields.filter((f) => !/^content-(?:type|transfer-encoding|disposition)$/i.test(f.name));
+  const head = [...kept.map((f) => `${f.name}: ${f.value}`), `Content-Type: multipart/alternative; boundary="${boundary}"`];
+  const chunks: Uint8Array[] = [encoder.encode(`${head.join("\r\n")}\r\n\r\n`)];
+  if (parsed.structure.parts) {
+    for (const subtype of ["plain", "html"] as const) {
+      const part = firstBodyPart(parsed.structure, subtype);
+      if (part) chunks.push(encoder.encode(`--${boundary}\r\n`), raw.subarray(part.header_start, part.body_end), encoder.encode("\r\n"));
+    }
+  }
+  chunks.push(encoder.encode(`--${boundary}--\r\n`));
+  const out = new Uint8Array(chunks.reduce((n, c) => n + c.length, 0));
+  let at = 0;
+  for (const c of chunks) {
+    out.set(c, at);
+    at += c.length;
+  }
+  return out;
+}
+
+/** What is left to show of a message that postal-mime does not read as a whole (see `decode`). */
+interface Decoded {
+  email: Email;
+  /** The message's own header fields, when `email` is of a cut-down copy whose header differs. */
+  fields?: ParsedMessage["fields"];
+}
+
+/**
+ * Decodes a message with postal-mime, which refuses one with more parts than `maxPartCount`,
+ * or with parts nested too deep. Such a message is delivered and listed all the same, so it
+ * still has to open: it is then read from its header and its first text and HTML parts, found
+ * with this package's own parser (mime.ts), which refuses nothing. Its attachments are left
+ * out; they are in the original message, which can be downloaded.
+ */
+async function decode(raw: Uint8Array, maxPartCount: number): Promise<Decoded> {
+  try {
+    return { email: await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer", maxPartCount }) };
+  } catch (err) {
+    const parsed = parseMessage(raw);
+    try {
+      const email = await PostalMime.parse(bodyOnly(raw, parsed), { attachmentEncoding: "arraybuffer", maxPartCount });
+      return { email: { ...email, attachments: [] }, fields: parsed.fields };
+    } catch {
+      // Not even its header: the message opens with the fields this package read, and no body.
+      console.warn("Could not decode a message", err);
+      return { email: { headers: [], headerLines: [], attachments: [] }, fields: parsed.fields };
+    }
+  }
+}
+
 /** The body text used for the search index and the snippet, and with `links`, the hosts its links go to. */
 export async function extractText(raw: Uint8Array, opts: { links?: boolean } = {}): Promise<ExtractedText> {
   try {
-    const email = await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer", maxPartCount: 500 });
+    const { email } = await decode(raw, 500);
     const text = email.text?.trim() ? email.text : email.html ? htmlToText(email.html) : "";
     const links = opts.links ? linkHosts(email.html, email.text ?? text) : [];
     return { body: text.slice(0, MAX_SEARCH_BODY), snippet: makeSnippet(text), links };
@@ -89,12 +161,12 @@ function attachmentSize(content: ArrayBuffer | Uint8Array | string): number {
   return content.byteLength;
 }
 
-/** Parses a message for display. */
+/** Parses a message for display. One that postal-mime refuses opens with its header and first text and HTML parts (see `decode`). */
 export async function parseContent(raw: Uint8Array | ArrayBuffer): Promise<ParsedContent> {
-  const email = await PostalMime.parse(raw, { attachmentEncoding: "arraybuffer", maxPartCount: 1000 });
+  const { email, fields } = await decode(raw instanceof Uint8Array ? raw : new Uint8Array(raw), 1000);
   return {
     email,
-    headers: email.headers.map((h) => ({ name: h.originalKey || h.key, value: h.value })),
+    headers: fields ? fields.map((f) => ({ name: f.name, value: f.value })) : email.headers.map((h) => ({ name: h.originalKey || h.key, value: h.value })),
     text: email.text ?? null,
     html: email.html ?? null,
     replyTo: toAddresses(email.replyTo),

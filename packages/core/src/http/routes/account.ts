@@ -27,10 +27,10 @@ import {
   allDomainNames,
   findAppPasswordByHash,
   firstOwner,
-  isThrottled,
   listMailboxes,
   recordFailure,
   resolveRecipient,
+  throttledKeys,
   toUsers,
 } from "../../directory/directory";
 import { appPasswords, domains, mailboxes, users } from "../../directory/schema";
@@ -38,6 +38,7 @@ import { normalizeAddress } from "../../lib/address";
 import { normalizeAppPassword, sha256Hex } from "../../lib/crypto";
 import { ApiError, badRequest, unauthorized } from "../../lib/errors";
 import { clientBlock, isProxyServer } from "../../lib/ip";
+import { personTag } from "../../lib/person";
 import { readAiChange, readJson, requireString, type HonoEnv } from "../util";
 
 const LOGIN_WINDOW = 15 * 60 * 1000;
@@ -61,39 +62,47 @@ accountRoutes.get("/me", async (c) => {
     defaults: config.defaults,
     mail_server: config.proxyHostname,
     api_url: await apiOrigin(c.env, c.req.url, c.get("web")),
+    // The web inbox compares it with the one its page carries (lib/person.ts).
+    ...(auth.kind === "access" && { person: await personTag(auth.email) }),
   };
   return c.json(me);
 });
 
 /**
- * The failure counts a login is checked against, each with its cap. Failures are counted per
- * address and client together, so a device retrying a stale password does not lock out the
- * user's other devices. App passwords are random (about 79 bits), so the per-address cap only
- * has to stop sustained guessing spread over many clients.
+ * The failure counts of a login, each with its cap. Failures are counted per address and
+ * client together, so a device retrying a stale password does not lock out the user's other
+ * devices. Those per-client counts refuse a login before its password is looked at.
+ *
+ * The count for the address alone (`address`) never refuses the right password: one machine can
+ * fill it by naming a different client each time, or by trying from many networks, and would
+ * then keep the address's own mail apps out. It only turns wrong passwords away with a 429. App
+ * passwords are random (about 79 bits), so it is not what stops guessing.
  */
-function loginKeys(config: Config, addrKey: string, connectingIp: string, clientIp: string | undefined): [string, number][] {
+function loginKeys(
+  config: Config,
+  addrKey: string,
+  connectingIp: string,
+  clientIp: string | undefined,
+): { address: [string, number]; clients: [string, number][] } {
   const claimed = clientIp ? clientBlock(clientIp) : null;
   const perClient = (client: string): [string, number][] => [
     [`login:addr-ip:${addrKey}:${client}`, 10],
     [`login:ip:${client}`, 30],
   ];
-  const keys: [string, number][] = [[`login:addr:${addrKey}`, 100]];
-  if (!claimed) {
-    keys.push(...perClient(clientBlock(connectingIp)));
-  } else if (isProxyServer(config, connectingIp)) {
-    // The proxy passes on its mail app's address. Each app counts on its own, with nothing
-    // against the proxy as a whole, which would let one app's failures lock out every other.
-    keys.push(...perClient(claimed));
-  } else {
-    // A sender that passes on a client's address but is not known as the proxy: most likely the
-    // proxy reaching the API from an address not entered for it, such as its IPv6 address. The
-    // address it names counts only within its own share, so it can never land a failure on
-    // anyone else's count; and the sender as a whole gets the room a proxy for many apps needs.
-    const sender = clientBlock(connectingIp);
-    keys.push(...perClient(`${sender}>${claimed}`), [`login:conn:${sender}`, 1000]);
-  }
-  return keys;
+  const address: [string, number] = [`login:addr:${addrKey}`, 100];
+  if (!claimed) return { address, clients: perClient(clientBlock(connectingIp)) };
+  // The proxy passes on its mail app's address. Each app counts on its own, with nothing
+  // against the proxy as a whole, which would let one app's failures lock out every other.
+  if (isProxyServer(config, connectingIp)) return { address, clients: perClient(claimed) };
+  // A sender that passes on a client's address but is not known as the proxy: most likely the
+  // proxy reaching the API from an address not entered for it, such as its IPv6 address. The
+  // address it names counts only within its own share, so it can never land a failure on
+  // anyone else's count; and the sender as a whole gets the room a proxy for many apps needs.
+  const sender = clientBlock(connectingIp);
+  return { address, clients: [...perClient(`${sender}>${claimed}`), [`login:conn:${sender}`, 1000]] };
 }
+
+const tooManyLogins = () => new ApiError(429, "rate_limited", "Too many failed logins. Try again later.");
 
 accountRoutes.post("/sessions", async (c) => {
   const body = await readJson<SessionRequest>(c);
@@ -102,18 +111,19 @@ accountRoutes.post("/sessions", async (c) => {
   if (body.client_ip != null && typeof body.client_ip !== "string") throw badRequest("client_ip must be a string.");
   const config = await getConfig(c.env);
   const connectingIp = c.env.clientAddress(c.req.raw) ?? "unknown";
-  const keys = loginKeys(config, address ?? body.address.toLowerCase().slice(0, 320), connectingIp, body.client_ip);
+  const limits = loginKeys(config, address ?? body.address.toLowerCase().slice(0, 320), connectingIp, body.client_ip);
+  const keys = [limits.address, ...limits.clients];
   const d = c.env.db;
-  if (await isThrottled(d, keys, LOGIN_WINDOW)) {
-    throw new ApiError(429, "rate_limited", "Too many failed logins. Try again later.");
-  }
+  const reached = await throttledKeys(d, keys, LOGIN_WINDOW);
+  if (limits.clients.some(([k]) => reached.has(k))) throw tooManyLogins();
   const fail = async () => {
     await recordFailure(
       d,
       keys.map(([k]) => k),
       LOGIN_WINDOW,
     );
-    return unauthorized("Invalid address or app password.");
+    // The address has had its share of wrong passwords, from whatever clients.
+    return reached.has(limits.address[0]) ? tooManyLogins() : unauthorized("Invalid address or app password.");
   };
   if (!address) throw await fail();
   // Only an app password whose user can still open its mailbox.

@@ -16,6 +16,7 @@ import { WRITER } from "@flaremail/core/ai/models";
 import { readSummary, SUMMARY_TEXT_BUDGET, summaryInput } from "@flaremail/core/ai/summary";
 import { emailBlock, newText, writerAnswer, type WriterMessage } from "@flaremail/core/ai/write";
 import { readReplies } from "@flaremail/core/ai/writing";
+import { AI_ANSWERS_PER_DAY } from "@flaremail/core/http/routes/mailbox-ai";
 import { aliceMailbox, deliver, fetchApp, json, jsonBody, mime, web, WEB } from "./helpers";
 
 const appEnv = env as unknown as Bindings;
@@ -390,6 +391,37 @@ describe("thread summaries and writing help", () => {
     }
     expect((await ai.web(`${mb()}/assist`, { method: "POST", body: { action: "shorter", text: "x", reply_to: "msg_none" } })).status).toBe(404);
     expect(ai.calls).toHaveLength(2);
+  });
+
+  it("stop asking the model once the mailbox has had the day's answers, and still return kept ones", async () => {
+    const stub = env.MAILBOX.getByName(mailbox.id);
+    const meta = (key: string) =>
+      runInDurableObject(stub, (_obj, state) => state.storage.sql.exec<{ value: string }>("SELECT value FROM meta WHERE key = ?", key).toArray()[0]?.value);
+    const setMeta = (key: string, value: string) =>
+      runInDurableObject(stub, (_obj, state) => void state.storage.sql.exec("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", key, value));
+    // Each answer the model was asked for above was counted: two summaries (one failed), two lots of replies, two drafts.
+    const today = new Date().toISOString().slice(0, 10);
+    expect(await meta("ai_runs_day")).toBe(today);
+    const counted = Number(await meta("ai_runs_count"));
+    expect(counted).toBeGreaterThanOrEqual(6);
+
+    await setMeta("ai_runs_count", String(AI_ANSWERS_PER_DAY));
+    const ai = standIn(() => completion({ text: "Hello." }));
+    const refused = await ai.web(`${mb()}/assist`, { method: "POST", body: { action: "proofread", text: "helo" } });
+    expect(refused.status).toBe(429);
+    expect(await refused.json()).toMatchObject({ error: { code: "rate_limited", message: expect.stringContaining("1,000 AI answers today") } });
+    expect(ai.calls).toHaveLength(0);
+    // Replies made earlier are kept with the message, and cost nothing.
+    const target = (await list("inbox")).find((m) => m.snippet.startsWith("$1,700 works"))!;
+    expect((await json<SuggestedReplies>(ai.web(`${mb()}/messages/${target.id}/replies`, { method: "POST" }))).replies).toHaveLength(2);
+    expect(ai.calls).toHaveLength(0);
+    expect(Number(await meta("ai_runs_count"))).toBe(AI_ANSWERS_PER_DAY);
+
+    // The count starts again the next day.
+    await setMeta("ai_runs_day", "2026-01-01");
+    expect(await json<AssistResult>(ai.web(`${mb()}/assist`, { method: "POST", body: { action: "proofread", text: "helo" } }))).toEqual({ text: "Hello." });
+    expect(await meta("ai_runs_day")).toBe(today);
+    expect(Number(await meta("ai_runs_count"))).toBe(1);
   });
 
   it("forget what they made when an admin turns them off", async () => {

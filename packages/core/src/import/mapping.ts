@@ -42,6 +42,9 @@ const SPECIAL_USE = new Map<string, FolderRole>([
   ["\\archive", "archive"],
 ]);
 
+/** What flaremail calls its Junk and Trash folders, for the folders a provider keeps under its own. */
+const ROLE_FOLDER_NAME = { junk: "Junk", trash: "Trash" } as const;
+
 /** The order folders are imported in: Inbox first, Junk and Trash last. */
 const ROLE_ORDER: Record<string, number> = { inbox: 0, sent: 1, drafts: 2, archive: 3, name: 4, junk: 5, trash: 6 };
 
@@ -105,14 +108,44 @@ function folderRole(f: ListedFolder, clean: string | null): FolderRole | null {
   return specialUse(f) ?? (clean ? roleByName(clean) : null);
 }
 
+/**
+ * The Trash or Junk folder that a folder is somewhere under, with the folder's own levels below
+ * it, or null. Mail apps put deleted folders in Trash (`Trash/Old Projects`, `INBOX.Trash.Old`),
+ * and such a folder has neither Trash's attribute nor its name. Each level above the folder is
+ * given a role as the folder itself would be: from what the server listed for it, then by name.
+ */
+function underTrashOrJunk(f: ListedFolder, listed: ListedFolder[]): { role: "junk" | "trash"; below: string | null } | null {
+  if (!f.delimiter) return null;
+  const levels = f.name.split(f.delimiter);
+  for (let n = 1; n < levels.length; n++) {
+    const name = levels.slice(0, n).join(f.delimiter);
+    const above = listed.find((l) => l.name === name) ?? { name, display: decodeFolderName(name), delimiter: f.delimiter, attributes: [] };
+    const role = folderRole(above, cleanFolderName(above.display, above.delimiter));
+    if (!isTrashOrJunk(role)) continue;
+    // What cleanFolderName leaves of the levels below, without its special case for a leading INBOX.
+    const rest = cleanFolderName(`x${f.delimiter}${decodeFolderName(levels.slice(n).join(f.delimiter))}`, f.delimiter);
+    return { role, below: rest !== null && rest.length > "x/".length ? rest.slice("x/".length) : null };
+  }
+  return null;
+}
+
 /** Plans a folder on a server other than Gmail: a role folder, or one of the person's own. */
-function planOtherFolder(f: ListedFolder, includeTrashAndJunk: boolean): OrderedFolder | null {
+function planOtherFolder(f: ListedFolder, includeTrashAndJunk: boolean, listed: ListedFolder[]): OrderedFolder | null {
   // Virtual folders that show messages from other folders again.
   if (f.attributes.includes("\\all") || f.attributes.includes("\\flagged")) return null;
   const clean = cleanFolderName(f.display, f.delimiter);
   const role = folderRole(f, clean);
   if (isTrashOrJunk(role) && !includeTrashAndJunk) return null;
   if (role) return { name: f.name, display: f.display, target: { role }, order: ROLE_ORDER[role]! };
+  // A folder inside Trash or Junk holds deleted mail or spam too: it comes along only when they do,
+  // after the other folders, and under flaremail's Trash or Junk by name.
+  const within = underTrashOrJunk(f, listed);
+  if (within) {
+    if (!includeTrashAndJunk) return null;
+    const name = within.below === null ? null : `${ROLE_FOLDER_NAME[within.role]}/${within.below}`;
+    const target: ImportTarget = name !== null && name.length <= 255 ? { name } : { role: within.role };
+    return { name: f.name, display: f.display, target, order: ROLE_ORDER[within.role]! };
+  }
   if (clean) return { name: f.name, display: f.display, target: { name: clean }, order: ROLE_ORDER.name! };
   return null;
 }
@@ -123,7 +156,7 @@ export function planFolders(listed: ListedFolder[], opts: { gmail: boolean; incl
   const planned: OrderedFolder[] = [];
   for (const f of listed) {
     if (f.attributes.includes("\\noselect") || f.attributes.includes("\\nonexistent")) continue;
-    const p = plan(f, opts.includeTrashAndJunk);
+    const p = plan(f, opts.includeTrashAndJunk, listed);
     if (p) planned.push(p);
   }
   planned.sort((a, b) => a.order - b.order || a.display.localeCompare(b.display));

@@ -2,10 +2,10 @@
 // (@flaremail/core/engine), with Cloudflare's services as the platform (cloudflare/platform.ts).
 
 import { dailyTasks, handleJobs, receiveEmail } from "@flaremail/core/engine";
-import type { EventsMessage } from "@flaremail/core/queues/events";
 import { app } from "./cloudflare/app";
 import type { Bindings } from "./cloudflare/bindings";
 import { cloudflarePlatform } from "./cloudflare/platform";
+import { EMAIL_EVENTS_QUEUE, JOBS_QUEUE, sortBatch } from "./cloudflare/queues";
 import { handleSendingEventsBatch } from "./cloudflare/sending-events";
 
 export { MailboxObject as Mailbox, MailImportObject as MailImport } from "./cloudflare/objects";
@@ -22,11 +22,15 @@ export default {
   },
 
   async queue(batch, env) {
-    if (batch.queue === "flaremail-email-events") {
-      await handleSendingEventsBatch(batch, cloudflarePlatform(env));
-    } else {
-      await handleJobs((batch as MessageBatch<EventsMessage>).messages, cloudflarePlatform(env));
+    const { jobs, sendingEvents, unknownQueue } = sortBatch(batch.queue, batch.messages);
+    if (unknownQueue) {
+      console.warn(
+        `A batch came from the queue "${batch.queue}", which is neither ${JOBS_QUEUE} nor ${EMAIL_EVENTS_QUEUE}. Its messages were told apart by their shape: ${sendingEvents.length} from Email Sending, ${jobs.length} of flaremail's own. Give the queue the name wrangler.jsonc has for it.`,
+      );
     }
+    const platform = cloudflarePlatform(env);
+    if (sendingEvents.length) await handleSendingEventsBatch({ messages: sendingEvents }, platform);
+    if (jobs.length) await handleJobs(jobs, platform);
   },
 
   async scheduled(_controller, env, ctx) {

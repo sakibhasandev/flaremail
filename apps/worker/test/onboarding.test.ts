@@ -82,6 +82,31 @@ describe("before setup", () => {
     expect(res.status).toBe(403);
   });
 
+  it("does not let strangers' wrong tokens keep the right one out", async () => {
+    const attempt = (token: string, ip: string) =>
+      fetchApp(
+        new Request(`${HOST}/v1/onboarding/session`, {
+          method: "POST",
+          headers: { Origin: HOST, "Content-Type": "application/json", "CF-Connecting-IP": ip },
+          body: JSON.stringify({ token }),
+        }),
+        withToken,
+      );
+    // One client is refused after ten wrong tokens, the right one included.
+    for (let i = 0; i < 10; i++) expect((await attempt("wrong", "198.51.100.1")).status).toBe(403);
+    expect((await attempt("wrong", "198.51.100.1")).status).toBe(429);
+    expect((await attempt(TOKEN, "198.51.100.1")).status).toBe(429);
+    // Many clients together reach the limit for all: more wrong tokens are turned away, from anyone.
+    await env.DB.prepare("UPDATE throttle SET count = 100 WHERE key = 'setup:all'").run();
+    try {
+      expect((await attempt("wrong", "198.51.100.2")).status).toBe(429);
+      // The person who deployed still gets in.
+      expect((await attempt(TOKEN, "198.51.100.3")).status).toBe(200);
+    } finally {
+      await env.DB.prepare("DELETE FROM throttle WHERE key LIKE 'setup:%'").run();
+    }
+  });
+
   it("starts a session for the token the Worker was deployed with", async () => {
     const res = await call("/v1/onboarding/session", { method: "POST", body: { token: TOKEN }, cookie: null });
     expect(res.status).toBe(200);

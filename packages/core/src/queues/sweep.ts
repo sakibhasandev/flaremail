@@ -19,11 +19,21 @@ function oldKeysByMailbox(files: FileList["files"]): Map<string, string[]> {
   return byMailbox;
 }
 
-/** Deletes a mailbox's objects that none of its index rows point at, all of them for a mailbox that is gone. Returns how many. */
+/**
+ * Deletes a mailbox's objects that none of its index rows point at, all of them for a mailbox
+ * that is gone. Returns how many. A mailbox that cannot say which it uses keeps them all: the
+ * rest of the page, and the mailboxes after it, are still swept.
+ */
 async function deleteOrphans(env: Platform, known: Set<string>, mailboxId: string, keys: string[]): Promise<number> {
   let orphans = keys;
   if (known.has(mailboxId)) {
-    const referenced = new Set(await env.mailboxes.get(mailboxId).referencedKeys(keys));
+    let referenced: Set<string>;
+    try {
+      referenced = new Set(await env.mailboxes.get(mailboxId).referencedKeys(keys));
+    } catch (err) {
+      console.warn("sweep: could not ask a mailbox which objects it uses; they are kept", mailboxId, err);
+      return 0;
+    }
     orphans = keys.filter((k) => !referenced.has(k));
   }
   if (orphans.length) await env.files.delete(orphans);
@@ -43,8 +53,9 @@ export async function sweep(env: Platform): Promise<{ checked: number; deleted: 
       deleted += await deleteOrphans(env, known, mailboxId, keys);
     }
     cursor = list.cursor;
+    // After each page, so a run that fails further on does not start the next one at the same page.
+    await setSetting(env.db, "sweep_cursor", cursor ?? "");
     if (!cursor) break;
   }
-  await setSetting(env.db, "sweep_cursor", cursor ?? "");
   return { checked, deleted };
 }

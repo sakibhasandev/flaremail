@@ -16,6 +16,7 @@ import type { Platform } from "../../platform";
 import { requireMailbox } from "../../auth/context";
 import { imports } from "../../directory/schema";
 import { randomId, sha256Hex } from "../../lib/crypto";
+import { privateIpv4 } from "../../lib/ip";
 import { ApiError, badRequest, conflict, notFound } from "../../lib/errors";
 import { filePlacement, toCrlf } from "../../import/file";
 import { STALE_MS } from "../../import/job";
@@ -77,6 +78,15 @@ function importServer(provider: ImportProvider, body: CreateImportRequest): { ho
   const host = (body.host?.trim() || provider.host).toLowerCase();
   if (!host) throw badRequest("host is required for another IMAP server.");
   if (!HOSTNAME.test(host) && !IPV4.test(host)) throw badRequest("host must be a hostname such as imap.example.com.");
+  // A mail provider is on the internet. An address that is not (loopback, private, link-local,
+  // unspecified) could only be something beside whatever runs flaremail, which a person with a
+  // mailbox must not be able to probe through an import. IPv6 addresses are not hosts here at all.
+  // A name that resolves to such an address cannot be told from here: the platform resolves it
+  // when it connects, so this covers only addresses written out and the names that always mean
+  // this machine.
+  if ((IPV4.test(host) && privateIpv4(host)) || /(^|\.)localhost$/.test(host)) {
+    throw badRequest("host must be a mail server on the internet, not a private or local address.");
+  }
   const port = body.port ?? provider.port;
   if (!Number.isInteger(port) || port < 1 || port > 65535 || port === 25) throw badRequest("port must be an IMAP port, such as 993.");
   const security: ImportSecurity = body.security ?? provider.security;

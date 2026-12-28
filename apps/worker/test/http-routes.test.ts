@@ -22,6 +22,7 @@ import type {
 import { WEBHOOK_EVENT_TYPES } from "@flaremail/api";
 import type { Bindings } from "../src/cloudflare/bindings";
 import { invalidateConfig } from "@flaremail/core/config";
+import { deleteUser, setUserRole } from "@flaremail/core/directory/directory";
 import { imports } from "@flaremail/core/directory/schema";
 import { aliceMailbox, api, deliver, fetchApp, json, jsonBody, mime, WEB, platform } from "./helpers";
 
@@ -419,7 +420,8 @@ describe("IMAP imports", () => {
       [{ provider: "other", host: "  " }, "host is required for another IMAP server."],
       [{ provider: "other", host: "not a host" }, "host must be a hostname such as imap.example.com."],
       [{ provider: "other", host: "999.1.1.1" }, "host must be a hostname such as imap.example.com."],
-      [{ provider: "other", host: "10.0.0.1", port: 25 }, "port must be an IMAP port, such as 993."],
+      [{ provider: "other", host: "10.0.0.1", port: 993 }, "host must be a mail server on the internet, not a private or local address."],
+      [{ provider: "other", host: "203.0.113.5", port: 25 }, "port must be an IMAP port, such as 993."],
       [{ provider: "other", host: "imap.x.test", port: 0 }, "port must be an IMAP port, such as 993."],
       [{ provider: "other", host: "imap.x.test", port: 65_536 }, "port must be an IMAP port, such as 993."],
       [{ provider: "other", host: "imap.x.test", port: 993.5 }, "port must be an IMAP port, such as 993."],
@@ -492,6 +494,67 @@ describe("changes to mailboxes and people", () => {
     ]);
   });
 
+  it("change nothing of a mailbox when its users are refused", async () => {
+    const before = await json<Mailbox>(web(`/v1/mailboxes/${team.id}`));
+    const res = web(`/v1/mailboxes/${team.id}`, { method: "PATCH", body: { display_name: "Renamed", status: "disabled", user_ids: ["usr_nope"] } });
+    expect(await refusal(res)).toEqual([400, "User usr_nope does not exist."]);
+    expect(await json<Mailbox>(web(`/v1/mailboxes/${team.id}`))).toMatchObject({ display_name: before.display_name, status: before.status });
+  });
+
+  it("take a domain administrator's domains by name or ID, and store IDs", async () => {
+    const admins = async (userId: string) =>
+      (await env.DB.prepare("SELECT domain_id FROM domain_admins WHERE user_id = ?").bind(userId).all<{ domain_id: string }>()).results.map((r) => r.domain_id);
+    const made = await json<User>(
+      web("/v1/users", { method: "POST", body: { email: "nadia@outside.test", role: "domain_admin", domain_ids: ["Example.com"] } }),
+    );
+    expect(made.domain_ids).toEqual([example.id]);
+    expect(await admins(made.id)).toEqual([example.id]);
+    const patch = (body: unknown) => web(`/v1/users/${made.id}`, { method: "PATCH", body });
+    expect((await json<User>(patch({ domain_ids: [example.id] }))).domain_ids).toEqual([example.id]);
+    expect((await json<User>(patch({ domain_ids: ["example.com"] }))).domain_ids).toEqual([example.id]);
+    // A name that is no domain is refused, and no half-made person is left behind.
+    const refused = web("/v1/users", { method: "POST", body: { email: "nobody@outside.test", role: "domain_admin", domain_ids: ["nope.test"] } });
+    expect(await refusal(refused)).toEqual([400, "Domain nope.test does not exist."]);
+    expect((await json<Page<User>>(web("/v1/users"))).items.some((u) => u.email === "nobody@outside.test")).toBe(false);
+
+    // Someone who stops being a domain administrator loses their domains, so being made one
+    // again by role alone does not bring them back.
+    expect((await json<User>(patch({ role: "member" }))).domain_ids).toEqual([]);
+    expect(await admins(made.id)).toEqual([]);
+    expect((await json<User>(patch({ role: "domain_admin" }))).domain_ids).toEqual([]);
+    // Domains given to someone who is not a domain administrator are not kept either.
+    await json<User>(patch({ role: "member", domain_ids: [example.id] }));
+    expect(await admins(made.id)).toEqual([]);
+    expect((await web(`/v1/users/${made.id}`, { method: "DELETE" })).status).toBe(204);
+  });
+
+  it("let a key without read change mail, but not learn what it says or which messages there are", async () => {
+    expect(await deliver(mime(["From: Eve <eve@sender.test>", "To: alice@example.com", "Subject: for readers only", "", "secret words"]), "eve@sender.test", "alice@example.com")).toBeNull();
+    const list = await json<Page<MessageSummary>>(web(`/v1/mailboxes/${alice.id}/messages?folder=inbox`));
+    const message = list.items.find((m) => m.subject === "for readers only")!;
+    const writer = await apiKey({ scope_type: "mailbox", scope_id: alice.id, permissions: ["manage"] });
+    const path = `/v1/mailboxes/${alice.id}/messages`;
+
+    const changed = await api(writer, `${path}/${message.id}`, { method: "PATCH", body: { flags: { add: ["\\Flagged"] } } });
+    expect(changed.status).toBe(200);
+    const answer = (await changed.json()) as Record<string, unknown>;
+    expect(Object.keys(answer).sort()).toEqual(["flags", "folder_id", "id", "modseq", "uid"]);
+    expect(answer).toMatchObject({ id: message.id, flags: expect.arrayContaining(["\\Flagged"]) });
+
+    // A range of UIDs would name every message in the folder.
+    const byRange = api(writer, `${path}/batch`, { method: "POST", body: { action: "flags", folder_id: message.folder_id, uids: "1:*", flags: {} } });
+    expect(await refusal(byRange)).toEqual([403, "Without the read permission, name the messages by ids, not by folder_id and uids."]);
+    const byId = await api(writer, `${path}/batch`, { method: "POST", body: { action: "flags", ids: [message.id], flags: { remove: ["\\Flagged"] } } });
+    expect(byId.status).toBe(200);
+
+    // With read as well, both answer as before.
+    const both = await apiKey({ scope_type: "mailbox", scope_id: alice.id, permissions: ["read", "manage"] });
+    const full = await json<MessageSummary>(api(both, `${path}/${message.id}`, { method: "PATCH", body: {} }));
+    expect(full).toMatchObject({ subject: "for readers only", from: { address: "eve@sender.test" } });
+    const ranged = await api(both, `${path}/batch`, { method: "POST", body: { action: "flags", folder_id: message.folder_id, uids: "1:*", flags: {} } });
+    expect(ranged.status).toBe(200);
+  });
+
   it("keep a deployment's last owner, and check roles", async () => {
     const patch = (id: string, body: unknown, as?: string) => web(`/v1/users/${id}`, { method: "PATCH", body, as });
     expect(await refusal(patch(me.user!.id, { role: "boss" }))).toEqual([400, "role must be owner, domain_admin or member."]);
@@ -513,5 +576,33 @@ describe("changes to mailboxes and people", () => {
     expect((await json<User>(patch(carol.id, { role: "owner" }))).role).toBe("owner");
     expect((await web(`/v1/users/${carol.id}`, { method: "DELETE" })).status).toBe(204);
     expect(await refusal(patch(me.user!.id, { role: "domain_admin" }))).toEqual([409, "A deployment needs at least one owner."]);
+  });
+
+  it("keep an owner when two owners are demoted or removed at the same moment", async () => {
+    const [dora, erin] = await Promise.all(
+      ["dora", "erin"].map((n) => json<User>(web("/v1/users", { method: "POST", body: { email: `${n}@outside.test`, role: "owner" } }))),
+    );
+    const owners = async () =>
+      (await env.DB.prepare("SELECT id FROM users WHERE role = 'owner'").all<{ id: string }>()).results.map((r) => r.id);
+    const setRole = (role: string, ...ids: string[]) =>
+      env.DB.prepare(`UPDATE users SET role = ? WHERE id IN (${ids.map(() => "?").join(", ")})`).bind(role, ...ids).run();
+    // For the length of the test, Dora and Erin are the only owners.
+    await setRole("member", me.user!.id);
+    try {
+      // Each change is one statement that leaves an owner, so only one of the two happens.
+      expect((await Promise.all([setUserRole(platform.db, dora!.id, "member"), setUserRole(platform.db, erin!.id, "domain_admin")])).sort()).toEqual([false, true]);
+      expect(await owners()).toHaveLength(1);
+      await setRole("owner", dora!.id, erin!.id);
+      expect((await Promise.all([deleteUser(platform.db, dora!.id), deleteUser(platform.db, erin!.id)])).sort()).toEqual([false, true]);
+      expect(await owners()).toHaveLength(1);
+      // Someone who is not an owner is changed and removed as ever, and an owner can always be made.
+      const [last] = await owners();
+      expect(await setUserRole(platform.db, me.user!.id, "domain_admin")).toBe(true);
+      expect(await setUserRole(platform.db, me.user!.id, "owner")).toBe(true);
+      expect(await deleteUser(platform.db, last!)).toBe(true);
+    } finally {
+      await setRole("owner", me.user!.id);
+      await env.DB.prepare("DELETE FROM users WHERE email IN ('dora@outside.test', 'erin@outside.test')").run();
+    }
   });
 });

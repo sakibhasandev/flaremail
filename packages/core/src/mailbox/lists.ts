@@ -47,7 +47,7 @@ export class MessageLists {
 
   list(opts: ListOptions): Page<MessageSummary> {
     const limit = pageSize(opts.limit);
-    if (opts.thread !== undefined) return this.thread(opts.thread);
+    if (opts.thread !== undefined) return this.thread(opts.thread, opts.newest === true);
     const cursor = decodeCursor(opts.cursor);
     const scope = this.scope(opts.folder, opts.categories ?? []);
 
@@ -84,15 +84,19 @@ export class MessageLists {
     };
   }
 
-  /** A conversation's messages, oldest first, wherever they are. */
-  private thread(threadId: string): Page<MessageSummary> {
+  /**
+   * A conversation's messages, oldest first, wherever they are. Of one with more than a page
+   * holds, the oldest, or with `newest` the newest.
+   */
+  private thread(threadId: string, newest: boolean): Page<MessageSummary> {
     const rows = this.db
       .select(SUMMARY)
       .from(messages)
       .where(eq(messages.thread_id, threadId))
-      .orderBy(asc(messages.received_at), asc(messages.seq))
+      .orderBy(...(newest ? [desc(messages.received_at), desc(messages.seq)] : [asc(messages.received_at), asc(messages.seq)]))
       .limit(MAX_PAGE)
       .all();
+    if (newest) rows.reverse();
     return { items: rows.map(toSummary), next_cursor: null };
   }
 

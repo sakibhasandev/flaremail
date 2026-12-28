@@ -80,12 +80,13 @@ export async function handleEmail(message: IncomingEmail, env: Platform): Promis
   );
 
   let full = 0;
+  let failure: { error: unknown } | null = null;
   const events: EventsMessage[] = [];
-  try {
-    for (const mailbox of targets) {
-      // If anything below throws, the handler throws and Cloudflare answers
-      // with a temporary failure, so the sending server retries later. An R2
-      // object without an index row is removed by the daily sweep.
+  for (const mailbox of targets) {
+    // An address can feed several mailboxes. One that fails must not keep the message from
+    // those after it, on this try and on every later one: each is tried, and the first failure
+    // is thrown once all were.
+    try {
       const key = await putRaw(env, mailbox.id, raw);
       const answer = answers.get(mailbox.id);
       const result = await env.mailboxes.get(mailbox.id).deliver({
@@ -122,12 +123,17 @@ export async function handleEmail(message: IncomingEmail, env: Platform): Promis
         };
         events.push({ kind: "event", event, domain_ids: [recipient.domain.id] });
       }
+    } catch (error) {
+      if (targets.length > 1) console.warn("Could not deliver to one of an address's mailboxes", mailbox.id, error);
+      failure ??= { error };
     }
-  } finally {
-    // Also when a later mailbox failed: the mailboxes that have the message by then treat the
-    // sending server's next try as a duplicate, which sends no event.
-    await queueEvents(env, events);
   }
+  // Also when a mailbox failed: the mailboxes that have the message by then treat the sending
+  // server's next try as a duplicate, which sends no event.
+  await queueEvents(env, events);
+  // The handler throws and Cloudflare answers with a temporary failure, so the sending server
+  // retries later. An R2 object without an index row is removed by the daily sweep.
+  if (failure) throw failure.error;
   if (full === targets.length) message.reject("Mailbox full");
 }
 

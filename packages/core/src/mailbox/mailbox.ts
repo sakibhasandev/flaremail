@@ -343,8 +343,8 @@ export class Mailbox implements HostedObject {
 
   // ---------------------------------------------------------------- AI features: search by meaning
 
-  startSearchIndex(mailboxId: string): Promise<void> {
-    return this.meaning.start(mailboxId);
+  startSearchIndex(mailboxId: string, index?: string): Promise<void> {
+    return this.meaning.start(mailboxId, index);
   }
 
   stopSearchIndex(): void {
@@ -355,7 +355,7 @@ export class Mailbox implements HostedObject {
     return this.meaning.work(limit, deleteLimit);
   }
 
-  searchIndexDone(done: { upto: number; embedded: string[]; deleted: string[] }): boolean {
+  searchIndexDone(done: { index?: string; upto: number; embedded: string[]; deleted: string[] }): boolean {
     return this.meaning.done(done);
   }
 
@@ -364,6 +364,10 @@ export class Mailbox implements HostedObject {
   }
 
   // ---------------------------------------------------------------- AI features: summaries and writing help
+
+  countAiRun(limit: number): boolean {
+    return this.answers.countRun(limit);
+  }
 
   aiThread(threadId: string, limit: number): AiSourceMessage[] {
     return this.answers.thread(threadId, limit);

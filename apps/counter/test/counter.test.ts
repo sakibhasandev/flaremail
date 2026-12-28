@@ -3,7 +3,7 @@
 
 import { beforeEach, describe, expect, it } from "vitest";
 import { env, exports } from "cloudflare:workers";
-import { ACTIVE_MS, type Count } from "../src/index";
+import worker, { ACTIVE_MS, type Count } from "../src/index";
 
 const BASE = "https://flaremail.sakibhasan.dev";
 const ID = "0f8c3a52-6b1e-4c7d-9a2f-3e4b5c6d7e8f";
@@ -55,6 +55,38 @@ describe("a deployment's send", () => {
     expect((await send(ID, { version: "1".repeat(2000) })).status).toBe(400);
     expect((await call(`/v1/installs/${ID}`, { method: "PUT", body: "{" })).status).toBe(400);
     expect(await rows()).toEqual([]);
+  });
+
+  it("refuses a large body by the length it declares, and stops reading one that declares none", async () => {
+    // Called in this isolate, so the test sees how much of the body the counter asked for.
+    const put = (body: BodyInit, headers: Record<string, string> = {}) =>
+      worker.fetch(
+        new Request(`${BASE}/v1/installs/${ID}`, { method: "PUT", headers, body, duplex: "half" } as RequestInit) as Parameters<typeof worker.fetch>[0],
+        env,
+      );
+
+    let pulled = 0;
+    const endless = () =>
+      new ReadableStream<Uint8Array>({
+        pull(controller) {
+          pulled++;
+          if (pulled > 10_000) controller.close();
+          else controller.enqueue(new Uint8Array(512).fill(0x20));
+        },
+      });
+    expect((await put(endless(), { "Content-Length": "5120000" })).status).toBe(400);
+    // A stream makes its first chunk ready before anyone reads it.
+    expect(pulled).toBeLessThanOrEqual(1);
+    pulled = 0;
+    expect((await put(endless())).status).toBe(400);
+    // 1024 bytes are allowed, in 512-byte chunks: the third chunk is one too many, give or take what the stream had ready.
+    expect(pulled).toBeLessThan(10);
+    expect(await rows()).toEqual([]);
+
+    // A body within the limit is read whole, however it arrives.
+    const small = new Blob([JSON.stringify({ version: "0.2.11" }), " ".repeat(1000)]).stream();
+    expect((await put(small)).status).toBe(204);
+    expect((await rows()).map((r) => r.version)).toEqual(["0.2.11"]);
   });
 
   it("is removed when the owner turns counting off", async () => {

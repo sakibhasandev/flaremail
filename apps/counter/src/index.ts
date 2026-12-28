@@ -47,9 +47,33 @@ async function count(env: Env, now: number): Promise<Count> {
   };
 }
 
+/**
+ * The request's body as text, or null when it is longer than MAX_BODY bytes. Anyone can send
+ * here, so a body is refused by the length it declares, and one that declares none, or less
+ * than it sends, is read no further than the limit.
+ */
+async function readBody(request: Request): Promise<string | null> {
+  if (Number(request.headers.get("Content-Length") ?? 0) > MAX_BODY) return null;
+  if (!request.body) return "";
+  const reader = request.body.getReader();
+  const bytes = new Uint8Array(MAX_BODY);
+  let size = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    if (size + value.byteLength > MAX_BODY) {
+      await reader.cancel();
+      return null;
+    }
+    bytes.set(value, size);
+    size += value.byteLength;
+  }
+  return new TextDecoder().decode(bytes.subarray(0, size));
+}
+
 async function readVersion(request: Request): Promise<string | null> {
-  const text = await request.text();
-  if (text.length > MAX_BODY) return null;
+  const text = await readBody(request);
+  if (text === null) return null;
   try {
     const body = JSON.parse(text) as { version?: unknown };
     return typeof body.version === "string" && VERSION.test(body.version) ? body.version : null;

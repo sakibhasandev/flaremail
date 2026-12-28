@@ -40,6 +40,37 @@ function keptAi({ spam, tab, details }: Pick<MessageAi, "spam" | "tab" | "detail
   return spam || tab || details ? { ...(spam && { spam }), ...(tab && { tab }), ...(details && { details }) } : null;
 }
 
+/**
+ * Mail providers whose addresses anyone can have. Sharing such a domain with someone the
+ * mailbox wrote to says nothing about who is writing.
+ */
+const PUBLIC_MAIL_DOMAINS = new Set([
+  "gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "live.com", "msn.com", "yahoo.com", "ymail.com", "aol.com", "icloud.com",
+  "me.com", "mac.com", "proton.me", "protonmail.com", "gmx.com", "gmx.net", "gmx.de", "web.de", "mail.com", "yandex.com", "yandex.ru",
+  "mail.ru", "qq.com", "163.com", "zoho.com", "fastmail.com",
+]);
+
+/** The addresses in a search entry's "name address" words, in lower case. */
+function addressesIn(words: string): string[] {
+  return words
+    .toLowerCase()
+    .split(/\s+/)
+    .filter((w) => w.includes("@"));
+}
+
+/**
+ * Whether mail sent to `recipients` was written to `sender`, or to someone at the sender's
+ * domain when that is an organization's own. True when the recipients are not known, since
+ * then it cannot be told.
+ */
+function wroteTo(sender: string | null, recipients: string[]): boolean {
+  if (recipients.length === 0) return true;
+  if (!sender) return false;
+  if (recipients.includes(sender)) return true;
+  const domain = sender.slice(sender.lastIndexOf("@") + 1);
+  return !PUBLIC_MAIL_DOMAINS.has(domain) && recipients.some((r) => r.endsWith(`@${domain}`));
+}
+
 /** Stores deliveries and appended messages. */
 export class Arrivals {
   private readonly db: MailboxStore["db"];
@@ -88,19 +119,36 @@ export class Arrivals {
     return hit !== undefined;
   }
 
-  /** Whether In-Reply-To or References names a message the mailbox sent. */
-  private repliesToOwnMail(refs: string[]): boolean {
+  /**
+   * Whether In-Reply-To or References names a message the mailbox sent to the sender, or to
+   * someone at the sender's own domain, as when a colleague of the person written to answers.
+   * Naming the message is not enough: its Message-ID is in every copy of it, so anyone who has
+   * seen one, in a forward or a list's archive, could cite it to pass as a reply. A message
+   * whose recipients the mailbox does not keep counts as before.
+   */
+  private repliesToOwnMail(sender: string | null, refs: string[]): boolean {
     const ids = [...new Set(refs.filter(Boolean))].slice(-21);
     if (ids.length === 0) return false;
+    // The search index's recipients column holds each message's To, Cc and Bcc, as "name address" words.
     const inSent = this.db
-      .select({ one: sql`1` })
+      .select({ recipients: search.recipients })
       .from(messages)
+      .leftJoin(search, eq(search.rowid, messages.seq))
       .where(and(inArray(messages.message_id, ids), inArray(messages.folder_id, this.folders.withRoles(["sent"]))))
-      .limit(1)
-      .get();
-    if (inSent) return true;
+      .limit(ids.length)
+      .all();
+    if (inSent.some((m) => wroteTo(sender, addressesIn(m.recipients ?? "")))) return true;
     // Email Sending gives what it sends a Message-ID of its own.
-    return this.db.select({ one: sql`1` }).from(outboundRefs).where(inArray(outboundRefs.cloudflare_message_id, ids)).limit(1).get() !== undefined;
+    const sends = this.db
+      .select({ id: outboundRefs.outbound_id })
+      .from(outboundRefs)
+      .where(inArray(outboundRefs.cloudflare_message_id, ids))
+      .limit(ids.length)
+      .all();
+    return sends.some(({ id }) => {
+      const to = this.db.select({ address: outboundRecipients.address }).from(outboundRecipients).where(eq(outboundRecipients.outbound_id, id)).all();
+      return wroteTo(sender, to.map((r) => r.address.toLowerCase()));
+    });
   }
 
   /**
@@ -108,9 +156,10 @@ export class Arrivals {
    * details, for the features that `input` says are on. Nothing is asked or looked for in a
    * retry of a delivery already stored, or in mail that a block rule or failed authentication
    * sends to Junk. Neither question is asked about mail from an address the mailbox has
-   * written to, or replies to the mailbox's own mail: people's mail stays in Primary, and key
-   * details in it come from patterns, never the model. The spam filter also skips allowed
-   * senders, and mail that failed authentication but that an allow rule lets in.
+   * written to, or replies to mail the mailbox sent them or their organization: people's mail
+   * stays in Primary, and key details in it come from patterns, never the model. The spam
+   * filter also skips allowed senders, and mail that failed authentication but that an allow
+   * rule lets in.
    */
   questions(input: ArrivalCheckInput): ArrivalQuestions {
     const none: ArrivalQuestions = { spam: false, tab: false, details: "none" };
@@ -124,9 +173,10 @@ export class Arrivals {
     return { spam, tab: input.smart_tabs, details: input.key_details ? "model" : "none" };
   }
 
-  /** Whether mail is from an address the mailbox has written to, or replies to the mailbox's own mail. */
+  /** Whether mail is from an address the mailbox has written to, or replies to mail the mailbox sent the sender or the sender's organization. */
   private isPeoplesMail(sender: string | null, refs: string[]): boolean {
-    return (!!sender && this.hasWrittenTo(sender.toLowerCase())) || this.repliesToOwnMail(refs);
+    const from = sender ? sender.toLowerCase() : null;
+    return (!!from && this.hasWrittenTo(from)) || this.repliesToOwnMail(from, refs);
   }
 
   /** Stores an incoming message in Inbox or Junk, or a delivery-failure notice. Called once per mailbox for each delivery. */

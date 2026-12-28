@@ -244,7 +244,9 @@ describe("an import run, step by step", () => {
       "imap A6 UID SEARCH UID 1:*",
       "imap A7 UID FETCH 4:7,9 (UID FLAGS INTERNALDATE RFC822.SIZE X-GM-MSGID X-GM-LABELS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID)])",
       "exists gm:u@h:900 gm:u@h:901 gm:u@h:902 gm:u@h:903 gm:u@h:904",
-      // g0 is the message to skip, so it is never downloaded. A draft gets the draft flag once.
+      // g0 is the message to skip, so it is never downloaded, and the position past it is saved at once.
+      "save 0/0/1 [Gmail]/All Mail:11:4:1/5",
+      // A draft gets the draft flag once.
       "imap A8 UID FETCH 5:7,9 (UID FLAGS INTERNALDATE RFC822.SIZE X-GM-MSGID X-GM-LABELS BODY.PEEK[])",
       "put g1",
       "put g2",
@@ -365,6 +367,86 @@ describe("an import run, step by step", () => {
       // Counted up to e5, which did not fit; e6 waits for more room.
       "save 3/0/1 INBOX:3:4:4/6",
     ]);
+  });
+});
+
+describe("what must not stop an import for good", () => {
+  it("saves its place as it skips the message that stopped earlier runs, so the next one stopping a run does not undo the skip", async () => {
+    const account: FakeAccount = {
+      username: "u",
+      password: "p",
+      folders: [{ name: "INBOX", attributes: [], uidValidity: 3, messages: [message(1, "k1"), message(2, "k2"), message(3, "k3")] }],
+    };
+    const state = newState();
+    state.crashes = 3;
+    // k1 stopped three runs. This run skips it, and k2 then ends it too (R2 failing stands in for a stopped isolate).
+    const first = await traceRun(account, state, { has: new Set(), putFails: ["k2"] }, { groupSize: 1, skipNext: true });
+    expect(first.result).toBe("Error: R2 is down");
+    expect(first.trace).toContain("save 0/0/1 INBOX:3:1:1/3");
+    expect(state.folders![0]!.last_uid).toBe(1);
+    // k2 gets tries of its own before it is skipped in turn.
+    expect(state.crashes).toBe(0);
+    // The run after three more of those skips k2, not k1 again, and finishes.
+    const second = await traceRun(account, state, { has: new Set() }, { groupSize: 1, skipNext: true });
+    expect(second.result).toBe("done");
+    expect(second.trace.some((t) => t.startsWith("put k1") || t.startsWith("put k2"))).toBe(false);
+    expect(state.job).toMatchObject({ imported: 1, skipped: 2 });
+  });
+
+  it("does not take a message too large for the one that stopped earlier runs", async () => {
+    const account: FakeAccount = {
+      username: "u",
+      password: "p",
+      folders: [
+        { name: "INBOX", attributes: [], uidValidity: 3, messages: [{ uid: 1, raw: rawMessage({ id: "huge", body: "x".repeat(26 * 1024 * 1024) }) }, message(2, "m2"), message(3, "m3")] },
+      ],
+    };
+    const state = newState();
+    const { trace, result } = await traceRun(account, state, { has: new Set() }, { groupSize: 1, skipNext: true });
+    expect(result).toBe("done");
+    // Neither the large message nor m2, the one earlier runs stopped at, is downloaded.
+    expect(trace.filter((t) => t.startsWith("put"))).toEqual(["put m3"]);
+    expect(state.job).toMatchObject({ imported: 1, skipped: 2 });
+  });
+
+  it("leaves out a folder the server will not open, says so beside it, and imports the rest", async () => {
+    const account: FakeAccount = {
+      username: "u",
+      password: "p",
+      folders: [
+        { name: "INBOX", attributes: [], uidValidity: 3, messages: [message(1, "n1")] },
+        { name: "Shared", attributes: [], uidValidity: 4, messages: [message(1, "n2")], refuse: "Permission denied" },
+        { name: "Work", attributes: [], uidValidity: 5, messages: [message(1, "n3")] },
+      ],
+    };
+    const state = newState();
+    const { trace, result } = await traceRun(account, state, { has: new Set() });
+    expect(result).toBe("done");
+    expect(trace.filter((t) => t.startsWith("put"))).toEqual(["put n1", "put n3"]);
+    expect(state.job.folders).toEqual([
+      { source: "INBOX", target: "Inbox", total: 1, done: 1 },
+      { source: "Shared", target: "Shared", total: 0, done: 0, error: "EXAMINE failed: Permission denied" },
+      { source: "Work", target: "Work", total: 1, done: 1 },
+    ]);
+    expect(state.job).toMatchObject({ imported: 2, total: 2 });
+  });
+
+  it("still stops for a limit or a refused sign-in on one folder, which are about the whole account", async () => {
+    for (const [refuse, kind] of [["[LIMIT] Too many folders open", "limit"], ["[AUTHENTICATIONFAILED] Session expired", "auth"]] as const) {
+      const account: FakeAccount = {
+        username: "u",
+        password: "p",
+        // Counted without trouble, so that opening it is what fails.
+        folders: [{ name: "INBOX", attributes: [], uidValidity: 3, messages: [] }, { name: "Odd", attributes: [], uidValidity: 4, messages: [] }],
+      };
+      const state = newState();
+      expect((await traceRun(account, state, { has: new Set() })).result).toBe("done");
+      state.folders![1]!.finished = false;
+      account.folders[1]!.refuse = refuse;
+      const { result } = await traceRun(account, state, { has: new Set() });
+      expect(result).toContain(kind === "limit" ? "[LIMIT]" : "[AUTHENTICATIONFAILED]");
+      expect(state.folders![1]!.error).toBeUndefined();
+    }
   });
 });
 

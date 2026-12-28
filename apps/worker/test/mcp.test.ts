@@ -3,6 +3,7 @@
 // each other.
 
 import { beforeAll, describe, expect, it } from "vitest";
+import { runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import type { ConnectedAgent, CreateApiKeyResponse, Domain, Mailbox, Page, User } from "@flaremail/api";
 import type { Bindings } from "../src/cloudflare/bindings";
@@ -133,7 +134,7 @@ describe("agent keys", () => {
     await json(web(`/v1/users/${dana.id}`, { method: "PATCH", body: { role: "member" } }));
     expect((await mcp(key, { jsonrpc: "2.0", id: 1, method: "tools/list" }, { headers: LEGACY })).status).toBe(401);
     expect((await json<Page<ConnectedAgent>>(web(`/v1/mailboxes/${team.id}/agents`, { as: DANA }))).items).toHaveLength(0);
-    await json(web(`/v1/users/${dana.id}`, { method: "PATCH", body: { role: "domain_admin" } }));
+    await json(web(`/v1/users/${dana.id}`, { method: "PATCH", body: { role: "domain_admin", domain_ids: ["adm.test"] } }));
   });
 });
 
@@ -265,6 +266,44 @@ describe("tools", () => {
     );
     const thread = await tool<{ messages: { text: string }[] }>(reader, "get_thread", { thread_id: threadId });
     expect(thread.messages.map((m) => m.text)).toEqual([expect.stringContaining("The invoice for March"), "Paid, thanks."]);
+  });
+
+  it("read a long conversation's newest messages, a few at a time and in order", async () => {
+    // More messages than are read at once.
+    const replies = ["one", "two", "three", "four", "five"];
+    for (const [i, word] of replies.entries()) {
+      await deliver(
+        mime([
+          "From: Ann <ann@sender.test>",
+          "To: alice@example.com",
+          "Subject: Re: Invoice 4471",
+          `Message-ID: <more.${i}.${Date.now()}@sender.test>`,
+          "",
+          `Reply ${word}.`,
+          "",
+        ]),
+        "ann@sender.test",
+        "alice@example.com",
+      );
+    }
+    // And 500 older ones, as many as a listing of the conversation holds. They are in Trash, so only counted.
+    const stub = appEnv.MAILBOX.getByName(alice.id);
+    await runInDurableObject(stub, (_instance, state) => {
+      state.storage.sql.exec(
+        `WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 500)
+         INSERT INTO messages (id, folder_id, uid, modseq, received_at, size, r2_key, header, structure, envelope, thread_id, subject)
+         SELECT 'msg_old' || i, (SELECT id FROM folders WHERE role = 'trash'), 100000 + i, 1, i, 1, 'none', '', '', '', ?, 'old' FROM n`,
+        threadId,
+      );
+    });
+    const thread = await tool<{ messages: { text: string }[]; in_junk_or_trash_left_out: number }>(reader, "get_thread", { thread_id: threadId });
+    expect(thread.messages.map((m) => m.text)).toEqual([
+      expect.stringContaining("The invoice for March"),
+      "Paid, thanks.",
+      ...replies.map((word) => `Reply ${word}.`),
+    ]);
+    expect(thread.in_junk_or_trash_left_out).toBe(500 - 7);
+    await runInDurableObject(stub, (_instance, state) => void state.storage.sql.exec("DELETE FROM messages WHERE id LIKE 'msg_old%'"));
   });
 
   it("tell the agent what was wrong with its arguments", async () => {

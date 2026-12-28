@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { cleanCss, cssString, remoteViaWorker, shownCids, urlKind } from "./messageUrls";
+import { cleanCss, cssString, linkedCids, remoteViaWorker, shownCids, urlKind } from "./messageUrls";
 
 const PAGE = "https://mail.example.com/mail/mb1/inbox/msg_1";
 const clean = (css: string) => cleanCss(css, PAGE).css;
@@ -274,6 +274,39 @@ describe("cleanCss with remote content allowed", () => {
   });
 });
 
+describe("cleanCss with the message's own attachments", () => {
+  const ATTACHMENTS = "/v1/mailboxes/mb1/messages/m1/attachments";
+  const cidUrl = (cid: string) => (cid.toLowerCase().startsWith("bg") ? `${ATTACHMENTS}/2?inline=1` : null);
+  const own = (css: string, remotePath?: string) => cleanCss(css, PAGE, remotePath, cidUrl).css;
+
+  it("loads a cid: image from the attachment, in url() and in a string", () => {
+    expect(own("td { background: url(cid:bg@x) no-repeat }")).toBe(`td { background: url("${ATTACHMENTS}/2?inline=1") no-repeat }`);
+    expect(own(`td { background: url( "CID:BG@x" ) }`)).toBe(`td { background: url( "${ATTACHMENTS}/2?inline=1" ) }`);
+    expect(own(`td { background: image-set('cid:bg@x' 1x) }`)).toBe(`td { background: image-set("${ATTACHMENTS}/2?inline=1" 1x) }`);
+  });
+
+  it("leaves one that names no attachment, and every one without a resolver", () => {
+    expect(own("td { background: url(cid:gone@x) }")).toBe("td { background: url(cid:gone@x) }");
+    expect(clean("td { background: url(cid:bg@x) }")).toBe("td { background: url(cid:bg@x) }");
+  });
+
+  it("leaves a font as written: an attachment is served as a picture only", () => {
+    const css = "@font-face { font-family: f; src: url(cid:bg@x) }";
+    expect(own(css)).toBe(css);
+  });
+
+  it("rewrites it next to a remote image, each to its own place", () => {
+    const css = `td { background: url(cid:bg@x), url(${"https://cdn.example.net/a.png"}) }`;
+    expect(own(css, REMOTE)).toBe(`td { background: url("${ATTACHMENTS}/2?inline=1"), url("${via("https://cdn.example.net/a.png")}") }`);
+    expect(cleanCss(css, PAGE, REMOTE, cidUrl).remote).toBe(true);
+    expect(cleanCss("td { background: url(cid:bg@x) }", PAGE, undefined, cidUrl).remote).toBe(false);
+  });
+
+  it("still drops a declaration that also refers to this site", () => {
+    expect(own("td { background: url(cid:bg@x), url(/cdn-cgi/access/logout); color: red }")).toBe("td {; color: red }");
+  });
+});
+
 describe("shownCids", () => {
   it("finds the content IDs HTML shows, as attachments write them", () => {
     const html = `<img src="cid:Logo@Example.com"><img src='CID:photo%40x.test'><td style="background:url(cid:bg@x)"><td style="background:url(&quot;cid:tile@x&quot;)"><img src="cid:a&amp;b@x">`;
@@ -282,6 +315,13 @@ describe("shownCids", () => {
 
   it("reads an ID with spaces and brackets to the end of its attribute", () => {
     expect(shownCids(`<img src="cid:Scan (1).png"><img src='cid:b (2).png'>`)).toEqual(new Set(["scan (1).png", "b (2).png"]));
+  });
+
+  it("does not count an attachment the HTML only links to, which shows nothing", () => {
+    const html = `<a href="cid:report@x">The report</a><a HREF = 'cid:Notes@x'>Notes</a><area href=cid:map@x><a href="cid:logo@x"><img src="cid:logo@x"></a>`;
+    expect(shownCids(html)).toEqual(new Set(["logo@x"]));
+    expect(linkedCids(html)).toEqual(new Set(["report@x", "notes@x", "map@x"]));
+    expect(linkedCids(`<img src="cid:logo@x">`)).toEqual(new Set());
   });
 
   it("takes a malformed percent-encoding as it is, and finds none in other HTML", () => {

@@ -5,15 +5,20 @@
 // page of each list, and the messages opened last. Never credentials, admin lists or searches.
 //
 // Each person's copy is kept under the tag the Worker names them by in the page it serves
-// (personTag in packages/core/src/http/app.ts). Opening the inbox as someone else deletes the other
-// copies without showing them. Signing out deletes it, and so does turning it off in Settings.
+// (personTag in packages/core/src/lib/person.ts). Opening the inbox as someone else deletes the
+// other copies without showing them. Signing out deletes it, and so does turning it off in Settings.
+//
+// The page's tag says who it was served to, not who is signed in now: in a tab left open, the
+// sign-in can become someone else's. `GET /v1/me` names the person it answers for with the same
+// tag, and when the two differ the copy is deleted and the page loaded again (`leaveIfSomeoneElse`),
+// so one person's mail is never saved under another's tag.
 
 import type { DehydratedState, QueryClient, QueryKey } from "@tanstack/react-query";
 import { persistQueryClientRestore, persistQueryClientSave, type PersistedClient, type Persister } from "@tanstack/query-persist-client-core";
 import type { Me } from "@flaremail/api";
 import { version } from "../../../../package.json";
 import { ApiError } from "./api";
-import { keepMailPreference } from "./prefs";
+import { forgetPerson, keepFor, keepMailPreference } from "./prefs";
 
 type DehydratedQuery = DehydratedState["queries"][number];
 
@@ -150,10 +155,15 @@ const atMost = (work: Promise<unknown>, ms: number) => Promise.race([work, new P
 
 // ---------------------------------------------------------------- keeping the copy
 
-/** The tag the Worker names the signed-in person by. The dev server's page has none; it uses its own. */
+/** The tag the Worker wrote in the page for the person it served it to, or null: the dev server's page has none. */
+function pageTag(): string | null {
+  if (typeof document === "undefined") return null;
+  return document.querySelector<HTMLMetaElement>('meta[name="flaremail-person"]')?.content || null;
+}
+
+/** The tag the copy is kept under: the page's, or on the dev server one of its own. */
 function personTag(): string | null {
-  const tag = document.querySelector<HTMLMetaElement>('meta[name="flaremail-person"]')?.content;
-  return tag || (import.meta.env.DEV ? "dev" : null);
+  return pageTag() ?? (import.meta.env.DEV ? "dev" : null);
 }
 
 /** Stops saving, while saving goes on. */
@@ -203,9 +213,12 @@ function startSaving(queryClient: QueryClient, persister: Persister) {
  * Without IndexedDB, or with the copy turned off, the inbox starts as it would without one.
  */
 export async function openMailCache(queryClient: QueryClient): Promise<void> {
-  if (stopSaving) return;
+  if (stopSaving || someoneElse) return;
   const tag = personTag();
-  if (!tag || typeof indexedDB === "undefined") return;
+  if (!tag) return;
+  // What the browser keeps about a person outside the copy goes when the person changes too.
+  keepFor(tag);
+  if (typeof indexedDB === "undefined") return;
   if (!keepMailPreference.on()) {
     await atMost(forgetMail(), RESTORE_WAIT_MS);
     return;
@@ -219,7 +232,51 @@ export async function openMailCache(queryClient: QueryClient): Promise<void> {
     // An unreadable copy is deleted by the restore; the inbox loads from the server.
   });
   await atMost(restore, RESTORE_WAIT_MS);
+  // A copy that names someone else, however it came to be under this tag, is not shown.
+  if (isSomeoneElse(queryClient.getQueryData<Me>(["me"]), pageTag())) {
+    queryClient.clear();
+    await atMost(forgetMail(), RESTORE_WAIT_MS);
+  }
   startSaving(queryClient, persister);
+}
+
+/** Whether the server's answer names a person other than `tag`'s. One without a name, as from an API key, says nothing. */
+export function isSomeoneElse(me: Pick<Me, "person"> | undefined, tag: string | null): boolean {
+  return Boolean(tag && me?.person && me.person !== tag);
+}
+
+const RELOADED_AT = "flaremail:reloaded-for-person";
+/** A second mismatch this soon after loading the page again is not a new sign-in; loading it again would loop. */
+const RELOAD_GAP_MS = 30_000;
+/** Set once the person signed in was found not to be the page's: nothing is saved on this page again. */
+let someoneElse: "reloading" | "staying" | null = null;
+
+/**
+ * Called with each answer to `GET /v1/me`. When it is for someone other than the person the page
+ * was served to (they signed in as someone else in another tab, or on a shared computer), this
+ * stops saving, deletes what the browser kept, and loads the page again, which the Worker then
+ * serves to the person signed in now. Returns whether the page is being loaded again, in which
+ * case the answer is not for showing.
+ *
+ * The page is loaded again only once: should the new page still not match, saving stays off
+ * and the inbox goes on without its copy rather than load again and again.
+ */
+export function leaveIfSomeoneElse(me: Pick<Me, "person">): boolean {
+  if (!isSomeoneElse(me, pageTag())) return false;
+  if (someoneElse) return someoneElse === "reloading";
+  someoneElse = "staying";
+  try {
+    if (Date.now() - Number(sessionStorage.getItem(RELOADED_AT) ?? 0) >= RELOAD_GAP_MS) {
+      sessionStorage.setItem(RELOADED_AT, String(Date.now()));
+      someoneElse = "reloading";
+    }
+  } catch {
+    // Without session storage there is no telling a loop from a new sign-in: the page stays.
+  }
+  forgetPerson();
+  const forgotten = atMost(forgetMail(), RESTORE_WAIT_MS);
+  if (someoneElse === "reloading") void forgotten.finally(() => window.location.reload());
+  return someoneElse === "reloading";
 }
 
 /** Stops keeping a copy, and deletes every copy in this browser. */
@@ -234,10 +291,14 @@ export async function forgetMail(): Promise<void> {
   }
 }
 
-/** A Sign out link's click: deletes this browser's copy, then signs out through Access, so no mail is left behind. */
+/**
+ * A Sign out link's click: deletes this browser's copy and what else it keeps about the person
+ * (lib/prefs.ts), then signs out through Access, so nothing of theirs is left behind.
+ */
 export function signOut(event: { preventDefault: () => void; currentTarget: { href: string } }) {
   event.preventDefault();
   const href = event.currentTarget.href;
+  forgetPerson();
   void atMost(forgetMail(), RESTORE_WAIT_MS).finally(() => window.location.assign(href));
 }
 

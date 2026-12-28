@@ -6,6 +6,7 @@ import {
   CATEGORIES,
   UNSUBSCRIBED_KEYWORD,
   type ApiErrorBody,
+  type BatchItem,
   type BatchRequest,
   type MessageDetail,
   type MessageIndexEntry,
@@ -16,6 +17,7 @@ import {
   type UnsubscribeResult,
 } from "@flaremail/api";
 import type { Platform } from "../../platform";
+import { readsMail } from "../../auth/context";
 import { mailboxAddresses, type MailboxRow } from "../../directory/directory";
 import { findByMeaning } from "../../ai/meaning";
 import { normalizeAddress } from "../../lib/address";
@@ -71,7 +73,7 @@ messageRoutes.get("/mailboxes/:mailbox/messages", async (c) => {
     );
   }
   if (q.thread !== undefined) {
-    const page = await stub.listMessages({ thread: requireString(q.thread, "thread", 64) });
+    const page = await stub.listMessages({ thread: requireString(q.thread, "thread", 64), newest: q.newest === "1" });
     const pictures = await senderPictures(c.env, mailbox.id, page.items);
     return c.json({ ...page, items: page.items.map((m) => ({ ...m, from_picture: pictures.get(m.id) })) });
   }
@@ -156,6 +158,11 @@ messageRoutes.post("/mailboxes/:mailbox/messages", async (c) => {
 messageRoutes.post("/mailboxes/:mailbox/messages/batch", async (c) => {
   const body = await readJson<BatchRequest>(c);
   const { mailbox, stub } = await openMailbox(c, "write");
+  // The result names each message it changed. A key that may not read mail names them itself:
+  // a range of UIDs would otherwise tell it which messages a folder holds, and their flags.
+  if (body.uids !== undefined && !readsMail(c.get("auth"))) {
+    throw forbidden("Without the read permission, name the messages by ids, not by folder_id and uids.");
+  }
   return c.json(await stub.batch(body, batchOptions(mailbox)));
 });
 
@@ -369,7 +376,13 @@ messageRoutes.patch("/mailboxes/:mailbox/messages/:id", async (c) => {
     throw badRequest("details_feedback must be right or wrong.");
   }
   const { mailbox, stub } = await openMailbox(c, "write");
-  return c.json(await stub.updateMessage(c.req.param("id")!, body, batchOptions(mailbox)));
+  const message = await stub.updateMessage(c.req.param("id")!, body, batchOptions(mailbox));
+  if (readsMail(c.get("auth"))) return c.json(message);
+  // A key that may change mail but not read it learns where the message now is, as a batch's
+  // item says, and nothing of who wrote it or what it says.
+  const { id, folder_id, uid, modseq, flags } = message;
+  const placed: BatchItem = { id, folder_id, uid, modseq, flags };
+  return c.json(placed);
 });
 
 messageRoutes.delete("/mailboxes/:mailbox/messages/:id", async (c) => {

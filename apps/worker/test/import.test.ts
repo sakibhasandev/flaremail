@@ -3,15 +3,17 @@
 // uploaded from export files.
 
 import { afterEach, beforeAll, describe, expect, it } from "vitest";
-import { runDurableObjectAlarm } from "cloudflare:test";
+import { runDurableObjectAlarm, runInDurableObject } from "cloudflare:test";
 import { env, exports } from "cloudflare:workers";
 import type { Folder, ImportJob, ImportMessageResult, Mailbox, Me, MessageSummary, Page } from "@flaremail/api";
 import { ImapClient, decodeFolderName, parseInternalDate, parseValues, setTransportFactory } from "@flaremail/core/import/imap";
+import { MAX_LIMIT_WAITS } from "@flaremail/core/import/job";
 import { runImport, summarize, type ImportState, type RunDeps } from "@flaremail/core/import/run";
 import type { ImportCandidate, ImportItem, ImportItemResult } from "@flaremail/core/mailbox/types";
 import { cleanFolderName, gmailFolder, parseTakeoutLabels, planFolders, takeoutPlacement } from "@flaremail/core/import/mapping";
 import { filePlacement, toCrlf } from "@flaremail/core/import/file";
 import { parseHeaderFields } from "@flaremail/core/mail/mime";
+import type { MailImport } from "../src/index";
 import { deliver, json, web } from "./helpers";
 import { fakeImapServer, rawMessage, type FakeAccount } from "@flaremail/core/test/fake-imap";
 
@@ -100,6 +102,44 @@ describe("folder and label mapping", () => {
       ["INBOX.Work.2026", { name: "Work/2026" }],
       ["Pro*jects", { name: "Pro_jects" }],
     ]);
+  });
+
+  it("treats a folder inside Trash or Junk as deleted mail or spam: left out with them, under them otherwise", () => {
+    const listed = [
+      folder("INBOX", [], "."),
+      folder("INBOX.Trash", [], "."),
+      folder("INBOX.Trash.Old Projects", [], "."),
+      folder("INBOX.Trash.Old Projects.2019", [], "."),
+      // The server marks this one, whatever it is called.
+      folder("Papierkorb2", ["\\Trash"], "."),
+      folder("Papierkorb2.Alt", [], "."),
+      folder("Spam", [], "."),
+      folder("Spam.Newsletters", [], "."),
+      // Not inside Trash: only a name that starts the same.
+      folder("Trashy novels", [], "."),
+      folder("Work.Trash", [], "."),
+    ];
+    const without = planFolders(listed, { gmail: false, includeTrashAndJunk: false });
+    expect(without.map((p) => [p.name, p.target])).toEqual([
+      ["INBOX", { role: "inbox" }],
+      ["Trashy novels", { name: "Trashy novels" }],
+      ["Work.Trash", { name: "Work/Trash" }],
+    ]);
+    const withThem = planFolders(listed, { gmail: false, includeTrashAndJunk: true });
+    expect(withThem.map((p) => [p.name, p.target])).toEqual([
+      ["INBOX", { role: "inbox" }],
+      ["Trashy novels", { name: "Trashy novels" }],
+      ["Work.Trash", { name: "Work/Trash" }],
+      ["Spam", { role: "junk" }],
+      ["Spam.Newsletters", { name: "Junk/Newsletters" }],
+      ["INBOX.Trash", { role: "trash" }],
+      ["INBOX.Trash.Old Projects", { name: "Trash/Old Projects" }],
+      ["INBOX.Trash.Old Projects.2019", { name: "Trash/Old Projects/2019" }],
+      ["Papierkorb2", { role: "trash" }],
+      ["Papierkorb2.Alt", { name: "Trash/Alt" }],
+    ]);
+    // Gmail's Trash holds no folders, and its labels are not read from the list.
+    expect(planFolders([folder("[Gmail]/Trash", ["\\Trash"]), folder("[Gmail]/Trash/x")], { gmail: true, includeTrashAndJunk: true })).toHaveLength(1);
   });
 
   it("puts each Gmail message in one folder", () => {
@@ -368,8 +408,130 @@ describe("importing from another IMAP server", () => {
     await json(web(`/v1/mailboxes/${mailbox.id}`, { method: "PATCH", body: { quota_bytes: null } }));
   });
 
+  it("leaves out a folder inside Trash unless Trash is asked for, and a folder the server will not open", async () => {
+    serve({
+      username: "tidy@host.test",
+      password: "secret",
+      folders: [
+        { name: "INBOX", attributes: [], uidValidity: 1, messages: [{ uid: 1, raw: rawMessage({ id: "t1" }) }] },
+        { name: "Trash", attributes: ["\\Trash"], uidValidity: 2, messages: [] },
+        { name: "Trash/Old Projects", attributes: [], uidValidity: 3, messages: [{ uid: 1, raw: rawMessage({ id: "t2" }) }] },
+        { name: "Team", attributes: [], uidValidity: 4, messages: [{ uid: 1, raw: rawMessage({ id: "t3" }) }], refuse: "Permission denied" },
+        { name: "Zebra", attributes: [], uidValidity: 5, messages: [{ uid: 1, raw: rawMessage({ id: "t4" }) }] },
+      ],
+    });
+    const started = await json<ImportJob>(
+      web(`${mb()}/imports`, { method: "POST", body: { provider: "other", host: "imap.host.test", username: "tidy@host.test", password: "secret" } }),
+    );
+    const job = await runUntilDone(started.id);
+    // The refused folder did not end the import: Zebra, sorted after it, came across.
+    expect(job).toMatchObject({ status: "done", imported: 2, error: null });
+    expect(job.folders).toEqual([
+      { source: "INBOX", target: "Inbox", total: 1, done: 1 },
+      { source: "Team", target: "Team", total: 0, done: 0, error: "EXAMINE failed: Permission denied" },
+      { source: "Zebra", target: "Zebra", total: 1, done: 1 },
+    ]);
+    expect((await folders()).some((f) => /Old Projects/.test(f.name))).toBe(false);
+    expect((await web(`${mb()}/imports/${job.id}`, { method: "DELETE" })).status).toBe(204);
+  });
+
+  /** An import's saved state, changed by `change` when given. Undefined once the import has ended and deleted it. */
+  const savedState = (id: string, change?: (s: ImportState) => void) =>
+    runInDurableObject(env.IMPORTS.getByName(id), async (_instance: MailImport, ctx) => {
+      const state = await ctx.storage.get<ImportState>("state");
+      if (state && change) {
+        change(state);
+        await ctx.storage.put("state", state);
+      }
+      return state;
+    });
+
+  /** Starts an import of `account`, changes its saved state, and runs it once. */
+  async function runOnce(account: FakeAccount, change: (s: ImportState) => void): Promise<ImportJob> {
+    serve(account);
+    const started = await json<ImportJob>(
+      web(`${mb()}/imports`, { method: "POST", body: { provider: "other", host: "imap.host.test", username: account.username, password: account.password } }),
+    );
+    await savedState(started.id, change);
+    return runUntilDone(started.id);
+  }
+
+  const twoFolders = (username: string): FakeAccount => ({
+    username,
+    password: "secret",
+    failBodiesWith: "Server busy",
+    folders: [
+      { name: "INBOX", attributes: [], uidValidity: 1, messages: [{ uid: 1, raw: rawMessage({ id: `${username}-1` }) }] },
+      { name: "Later", attributes: [], uidValidity: 2, messages: [{ uid: 1, raw: rawMessage({ id: `${username}-2` }) }] },
+    ],
+  });
+
+  it("gives up after failures in a row only when nothing was copied between them", async () => {
+    // One more failure would end either import. The first copies a folder before the server fails it.
+    const moving = await runOnce({ ...twoFolders("moving@host.test"), failBodiesAfter: 1 }, (s) => (s.failures = 6));
+    expect(moving).toMatchObject({ status: "waiting", imported: 1 });
+    expect((await savedState(moving.id))?.failures).toBe(1);
+    expect((await web(`${mb()}/imports/${moving.id}`, { method: "DELETE" })).status).toBe(204);
+
+    const stuck = await runOnce(twoFolders("stuck@host.test"), (s) => (s.failures = 6));
+    expect(stuck).toMatchObject({ status: "failed", imported: 0 });
+    expect(stuck.error?.code).toBe("protocol");
+    expect(await savedState(stuck.id)).toBeUndefined();
+    expect((await web(`${mb()}/imports/${stuck.id}`, { method: "DELETE" })).status).toBe(204);
+  });
+
+  it("stops waiting for a provider's limit after two days with nothing copied, and forgets the password", async () => {
+    const limited = (username: string): FakeAccount => ({ ...twoFolders(username), failBodiesWith: "[UNAVAILABLE] Account locked, try again later" });
+    const waiting = await runOnce(limited("patient@host.test"), (s) => (s.limit_waits = MAX_LIMIT_WAITS - 1));
+    expect(waiting.status).toBe("waiting");
+    expect((await savedState(waiting.id))?.limit_waits).toBe(MAX_LIMIT_WAITS);
+    expect((await web(`${mb()}/imports/${waiting.id}`, { method: "DELETE" })).status).toBe(204);
+
+    const ended = await runOnce(limited("locked@host.test"), (s) => (s.limit_waits = MAX_LIMIT_WAITS));
+    expect(ended.status).toBe("failed");
+    expect(ended.error?.code).toBe("provider_limit");
+    expect(ended.error?.message).toMatch(/two days/);
+    expect(await savedState(ended.id)).toBeUndefined();
+    expect((await web(`${mb()}/imports/${ended.id}`, { method: "DELETE" })).status).toBe(204);
+
+    // Mail copied before the limit starts the count again.
+    const moving = await runOnce({ ...limited("partly@host.test"), failBodiesAfter: 1 }, (s) => (s.limit_waits = MAX_LIMIT_WAITS));
+    expect(moving).toMatchObject({ status: "waiting", imported: 1 });
+    expect((await savedState(moving.id))?.limit_waits).toBe(1);
+    expect((await web(`${mb()}/imports/${moving.id}`, { method: "DELETE" })).status).toBe(204);
+  });
+
+  it("keeps no password when the import could not be recorded", async () => {
+    const account: FakeAccount = { username: "twice@host.test", password: "secret", folders: [{ name: "INBOX", attributes: [], uidValidity: 1, messages: [] }] };
+    serve(account);
+    const input = {
+      id: "imp_recorded_once",
+      mailbox_id: mailbox.id,
+      provider: "other" as const,
+      config: { host: "imap.host.test", port: 993, security: "tls" as const, username: account.username, password: account.password, include_trash_and_junk: false },
+    };
+    await runInDurableObject(env.IMPORTS.getByName(input.id), (instance: MailImport) => instance.start(input));
+    // A second object cannot record a job under the same ID, and must then hold nothing.
+    const other = env.IMPORTS.getByName("imp_not_recorded");
+    const outcome = await runInDurableObject(other, async (instance: MailImport, ctx) => {
+      const error = await instance.start(input).then(
+        () => null,
+        (err: unknown) => err,
+      );
+      return { failed: error !== null, state: await ctx.storage.get("state"), alarm: await ctx.storage.getAlarm() };
+    });
+    expect(outcome).toEqual({ failed: true, state: undefined, alarm: null });
+    // The first import is untouched.
+    expect((await savedState(input.id))?.config.password).toBe("secret");
+    expect((await web(`${mb()}/imports/${input.id}`, { method: "DELETE" })).status).toBe(204);
+  });
+
   it("checks the request", async () => {
     const bad = async (body: unknown) => (await web(`${mb()}/imports`, { method: "POST", body })).status;
+    // Addresses that only something beside flaremail could have, never a mail provider.
+    for (const host of ["127.0.0.1", "10.0.0.5", "192.168.1.10", "172.16.0.1", "169.254.169.254", "0.0.0.0", "100.64.0.1", "imap.localhost", "[::1]", "::1"]) {
+      expect(await bad({ provider: "other", host, username: "a", password: "b" })).toBe(400);
+    }
     expect(await bad({ provider: "outlook", username: "a", password: "b" })).toBe(400);
     expect(await bad({ provider: "other", username: "a", password: "b" })).toBe(400);
     expect(await bad({ provider: "other", host: "not a host", username: "a", password: "b" })).toBe(400);

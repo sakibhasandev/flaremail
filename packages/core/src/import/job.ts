@@ -18,7 +18,7 @@ import { imports } from "../directory/schema";
 import { ApiError } from "../lib/errors";
 import { deleteUnreferenced, putRaw } from "../mail/ingest";
 import { ImapError, connectAndLogin, quoteMessage, type ImapClient } from "./imap";
-import { AllMailHidden, ImportStopped, MailboxFull, runImport, summarize, type ImportConfig, type ImportState } from "./run";
+import { AllMailHidden, ImportStopped, MailboxFull, progressOf, runImport, summarize, type ImportConfig, type ImportState } from "./run";
 
 /** How long one run imports before it saves and schedules the next. */
 const RUN_MS = 60_000;
@@ -29,6 +29,13 @@ const GROUP_SIZE = 25;
 const BACKOFF_MS = [60_000, 2 * 60_000, 5 * 60_000, 15 * 60_000, 30 * 60_000, 60 * 60_000];
 /** Gmail limits IMAP downloads per day; its limit resets within a day. */
 const LIMIT_WAIT_MS = 60 * 60_000;
+/**
+ * Waits for a provider's limit in a row, with nothing copied between them, before the import
+ * fails: two days, twice what a daily limit takes to pass. An answer worded like a limit can be
+ * permanent, such as a locked account's, and the import must not sign in every hour, with the
+ * password kept, for ever.
+ */
+export const MAX_LIMIT_WAITS = 48;
 /** A run that has not saved for this long has stopped; the next request starts another. */
 export const STALE_MS = 10 * 60_000;
 
@@ -138,8 +145,9 @@ export class MailImport implements HostedObject {
       updated_at: now,
       finished_at: null,
     };
-    const state: ImportState = { job, config: input.config, folders: null, failures: 0, crashes: 0, running_since: null };
-    await this.host.store.put("state", state);
+    const state: ImportState = { job, config: input.config, folders: null, failures: 0, crashes: 0, running_since: null, limit_waits: 0 };
+    // The row first: it is what the API lists and stops an import by. Were the state stored
+    // first and the row then refused, the password would stay here with nothing to reach it by.
     await this.env.db
       .insert(imports)
       .values({
@@ -152,7 +160,16 @@ export class MailImport implements HostedObject {
         created_at: now,
         updated_at: now,
       });
-    await this.host.timer.set(now);
+    try {
+      await this.host.store.put("state", state);
+      await this.host.timer.set(now);
+    } catch (err) {
+      // Neither half is left without the other: no password without a row, no row without a run.
+      await this.host.timer.clear().catch(() => undefined);
+      await this.host.deleteAll().catch(() => undefined);
+      await this.env.db.delete(imports).where(eq(imports.id, job.id)).catch(() => undefined);
+      throw err;
+    }
     return job;
   }
 
@@ -185,6 +202,7 @@ export class MailImport implements HostedObject {
     state.job.status = "running";
     state.job.retry_at = null;
     let client: ImapClient | null = null;
+    const before = progressOf(state);
     try {
       await this.save(state);
       client = await connectAndLogin(this.env.sockets, state.config, state.config.username, state.config.password);
@@ -202,6 +220,7 @@ export class MailImport implements HostedObject {
         skipNext: state.crashes >= 3,
       });
       state.failures = 0;
+      state.limit_waits = 0;
       state.crashes = 0;
       state.running_since = null;
       state.job.error = null;
@@ -215,6 +234,13 @@ export class MailImport implements HostedObject {
       if (err instanceof ImportStopped || this.stopped) return;
       state.running_since = null;
       state.crashes = 0;
+      // A run that copied something before it failed counts as progress: a provider that drops
+      // every session after some mail still gets the whole account across, and only failures
+      // with nothing between them add up to giving up.
+      if (progressOf(state) > before) {
+        state.failures = 0;
+        state.limit_waits = 0;
+      }
       await this.handleFailure(state, err);
     } finally {
       await client?.logout();
@@ -231,6 +257,12 @@ export class MailImport implements HostedObject {
     }
     let wait: number;
     if (error.code === "provider_limit") {
+      state.limit_waits = (state.limit_waits ?? 0) + 1;
+      if (state.limit_waits > MAX_LIMIT_WAITS) {
+        const message = `${error.message} It has said so for two days with nothing copied, so the import stopped. Start it again once the account can be read.`;
+        await this.finish(state, "failed", { code: error.code, message });
+        return;
+      }
       wait = LIMIT_WAIT_MS;
     } else {
       state.failures++;

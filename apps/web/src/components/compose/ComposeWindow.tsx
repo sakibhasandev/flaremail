@@ -28,8 +28,9 @@ import {
   type ComposeState,
 } from "../../lib/compose";
 import { formatBytes, parseAddressInput } from "../../lib/format";
-import { shownCids } from "../../lib/messageUrls";
+import { linkedCids, shownCids } from "../../lib/messageUrls";
 import { composeBodies, htmlToPlain, textToHtml } from "../../lib/richtext";
+import { saveClosedDraft, type DraftNotices } from "../../lib/unsavedDrafts";
 import { Dialog } from "@base-ui/react/dialog";
 import { Popover } from "@base-ui/react/popover";
 import { Toggle } from "@base-ui/react/toggle";
@@ -44,7 +45,21 @@ import { QuotedText } from "./QuotedText";
 /** Attachments are base64 in the JSON body; keep the whole message under the 25 MiB limit. */
 const MAX_ATTACHMENT_BYTES = 18 * 1024 * 1024;
 
-export function ComposeWindow({ mailboxId, search, leave }: { mailboxId: string; search: ComposeSearch; leave: () => void }) {
+export function ComposeWindow({
+  mailboxId,
+  search,
+  leave,
+  onDraftId,
+  raised = 0,
+}: {
+  mailboxId: string;
+  search: ComposeSearch;
+  leave: () => void;
+  /** Told the draft's ID each time a save gives it a new one, so opening that draft finds this window. */
+  onDraftId?: (id: string) => void;
+  /** Goes up each time the draft this window holds is opened again: a minimized window comes back. */
+  raised?: number;
+}) {
   const { data: me } = useSuspenseQuery(meQuery);
   const mailbox = me.mailboxes.find((m) => m.id === mailboxId)!;
   const sourceId = search.reply ?? search.forward ?? search.draft;
@@ -97,6 +112,8 @@ export function ComposeWindow({ mailboxId, search, leave }: { mailboxId: string;
       draftId={search.draft}
       startsWithText={search.reply !== undefined && Boolean(search.text)}
       title={composeTitle(search)}
+      onDraftId={onDraftId}
+      raised={raised}
     />
   );
 }
@@ -133,6 +150,7 @@ function requestBody(s: ComposeState, displayName: string) {
   // HTML like other webmail, with a plain-text version for mail apps that want one.
   const { html, text } = composeBodies(s.html, s.quote);
   const shown = shownCids(html);
+  const linked = linkedCids(html);
   return {
     from: { name: displayName, address: s.from },
     to: parseAddressInput(s.to).addresses,
@@ -144,14 +162,16 @@ function requestBody(s: ComposeState, displayName: string) {
     in_reply_to: s.inReplyTo,
     references: s.references,
     attachments: s.attachments.map((a) => {
-      // An inline image whose quote was removed goes as an ordinary attachment.
-      const inline = a.disposition === "inline" && Boolean(a.content_id) && shown.has(a.content_id!.toLowerCase());
+      // An inline image whose quote was removed goes as an ordinary attachment. So does one the
+      // text only links to, which keeps its ID so that the link still finds it.
+      const cid = a.content_id?.toLowerCase();
+      const inline = a.disposition === "inline" && cid !== undefined && shown.has(cid);
       return {
         filename: a.filename,
         content_type: a.content_type,
         content: a.content,
         disposition: inline ? ("inline" as const) : ("attachment" as const),
-        content_id: inline ? a.content_id : undefined,
+        content_id: inline || (cid !== undefined && linked.has(cid)) ? a.content_id : undefined,
       };
     }),
   };
@@ -164,6 +184,8 @@ function ComposeForm({
   draftId: initialDraftId,
   startsWithText = false,
   title,
+  onDraftId,
+  raised,
 }: {
   mailbox: Mailbox;
   initial: ComposeState;
@@ -172,6 +194,8 @@ function ComposeForm({
   /** A reply that starts with text, such as a suggested reply: the caret goes after it. */
   startsWithText?: boolean;
   title: string;
+  onDraftId?: (id: string) => void;
+  raised: number;
 }) {
   const [state, setState] = useState(initial);
   const [showCc, setShowCc] = useState(Boolean(initial.cc));
@@ -203,6 +227,10 @@ function ComposeForm({
   const confirm = useConfirm();
   // Docked and minimized, the window sits over the page without blocking it; expanded, it is modal.
   const [mode, setMode] = useState<WindowMode>("dock");
+  // The draft in this window was opened again from the list: it is here already, perhaps minimized.
+  useEffect(() => {
+    if (raised > 0) setMode((m) => (m === "min" ? "dock" : m));
+  }, [raised]);
   const emojiPopup = useRef<HTMLDivElement>(null);
   const [formatting, setFormatting] = useState(true);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
@@ -278,31 +306,52 @@ function ComposeForm({
     if (!closedRef.current && !sentRef.current) saveTimer.current = setTimeout(() => void saveDraft(), 2500);
   };
 
-  const saveDraft = useCallback(async (): Promise<void> => {
+  /** The latest `onDraftId`, for a save that ends after a render changed it. */
+  const onDraftIdRef = useRef(onDraftId);
+  onDraftIdRef.current = onDraftId;
+
+  /**
+   * Saves the draft if it has changes. `last` is the save the window starts as it closes: should
+   * it fail, nothing here is left to show that or to try again, so the draft is handed on to be
+   * tried again and, failing that, reported (lib/unsavedDrafts.ts).
+   */
+  const saveDraft = useCallback(async (last = false): Promise<void> => {
     // The window's last save starts as it closes; nothing is saved after.
     if (closedRef.current) return;
-    if (saving.current) await saving.current;
+    // Every save under way, not only the one found first: two callers that waited on the same
+    // save go on one after the other, and the second must wait for the save the first then starts.
+    // Close would otherwise find nothing left to save and leave while that save could still fail.
+    while (saving.current) await saving.current;
     // A draft saved while sending would outlive the send, which deletes only the draft it
     // carried; changes made meanwhile are saved should the send fail (see `send`).
     if (!dirty.current || sendingRef.current || sentRef.current) return;
     dirty.current = false;
     setDraftStatus("saving");
-    const req: SaveDraftRequest = { ...requestBody(stateRef.current, mailbox.display_name), replace_id: draftId.current };
-    saving.current = api<AppendResult>(`${base}/drafts`, { method: "POST", body: req })
-      .then((res) => {
-        draftId.current = res.id;
-        setDraftStatus("saved");
-        void qc.invalidateQueries({ queryKey: keys.folders(mailbox.id) });
-      })
+    const body = requestBody(stateRef.current, mailbox.display_name);
+    const post = async () => {
+      const req: SaveDraftRequest = { ...body, replace_id: draftId.current };
+      const res = await api<AppendResult>(`${base}/drafts`, { method: "POST", body: req });
+      draftId.current = res.id;
+      onDraftIdRef.current?.(res.id);
+      void qc.invalidateQueries({ queryKey: keys.folders(mailbox.id) });
+    };
+    saving.current = post()
+      .then(() => setDraftStatus("saved"))
       .catch(() => {
         dirty.current = true;
         setDraftStatus("error");
+        if (!last) return;
+        const subject = body.subject.trim();
+        void saveClosedDraft({ subject, save: post }, draftNotices(toast)).then((saved) => {
+          // The Drafts list, if it is open, shows the draft once it is there.
+          if (saved) void qc.invalidateQueries({ queryKey: keys.messages(mailbox.id) });
+        });
       })
       .finally(() => {
         saving.current = null;
       });
     await saving.current;
-  }, [base, mailbox.id, mailbox.display_name, qc]);
+  }, [base, mailbox.id, mailbox.display_name, qc, toast]);
 
   // Save on leaving the page with unsaved changes.
   useEffect(() => {
@@ -314,7 +363,8 @@ function ComposeForm({
     return () => {
       window.removeEventListener("beforeunload", onUnload);
       clearTimeout(saveTimer.current);
-      if (dirty.current && !sentRef.current && !sendingRef.current) void saveDraft();
+      // Also when a save is under way, which may fail and leave the changes it carried unsaved.
+      if ((dirty.current || saving.current) && !sentRef.current && !sendingRef.current) void saveDraft(true);
       closedRef.current = true;
     };
   }, [saveDraft]);
@@ -617,6 +667,16 @@ function ComposeForm({
     </Dialog.Portal>
     </Dialog.Root>
   );
+}
+
+/** What the person is told of a draft that could not be saved after its window closed. */
+function draftNotices(toast: ReturnType<typeof useToast>): DraftNotices {
+  const named = (subject: string) => (subject ? `Your draft "${subject.length > 60 ? `${subject.slice(0, 60)}…` : subject}"` : "Your draft");
+  return {
+    failed: (draft, retry, forget) =>
+      toast.problem(`${named(draft.subject)} could not be saved. It is kept while this page stays open.`, { label: "Try again", run: retry }, forget),
+    saved: (draft) => toast.info(`${named(draft.subject)} is saved.`),
+  };
 }
 
 const EMOJI = ["🙂", "👍", "🎉", "❤️", "👋", "✅"];

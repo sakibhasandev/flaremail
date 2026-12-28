@@ -162,7 +162,7 @@ describe("revoked access", () => {
     try {
       expect((await api(key, "/v1/domains/adm.test")).status).toBe(401);
     } finally {
-      await json(web(`/v1/users/${dana.id}`, { method: "PATCH", body: { role: "domain_admin" } }));
+      await json(web(`/v1/users/${dana.id}`, { method: "PATCH", body: { role: "domain_admin", domain_ids: [adm.id] } }));
     }
     expect((await api(key, "/v1/domains/adm.test")).status).toBe(200);
   });
@@ -216,7 +216,7 @@ describe("revoked access", () => {
     try {
       expect(await hookIds()).not.toContain(hook.webhook.id);
     } finally {
-      await json(web(`/v1/users/${dana.id}`, { method: "PATCH", body: { role: "domain_admin" } }));
+      await json(web(`/v1/users/${dana.id}`, { method: "PATCH", body: { role: "domain_admin", domain_ids: [adm.id] } }));
     }
   });
 });
@@ -240,6 +240,26 @@ describe("login throttling", () => {
     // The victim, through the proxy, is not locked out; the one who failed is.
     expect((await login("alice@example.com", password, { ip: PROXY_V4, client: "192.0.2.77" })).status).toBe(200);
     expect((await login("alice@example.com", password, { ip: "198.51.100.66", client: "192.0.2.77" })).status).toBe(429);
+  });
+
+  it("never keeps the right password out because of wrong ones from elsewhere", async () => {
+    // One machine names a different client each time: only the count for the address fills.
+    const address = "alice@example.com";
+    const forget = () => env.DB.prepare("DELETE FROM throttle WHERE key = ?").bind(`login:addr:${address}`).run();
+    await forget();
+    for (let i = 1; i <= 100; i++) {
+      expect((await login(address, "wrong", { ip: "198.51.100.90", client: `10.9.0.${i}` })).status).toBe(401);
+    }
+    try {
+      // More wrong passwords are turned away, from any client.
+      expect((await login(address, "wrong", { ip: "198.51.100.90", client: "10.9.9.9" })).status).toBe(429);
+      expect((await login(address, "wrong", { ip: PROXY_V4, client: "192.0.2.60" })).status).toBe(429);
+      // The address's own mail apps still get in: through the proxy, and directly.
+      expect((await login(address, password, { ip: PROXY_V4, client: "192.0.2.61" })).status).toBe(200);
+      expect((await login(address, password, { ip: "198.51.100.91" })).status).toBe(200);
+    } finally {
+      await forget();
+    }
   });
 
   const throttleKeys = async () =>

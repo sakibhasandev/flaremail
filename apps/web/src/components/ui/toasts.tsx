@@ -61,6 +61,31 @@ const toast = {
   error(err: unknown) {
     toastManager.add({ description: errorMessage(err), type: "error", priority: "high", timeout: 8000 });
   },
+  /**
+   * A failure the person can do something about, which stays until they do or dismiss it:
+   * going away by itself, it would take the way to put it right with it. `dismissed` runs
+   * when it was closed without the action.
+   */
+  problem(text: string, action: { label: string; run: () => void }, dismissed?: () => void) {
+    let acted = false;
+    const id: string = toastManager.add({
+      description: text,
+      type: "error",
+      priority: "high",
+      timeout: 0,
+      actionProps: {
+        children: action.label,
+        onClick: () => {
+          acted = true;
+          action.run();
+          toastManager.close(id);
+        },
+      },
+      onClose: () => {
+        if (!acted) dismissed?.();
+      },
+    });
+  },
 };
 
 export function useToast() {

@@ -19,6 +19,8 @@ interface FakeFolder {
   attributes: string[];
   uidValidity: number;
   messages: FakeMessage[];
+  /** Answer EXAMINE and STATUS of this folder with `NO` and this text, as for a shared folder the account may not read. */
+  refuse?: string;
 }
 
 export interface FakeAccount {
@@ -29,6 +31,8 @@ export interface FakeAccount {
   folders: FakeFolder[];
   /** Answer every UID FETCH of bodies with this error instead, such as Gmail's download limit. */
   failBodiesWith?: string;
+  /** How many UID FETCHes of bodies each connection answers before `failBodiesWith` applies. Default 0. */
+  failBodiesAfter?: number;
 }
 
 const enc = new TextEncoder();
@@ -99,6 +103,7 @@ export function fakeImapServer(account: FakeAccount): { transport: Transport; co
   let closed = false;
   let authed = false;
   let selected: FakeFolder | null = null;
+  let bodyFetches = 0;
   let input = "";
   const commands: string[] = [];
   const delimiter = account.delimiter ?? "/";
@@ -125,7 +130,9 @@ export function fakeImapServer(account: FakeAccount): { transport: Transport; co
     const match = parseSet(c.args[1]!);
     const items = c.args.slice(2).join(" ");
     const wantsBody = items.includes("BODY.PEEK[]");
-    if (wantsBody && account.failBodiesWith) return send(`${c.tag} NO ${account.failBodiesWith}\r\n`);
+    if (wantsBody && account.failBodiesWith && bodyFetches++ >= (account.failBodiesAfter ?? 0)) {
+      return send(`${c.tag} NO ${account.failBodiesWith}\r\n`);
+    }
     folder.messages.forEach((m, k) => {
       if (match(m.uid)) send(...fetchResponse(account, m, k + 1, items, wantsBody));
     });
@@ -166,6 +173,7 @@ export function fakeImapServer(account: FakeAccount): { transport: Transport; co
       (c) => {
         const f = account.folders.find((x) => x.name === c.args[0]);
         if (!f) return send(`${c.tag} NO No such folder\r\n`);
+        if (f.refuse) return send(`${c.tag} NO ${f.refuse}\r\n`);
         send(`* STATUS ${quote(f.name)} (MESSAGES ${f.messages.length})\r\n`);
         c.ok();
       },
@@ -175,6 +183,11 @@ export function fakeImapServer(account: FakeAccount): { transport: Transport; co
       (c) => {
         selected = account.folders.find((x) => x.name === c.args[0]) ?? null;
         if (!selected) return send(`${c.tag} NO No such folder\r\n`);
+        if (selected.refuse) {
+          const text = selected.refuse;
+          selected = null;
+          return send(`${c.tag} NO ${text}\r\n`);
+        }
         const next = Math.max(0, ...selected.messages.map((m) => m.uid)) + 1;
         send(
           `* ${selected.messages.length} EXISTS\r\n`,

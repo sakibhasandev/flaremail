@@ -160,9 +160,16 @@ function ImportFolders({ folders }: { folders: ImportJob["folders"] }) {
             <tr key={f.source} className="border-t border-line">
               <td className="py-1 pr-4 break-all">{f.source}</td>
               <td className="py-1 pr-4 break-all">{f.target}</td>
-              <td className="py-1 text-right whitespace-nowrap tabular-nums">
-                {f.done === f.total ? count(f.total) : `${count(f.done)} of ${count(f.total)}`}
-              </td>
+              {f.error ? (
+                // A folder the provider would not open was left out, and the import went on.
+                <td className="py-1 text-right text-warn" title={f.error}>
+                  Could not be opened
+                </td>
+              ) : (
+                <td className="py-1 text-right whitespace-nowrap tabular-nums">
+                  {f.done === f.total ? count(f.total) : `${count(f.done)} of ${count(f.total)}`}
+                </td>
+              )}
             </tr>
           ))}
         </tbody>

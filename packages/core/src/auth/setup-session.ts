@@ -10,7 +10,7 @@
 
 import type { Platform } from "../platform";
 import { getConfig, saveSettings, SETTING } from "../config";
-import { getSetting, isThrottled, recordFailure } from "../directory/directory";
+import { getSetting, recordFailure, throttledKeys } from "../directory/directory";
 import { randomToken, sha256Hex, timingSafeEqual } from "../lib/crypto";
 import { ApiError, conflict, forbidden, notConfigured } from "../lib/errors";
 
@@ -62,13 +62,14 @@ export async function startSetupSession(env: Platform, given: string, proof: Set
   const config = await getConfig(env);
   if (config.setupComplete) throw conflict("This flaremail is already set up. Sign in at its web inbox.");
   if (!proof.secret) throw notConfigured(proof.missing);
+  const perClient = `setup:ip:${clientIp}`;
   const keys: [string, number][] = [
-    [`setup:ip:${clientIp}`, 10],
+    [perClient, 10],
     ["setup:all", 100],
   ];
-  if (await isThrottled(env.db, keys, THROTTLE_WINDOW)) {
-    throw new ApiError(429, "rate_limited", "Too many wrong tokens. Try again in 15 minutes.");
-  }
+  const tooMany = () => new ApiError(429, "rate_limited", "Too many wrong tokens. Try again in 15 minutes.");
+  const reached = await throttledKeys(env.db, keys, THROTTLE_WINDOW);
+  if (reached.has(perClient)) throw tooMany();
   const [hash, expected] = await Promise.all([sha256Hex(given.trim()), sha256Hex(proof.secret)]);
   if (!timingSafeEqual(hash, expected)) {
     await recordFailure(
@@ -76,7 +77,9 @@ export async function startSetupSession(env: Platform, given: string, proof: Set
       keys.map(([k]) => k),
       THROTTLE_WINDOW,
     );
-    throw forbidden(proof.wrong);
+    // The count of all clients together never refuses the right token: anyone could fill it,
+    // and keep the person who deployed out of their own setup. It only turns wrong tokens away.
+    throw reached.size ? tooMany() : forbidden(proof.wrong);
   }
   const session = randomToken(32);
   const stored: StoredSession = { hash: await sha256Hex(session), expires_at: Date.now() + SESSION_MS };

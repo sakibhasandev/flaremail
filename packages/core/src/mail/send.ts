@@ -366,6 +366,7 @@ interface PreparedRaw {
   outgoing: Uint8Array;
   from: string;
   messageId: string;
+  /** The subject as people read it, its encoded words (RFC 2047) decoded. */
   subject: string;
 }
 
@@ -389,7 +390,9 @@ export function prepareRaw(raw: Uint8Array): PreparedRaw {
   const outgoing = new Uint8Array(head.length + body.length);
   outgoing.set(head, 0);
   outgoing.set(body, head.length);
-  return { outgoing, from, messageId, subject: getHeader(fields, "subject") ?? "" };
+  // Decoded, as a subject written in the web inbox is kept: the Outbound list, webhooks and
+  // delivery-failure notices show it. The message itself goes out as written.
+  return { outgoing, from, messageId, subject: decodeWords(getHeader(fields, "subject") ?? "") };
 }
 
 /** The message's From address. Refuses a header with two of a field that RFC 5322 allows once, or without exactly one From address. */
@@ -481,7 +484,7 @@ export async function sendRaw(
       outboundId: started.outboundId,
       sender: from,
       recipient: f.address,
-      subject: decodeWords(prepared.subject),
+      subject: prepared.subject,
       status: "failed",
       detail: f.detail,
       originalMessageId: prepared.messageId,

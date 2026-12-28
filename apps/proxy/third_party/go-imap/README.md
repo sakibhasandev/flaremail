@@ -31,6 +31,14 @@ does not use. Everything else is upstream's, with these changes:
   `UpdateWriter` methods `WriteMessageFlagsModSeq`, `WriteVanished` and
   `WriteHighestModSeq`.
 
+One change is a fix, not part of the two extensions:
+
+- `imapserver/authenticate.go`: AUTHENTICATE takes the response encoder only
+  to write a line, not for the whole exchange. Upstream holds it while the
+  session's `Login` runs, so a `Login` that writes to the connection, as the
+  proxy's does to say BYE after too many failed logins, waited on the
+  encoder's lock forever and the connection never closed.
+
 To see the patch:
 
 ```sh

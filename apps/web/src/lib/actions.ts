@@ -1,5 +1,5 @@
-// Mutations on messages: flags, move, delete. Lists update at once and roll
-// back if the request fails; live updates then bring in the server's view.
+// Mutations on messages: flags, move, delete. Lists update at once, and a change
+// the server refuses is taken back; live updates then bring in the server's view.
 
 import { useMutation, useQueryClient, type InfiniteData, type QueryClient } from "@tanstack/react-query";
 import type { BatchItem, BatchRequest, BatchResult, Category, FlagChange, Folder, MessageDetail, MessageSummary, Page } from "@flaremail/api";
@@ -85,23 +85,17 @@ function recategorize(qc: QueryClient, mb: string, ids: Set<string>, to: Categor
   }
 }
 
+/** The lists and the open messages of a mailbox, as the cache held them before a change was shown. */
 interface Snapshot {
   lists: [readonly unknown[], ListData | undefined][];
   details: [readonly unknown[], MessageDetail | undefined][];
 }
 
-async function snapshot(qc: QueryClient, mb: string): Promise<Snapshot> {
-  await qc.cancelQueries({ queryKey: keys.messages(mb) });
+function snapshot(qc: QueryClient, mb: string, ids: string[]): Snapshot {
   return {
     lists: qc.getQueriesData<ListData>({ queryKey: keys.messages(mb) }),
-    details: qc.getQueriesData<MessageDetail>({ queryKey: [...keys.mailbox(mb), "message"] }),
+    details: ids.map((id) => [keys.message(mb, id), qc.getQueryData<MessageDetail>(keys.message(mb, id))]),
   };
-}
-
-function restore(qc: QueryClient, snap: Snapshot | undefined) {
-  if (!snap) return;
-  for (const [key, data] of snap.lists) qc.setQueryData(key, data);
-  for (const [key, data] of snap.details) qc.setQueryData(key, data);
 }
 
 export interface BatchVars {
@@ -127,6 +121,68 @@ export function showBatch(qc: QueryClient, mb: string, v: BatchVars) {
   }
 }
 
+/** A change shown before the server answered: what it was, and the cache as it was before it. */
+interface ShownBatch {
+  mb: string;
+  v: BatchVars;
+  before: Snapshot;
+  settled: boolean;
+}
+
+/**
+ * The changes shown and not yet forgotten, oldest first, for each cache. One stays while an
+ * older one is still with the server: should that one fail, taking it back means showing
+ * the later ones again on top of what was there before it.
+ */
+const shown = new WeakMap<QueryClient, ShownBatch[]>();
+
+function shownIn(qc: QueryClient): ShownBatch[] {
+  let list = shown.get(qc);
+  if (!list) shown.set(qc, (list = []));
+  return list;
+}
+
+/** Shows a batch's change at once, remembering how the cache was, so the change can be taken back if the server refuses it. */
+export function beginBatch(qc: QueryClient, mb: string, v: BatchVars): ShownBatch {
+  const batch: ShownBatch = { mb, v, before: snapshot(qc, mb, v.ids), settled: false };
+  shownIn(qc).push(batch);
+  showBatch(qc, mb, v);
+  return batch;
+}
+
+/**
+ * Takes back a change the server refused, and only that one. The lists and messages go back to
+ * how they were before it, and every change shown since is shown again on top: a star set while
+ * an archive was still on its way stays when the archive fails. Each of those then remembers
+ * the cache without the refused change, in case it is refused too.
+ */
+export function failBatch(qc: QueryClient, batch: ShownBatch) {
+  const all = shownIn(qc);
+  const at = all.indexOf(batch);
+  if (at < 0) return;
+  const later = all.splice(at).slice(1);
+  for (const [key, data] of batch.before.lists) qc.setQueryData(key, data);
+  for (const [key, data] of batch.before.details) if (data) qc.setQueryData(key, data);
+  for (const b of later) {
+    if (b.mb === batch.mb) {
+      b.before = snapshot(qc, b.mb, b.v.ids);
+      showBatch(qc, b.mb, b.v);
+    }
+    all.push(b);
+  }
+  forgetSettled(all);
+}
+
+/** The server answered a change. It is forgotten once no older one is still on its way. */
+export function endBatch(qc: QueryClient, batch: ShownBatch) {
+  batch.settled = true;
+  forgetSettled(shownIn(qc));
+}
+
+function forgetSettled(all: ShownBatch[]) {
+  while (all[0]?.settled) all.shift();
+}
+
 function useBatch(mb: string) {
   const qc = useQueryClient();
   const toast = useToast();
@@ -136,15 +192,25 @@ function useBatch(mb: string) {
       return api<BatchResult>(`${mbPath(mb)}/messages/batch`, { method: "POST", body });
     },
     onMutate: async (v) => {
-      const snap = await snapshot(qc, mb);
-      showBatch(qc, mb, v);
-      return snap;
+      // A list, or an opened message, being read again would put back what it had before the change.
+      await Promise.all([
+        qc.cancelQueries({ queryKey: keys.messages(mb) }),
+        // Not one opened for the first time, which has nothing to go back to and whose page waits for it.
+        ...(v.action === "flags"
+          ? v.ids.map((id) => qc.cancelQueries({ queryKey: keys.message(mb, id), predicate: (q) => q.state.data !== undefined }))
+          : []),
+      ]);
+      return beginBatch(qc, mb, v);
     },
-    onError: (err, _v, snap) => {
-      restore(qc, snap);
+    onError: (err, v, batch) => {
+      if (batch) failBatch(qc, batch);
+      // The opened messages it touched are read again, as the lists are below. Only after a
+      // failure: they are still where they were, which after a move or a delete they are not.
+      for (const id of v.ids) void qc.invalidateQueries({ queryKey: keys.message(mb, id) });
       toast.error(err);
     },
-    onSettled: () => {
+    onSettled: (_res, _err, _v, batch) => {
+      if (batch) endBatch(qc, batch);
       void qc.invalidateQueries({ queryKey: keys.messages(mb) });
       void qc.invalidateQueries({ queryKey: keys.folders(mb) });
     },

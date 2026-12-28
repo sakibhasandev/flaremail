@@ -76,6 +76,18 @@ export interface Zone {
   account: { id: string; name: string };
 }
 
+/**
+ * The zones among `zones` that are in the deployment's account. The API token may reach other
+ * accounts too, and a routing rule or a Custom Domain there would name a Worker that the other
+ * account does not have, or has under the same name. While the account is not known yet, every
+ * zone: accountId() finds the account from them.
+ */
+async function inAccount(env: CloudflarePlatform, zones: Zone[]): Promise<Zone[]> {
+  const account = (await cloudflareConfig(env)).accountId;
+  return account ? zones.filter((z) => z.account.id === account) : zones;
+}
+
+/** The deployment's zones, to pick a domain from. */
 export async function listZones(env: CloudflarePlatform): Promise<Zone[]> {
   const zones: Zone[] = [];
   for (let page = 1; page <= 20; page++) {
@@ -83,18 +95,44 @@ export async function listZones(env: CloudflarePlatform): Promise<Zone[]> {
     zones.push(...batch);
     if (batch.length < 50) break;
   }
-  return zones;
+  return inAccount(env, zones);
 }
 
-/** Finds the zone that a domain belongs to: the domain itself or its closest parent. */
-export async function findZone(env: CloudflarePlatform, domain: string): Promise<Zone | null> {
+/** What looking for a domain's zone found. */
+interface ZoneLookup {
+  /** The zone in the deployment's account that the domain belongs to. */
+  zone: Zone | null;
+  /** Without one: the domain's zone in another account that the API token reaches. */
+  elsewhere: Zone | null;
+}
+
+/**
+ * Finds the zone that a domain belongs to: the domain itself or its closest parent. A zone in
+ * another account is not used, and ends the search: a parent zone in this account does not hold
+ * the DNS of a name that has a zone of its own.
+ */
+export async function lookupZone(env: CloudflarePlatform, domain: string): Promise<ZoneLookup> {
   const labels = domain.split(".");
   for (let i = 0; i <= labels.length - 2; i++) {
     const name = labels.slice(i).join(".");
     const zones = await cf<Zone[]>(env, "GET", `/zones?name=${encodeURIComponent(name)}`);
-    if (zones[0]) return zones[0];
+    if (zones.length === 0) continue;
+    const mine = await inAccount(env, zones);
+    return mine[0] ? { zone: mine[0], elsewhere: null } : { zone: null, elsewhere: zones[0]! };
   }
-  return null;
+  return { zone: null, elsewhere: null };
+}
+
+/** The zone in the deployment's account that a domain belongs to, or null. */
+export async function findZone(env: CloudflarePlatform, domain: string): Promise<Zone | null> {
+  return (await lookupZone(env, domain)).zone;
+}
+
+/** Why a name has no zone to set up, for the person setting it up. */
+export function noZoneReason(name: string, elsewhere: Zone | null): string {
+  if (!elsewhere) return `No zone in this Cloudflare account contains ${name}.`;
+  const account = elsewhere.account.name ? `"${elsewhere.account.name}"` : elsewhere.account.id;
+  return `The zone ${elsewhere.name} is in another Cloudflare account (${account}) that the API token also reaches. flaremail sets up only names in the account it is deployed to.`;
 }
 
 export interface Account {

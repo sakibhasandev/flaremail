@@ -6,10 +6,9 @@ import type { DomainCheck, DomainSetupStep } from "@flaremail/api";
 import type { DomainOutcome, DomainServices } from "@flaremail/core/platform";
 import type { DomainRow } from "@flaremail/core/directory/directory";
 import { ApiError } from "@flaremail/core/lib/errors";
-import { accountId, cf, CloudflareApiError, findZone, hasApiToken, withWorkerName, workerName, type Zone } from "./api";
+import { accountId, cf, CloudflareApiError, hasApiToken, lookupZone, noZoneReason, withWorkerName, workerName, type Zone } from "./api";
 import type { CloudflarePlatform } from "./platform";
-
-const EMAIL_EVENTS_QUEUE = "flaremail-email-events";
+import { EMAIL_EVENTS_QUEUE } from "./queues";
 
 const SENDING_EVENTS = [
   "message.delivered",
@@ -170,9 +169,9 @@ async function removeEarlierRules(
  */
 export async function checkDomain(env: CloudflarePlatform, name: string): Promise<Omit<DomainCheck, "added">> {
   const out = { name, zone_name: null as string | null, problems: [] as string[], warnings: [] as string[] };
-  const zone = await findZone(env, name);
+  const { zone, elsewhere } = await lookupZone(env, name);
   if (!zone) {
-    out.problems.push(`No zone in this Cloudflare account contains ${name}.`);
+    out.problems.push(noZoneReason(name, elsewhere));
     return out;
   }
   out.zone_name = zone.name;
@@ -227,12 +226,13 @@ async function checkZone(env: CloudflarePlatform, domain: DomainRow, out: Domain
     return null;
   };
   let zone: Zone | null;
+  let elsewhere: Zone | null;
   try {
-    zone = await findZone(env, domain.name);
+    ({ zone, elsewhere } = await lookupZone(env, domain.name));
   } catch (err) {
     return failed(message(err));
   }
-  if (!zone) return failed("No zone in this account contains this domain.");
+  if (!zone) return failed(noZoneReason(domain.name, elsewhere));
   out.zone_id = zone.id;
   out.zone_name = zone.name;
   if (zone.status !== "active") return failed(`The zone ${zone.name} is ${zone.status}, not active.`);

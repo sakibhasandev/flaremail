@@ -111,6 +111,13 @@ const MESSAGE_TEXT = 20_000;
 const THREAD_TEXT = 4_000;
 /** The newest messages of a conversation `get_thread` returns. */
 const THREAD_MESSAGES = 20;
+/**
+ * How much mail `get_thread` reads at once, in bytes of raw message and in messages. Reading a
+ * message parses the whole of it, attachments included, so a conversation's messages are read
+ * a few at a time: twenty large ones together would not fit in a Worker's memory.
+ */
+const THREAD_READ_BYTES = 4 * 1024 * 1024;
+const THREAD_READ_AT_ONCE = 4;
 const PAGE_DEFAULT = 20;
 const PAGE_MAX = 50;
 
@@ -253,6 +260,26 @@ function detail(m: MessageDetail, byId: Map<number, Folder>, text: string) {
 
 async function message(ctx: ToolContext, id: string): Promise<MessageDetail> {
   return ctx.api<MessageDetail>("GET", `/messages/${encodeURIComponent(id)}`);
+}
+
+/**
+ * Reads messages a few at a time, in order, and keeps only what `keep` makes of each, so that
+ * no more than one group's parsed text and HTML is held at once. A message larger than
+ * THREAD_READ_BYTES is read alone, as `get_message` reads it.
+ */
+async function readInTurn<T>(ctx: ToolContext, list: MessageSummary[], keep: (m: MessageDetail) => T): Promise<T[]> {
+  const out: T[] = [];
+  let next = 0;
+  while (next < list.length) {
+    const group: MessageSummary[] = [];
+    let bytes = 0;
+    while (next < list.length && group.length < THREAD_READ_AT_ONCE && (group.length === 0 || bytes + list[next]!.size <= THREAD_READ_BYTES)) {
+      bytes += list[next]!.size;
+      group.push(list[next++]!);
+    }
+    out.push(...(await Promise.all(group.map(async (m) => keep(await message(ctx, m.id))))));
+  }
+  return out;
 }
 
 // ---------------------------------------------------------------- writing
@@ -455,16 +482,20 @@ export const TOOLS: Tool[] = [
     annotations: READ_ONLY,
     async run(args, ctx) {
       const threadId = str(args, "thread_id", { max: 64, required: true });
-      const [page, list] = await Promise.all([ctx.api<Page<MessageSummary>>("GET", "/messages", { query: { thread: threadId } }), folders(ctx)]);
+      // `newest`: of a conversation too long to list whole, the end that is read here.
+      const [page, list] = await Promise.all([
+        ctx.api<Page<MessageSummary>>("GET", "/messages", { query: { thread: threadId, newest: "1" } }),
+        folders(ctx),
+      ]);
       const byId = folderMap(list);
       const hidden = new Set(list.filter((f) => f.role === "junk" || f.role === "trash").map((f) => f.id));
       const shown = page.items.filter((m) => !hidden.has(m.folder_id));
       if (page.items.length === 0) throw new ToolError(`There is no conversation ${threadId}.`);
       const newest = shown.slice(-(ctx.limits?.threadMessages ?? THREAD_MESSAGES));
-      const messages = await Promise.all(newest.map((m) => message(ctx, m.id)));
+      const textLimit = ctx.limits?.threadMessage ?? THREAD_TEXT;
       return {
         thread_id: threadId,
-        messages: messages.map((m) => detail(m, byId, shorten(newText(bodyText(m)), ctx.limits?.threadMessage ?? THREAD_TEXT))),
+        messages: await readInTurn(ctx, newest, (m) => detail(m, byId, shorten(newText(bodyText(m)), textLimit))),
         ...(shown.length > newest.length && { earlier_messages_left_out: shown.length - newest.length }),
         ...(page.items.length > shown.length && { in_junk_or_trash_left_out: page.items.length - shown.length }),
         note: SENDER_NOTE,

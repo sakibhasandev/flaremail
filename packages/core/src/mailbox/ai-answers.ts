@@ -20,10 +20,27 @@ export class AiAnswers {
   private readonly db: MailboxStore["db"];
 
   constructor(
-    store: MailboxStore,
+    private readonly store: MailboxStore,
     private readonly folders: Folders,
   ) {
     this.db = store.db;
+  }
+
+  /**
+   * Counts one more answer asked of the writing model today, by the UTC date, unless the
+   * mailbox has had `limit` of them: false then. Anyone who can read the mailbox can ask, and
+   * the deployment's Cloudflare account pays for each, so a day's asking has an end, as its
+   * sending has (`sends_day` and `sends_count`, in outbound.ts).
+   */
+  countRun(limit: number): boolean {
+    return this.store.transaction(() => {
+      const today = new Date().toISOString().slice(0, 10);
+      const used = this.store.meta("ai_runs_day") === today ? this.store.metaNumber("ai_runs_count") : 0;
+      if (used >= limit) return false;
+      this.store.setMeta("ai_runs_day", today);
+      this.store.setMeta("ai_runs_count", used + 1);
+      return true;
+    });
   }
 
   /** The columns the writing model reads, with the start of the message's text. */

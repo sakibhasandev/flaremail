@@ -67,6 +67,26 @@ export async function readerOf(c: Ctx, mailbox: MailboxRow): Promise<Reader> {
 
 const aiUnavailable = () => new ApiError(503, "ai_unavailable", "Workers AI did not answer. Try again in a moment.");
 
+/**
+ * Answers a mailbox may ask of the writing model in a day: summaries, suggested replies, help
+ * with writing and questions to Ask your inbox, counted together. Far more than people reading
+ * their mail ask for, and an end to what a script with a reader's sign-in can spend.
+ */
+export const AI_ANSWERS_PER_DAY = 1000;
+
+/**
+ * Counts an answer about to be asked of the writing model, or refuses it once the mailbox has
+ * had the day's. Call just before the model runs: an answer that was kept costs nothing.
+ */
+export async function countAiAnswer(stub: { countAiRun(limit: number): boolean | Promise<boolean> }): Promise<void> {
+  if (await stub.countAiRun(AI_ANSWERS_PER_DAY)) return;
+  throw new ApiError(
+    429,
+    "rate_limited",
+    `This mailbox has asked for ${AI_ANSWERS_PER_DAY.toLocaleString("en-US")} AI answers today, the most in a day. It can ask again after midnight UTC.`,
+  );
+}
+
 /** The most messages of a conversation a summary reads: the newest. */
 const SUMMARY_MESSAGES = 30;
 
@@ -99,6 +119,7 @@ mailboxAiRoutes.post("/mailboxes/:mailbox/threads/:thread/summary", async (c) =>
   if (!sources.length) throw notFound("Conversation");
   const kept = await stub.aiAnswer("summary", threadId, covers(sources));
   if (kept) return c.json(storedSummary(threadId, kept));
+  await countAiAnswer(stub);
   const made = await summarize(c.env, sources, await readerOf(c, mailbox), c.req.raw.signal);
   if (!made) throw aiUnavailable();
   const createdAt = await stub.saveAiAnswer("summary", threadId, covers(sources), made);
@@ -114,6 +135,7 @@ mailboxAiRoutes.post("/mailboxes/:mailbox/messages/:id/replies", async (c) => {
   if (!message) throw notFound("Message");
   const kept = await stub.aiAnswer("replies", id, String(message.seq));
   if (kept && "replies" in kept.content) return c.json({ replies: kept.content.replies } satisfies SuggestedReplies);
+  await countAiAnswer(stub);
   const replies = await suggestReplies(c.env, sources, await readerOf(c, mailbox), c.req.raw.signal);
   if (!replies) throw aiUnavailable();
   await stub.saveAiAnswer("replies", id, String(message.seq), { replies });
@@ -132,6 +154,7 @@ mailboxAiRoutes.post("/mailboxes/:mailbox/assist", async (c) => {
     answering = await stub.aiMessage(requireString(body.reply_to, "reply_to", 64), 0);
     if (!answering.length) throw notFound("Message");
   }
+  await countAiAnswer(stub);
   const text = await assist(c.env, { action: body.action, text: body.text, answering }, await readerOf(c, mailbox), c.req.raw.signal);
   if (!text) throw aiUnavailable();
   return c.json({ text } satisfies AssistResult);

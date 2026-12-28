@@ -3,9 +3,10 @@
 // (apps/worker/src/index.ts); a server of one's own would from its HTTP server, its mail server,
 // its job runner and a daily timer.
 
+import { dropLeftoverIndexes } from "./ai/meaning";
 import { createApp } from "./http/app";
 import { sendInstallCount } from "./install-count";
-import { applyDeliveryReport } from "./mail/delivery";
+import { applyDeliveryReport, type DeliveryReportOutcome } from "./mail/delivery";
 import { handleEmail } from "./mail/receive";
 import type { DeliveryReport, IncomingEmail, JobMessage, Platform } from "./platform";
 import { handleEventsBatch, type EventsMessage } from "./queues/events";
@@ -29,8 +30,12 @@ export function handleJobs(jobs: readonly JobMessage<EventsMessage>[], env: Plat
   return handleEventsBatch({ messages: jobs }, env);
 }
 
-/** Records what became of a sent message: a delivery, a bounce or a complaint. */
-export function handleDeliveryReport(report: DeliveryReport, env: Platform): Promise<void> {
+/**
+ * Records what became of a sent message: a delivery, a bounce or a complaint. A report that
+ * comes back `unmatched` may be ahead of the send's own record, and should be handed over
+ * again for a few minutes before it is dropped.
+ */
+export function handleDeliveryReport(report: DeliveryReport, env: Platform): Promise<DeliveryReportOutcome> {
   return applyDeliveryReport(env, report);
 }
 
@@ -42,5 +47,7 @@ export function dailyTasks(env: Platform): Promise<unknown>[] {
     checkForUpdates(env),
     // Tells flaremail's install counter that this deployment exists, unless the owner turned it off (install-count.ts).
     sendInstallCount(env),
+    // Deletes the search indexes no mailbox uses that the queue could not (ai/meaning.ts).
+    dropLeftoverIndexes(env),
   ];
 }

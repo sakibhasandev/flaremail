@@ -13,7 +13,7 @@ import { randomId } from "../../lib/crypto";
 import { badRequest, forbidden, notConfigured, notFound } from "../../lib/errors";
 import { inProcessContext } from "../../mcp/tools";
 import { readJson, type Ctx, type HonoEnv } from "../util";
-import { readerOf } from "./mailbox-ai";
+import { countAiAnswer, readerOf } from "./mailbox-ai";
 
 export const assistantRoutes = new Hono<HonoEnv>();
 
@@ -56,6 +56,8 @@ assistantRoutes.post("/mailboxes/:mailbox/assistant", async (c) => {
     steps: [],
     created_at: Date.now(),
   };
+  // A question counts once, however many steps its answer takes, and before it is kept.
+  await countAiAnswer(stub);
   const history = await stub.assistantAsk(user.id, id, question, HISTORY_MESSAGES);
   const reader = await readerOf(c, mailbox);
   // The tools read mail as the person asking, with the credential they asked with.

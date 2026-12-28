@@ -18,12 +18,21 @@ const WEBHOOK_TYPES: Record<DeliveryReport["status"], WebhookEventType | null> =
   complained: "message.complained",
 };
 
-export async function applyDeliveryReport(env: Platform, report: DeliveryReport): Promise<void> {
+/**
+ * What became of a report. `unmatched` is one from an address of a mailbox that has no record
+ * of the message: it was sent by something else from that address, or the report came before
+ * the send was recorded (the mailbox learns the message's ID only once the sender has answered
+ * and the Sent copy is stored). Whoever hands reports over should bring such a one back for a
+ * few minutes. `ignored` is one from an address that is not a mailbox's.
+ */
+export type DeliveryReportOutcome = "applied" | "unmatched" | "ignored";
+
+export async function applyDeliveryReport(env: Platform, report: DeliveryReport): Promise<DeliveryReportOutcome> {
   const { status, detail } = report;
   const sender = deliveryAddress(report.sender);
-  if (!sender) return;
+  if (!sender) return "ignored";
   const recipient = await resolveRecipient(env.db, sender.local, sender.domain);
-  if (!recipient) return;
+  if (!recipient || recipient.mailboxes.length === 0) return "ignored";
   // A shared address feeds several mailboxes; the one that recorded the message ID sent it.
   for (const mailbox of recipient.mailboxes) {
     const stub = env.mailboxes.get(mailbox.id);
@@ -72,6 +81,7 @@ export async function applyDeliveryReport(env: Platform, report: DeliveryReport)
       };
       await env.jobs.send(msg);
     }
-    return;
+    return "applied";
   }
+  return "unmatched";
 }

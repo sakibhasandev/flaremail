@@ -1,6 +1,9 @@
 package imapbackend
 
 import (
+	"net/http"
+	"slices"
+	"sync"
 	"testing"
 	"time"
 
@@ -66,6 +69,11 @@ func TestMatcher(t *testing.T) {
 		{"body fts", imap.SearchCriteria{Body: []string{"budget"}}, true},
 		{"text fts miss", imap.SearchCriteria{Text: []string{"nothing"}}, false},
 		{"empty text matches", imap.SearchCriteria{Text: []string{""}}, true},
+		{"blank body matches", imap.SearchCriteria{Body: []string{"  "}}, true},
+		// The index has no entry for a value without a letter or a digit.
+		{"text without a word", imap.SearchCriteria{Text: []string{"!!!"}}, false},
+		{"body without a word", imap.SearchCriteria{Body: []string{`"€"`}}, false},
+		{"not text without a word", imap.SearchCriteria{Not: []imap.SearchCriteria{{Text: []string{"..."}}}}, true},
 		{"not", imap.SearchCriteria{Not: []imap.SearchCriteria{{Flag: []imap.Flag{imap.FlagSeen}}}}, false},
 		{"or", imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{{Flag: []imap.Flag{imap.FlagDeleted}}, {Larger: 100}}}}, true},
 		{"or neither", imap.SearchCriteria{Or: [][2]imap.SearchCriteria{{{Flag: []imap.Flag{imap.FlagDeleted}}, {Larger: 10000}}}}, false},
@@ -85,6 +93,13 @@ func TestFTSQuery(t *testing.T) {
 		{body: false, value: `say "hi"`}:      `"say  hi"`,
 		{body: false, value: "subject:spoof"}: `"subject:spoof"`,
 		{body: true, value: "  "}:             "",
+		// Nothing the index holds: the Worker is not asked.
+		{body: false, value: "!!!"}: "",
+		{body: true, value: "€ …"}:  "",
+		{body: false, value: `""`}:  "",
+		{body: false, value: "c++"}: "c++",
+		{body: false, value: "日本"}:  "日本",
+		{body: false, value: "_"}:   "_",
 		// The Worker reads a bare OR as its operator.
 		{body: false, value: "OR"}: `"OR"`,
 		{body: true, value: "OR"}:  "body:OR",
@@ -161,5 +176,43 @@ func TestSentDateUsesHeaderDay(t *testing.T) {
 	nested := &imap.SearchCriteria{Not: []imap.SearchCriteria{{Or: [][2]imap.SearchCriteria{{{Larger: 1}, {SentBefore: day(1)}}}}}}
 	if !needsSentDate(nested) || needsSentDate(&imap.SearchCriteria{Since: day(1)}) {
 		t.Error("needsSentDate")
+	}
+}
+
+// The Worker's search drops a term without a letter or a digit and, asked
+// about a folder, then answers with every message in it, as the fake Worker
+// does for any search. TEXT "!!!" once listed the whole folder that way, and
+// NOT TEXT "!!!" nothing.
+func TestSearchTextWithoutAWord(t *testing.T) {
+	var mu sync.Mutex
+	var asked []string
+	fw := newFakeWorker()
+	fw.messagesHook = func(r *http.Request) {
+		if q := r.URL.Query().Get("q"); q != "" {
+			mu.Lock()
+			asked = append(asked, q)
+			mu.Unlock()
+		}
+	}
+	p := startProxy(t, fw)
+	c := p.dial(t)
+	c.selectInbox(fw)
+	cases := []struct{ tag, command, want string }{
+		{"a", `UID SEARCH TEXT "!!!"`, "* SEARCH"},
+		{"b", `UID SEARCH BODY "..."`, "* SEARCH"},
+		{"c", `UID SEARCH NOT TEXT "!!!"`, "* SEARCH 1"},
+		{"d", `UID SEARCH OR TEXT "!!!" SEEN`, "* SEARCH 1"},
+		{"e", `UID SEARCH TEXT ""`, "* SEARCH 1"},
+		{"f", `UID SEARCH TEXT hello`, "* SEARCH 1"},
+	}
+	for _, tc := range cases {
+		if lines := c.ok(tc.tag, tc.command); len(lines) != 1 || lines[0] != tc.want {
+			t.Errorf("%s: %q, want %q", tc.command, lines, tc.want)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !slices.Equal(asked, []string{"hello"}) {
+		t.Errorf("searches that reached the Worker: %q", asked)
 	}
 }

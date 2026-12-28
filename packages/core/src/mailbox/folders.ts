@@ -89,7 +89,8 @@ export class Folders {
     return this.db.select({ id: folders.id }).from(folders).where(inArray(folders.role, roles));
   }
 
-  private stats(): Map<number, FolderStats> {
+  /** Each folder's counts, or only `folderId`'s: one folder's are read from its own rows, not the whole mailbox's. */
+  private stats(folderId?: number): Map<number, FolderStats> {
     const stats = new Map<number, FolderStats>();
     const rows = this.db
       .select({
@@ -100,6 +101,7 @@ export class Folders {
         ...THREAD_COUNTS,
       })
       .from(messages)
+      .where(folderId === undefined ? undefined : eq(messages.folder_id, folderId))
       .groupBy(messages.folder_id)
       .all();
     for (const r of rows) {
@@ -167,7 +169,7 @@ export class Folders {
 
   get(ref: FolderRef): Folder {
     const row = this.row(ref);
-    return this.toFolder(row, this.stats().get(row.id));
+    return this.toFolder(row, this.stats(row.id).get(row.id));
   }
 
   /** A folder name as it is stored, or a 400 when flaremail cannot use it. */

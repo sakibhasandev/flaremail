@@ -34,6 +34,9 @@ type fakeWorker struct {
 	flags string           // message 1's flags, as JSON
 	// uidsHook runs before each answer to GET .../folders/1/uids.
 	uidsHook func(r *http.Request)
+	// messagesHook runs before each answer to GET .../messages, which lists
+	// and searches.
+	messagesHook func(r *http.Request)
 
 	revoked  atomic.Bool // logins and tokens are refused
 	logins   atomic.Int32
@@ -85,6 +88,9 @@ func (fw *fakeWorker) start(t *testing.T) string {
 		fmt.Fprint(w, `{"folder_id":1,"uid_validity":1,"uid_next":2,"highest_modseq":1,"total":1,"unseen":0,"first_unseen_uid":null,"uids":"1"}`)
 	})
 	mailbox.HandleFunc("GET /v1/mailboxes/mbx_1/messages", func(w http.ResponseWriter, r *http.Request) {
+		if fw.messagesHook != nil {
+			fw.messagesHook(r)
+		}
 		fmt.Fprintf(w, `{"items":[{"id":"msg_1","folder_id":1,"uid":1,"modseq":1,"flags":%s,"received_at":0,"date":null,"size":%d,"message_id":"","from":null,"to":[],"cc":[],"subject":""}],"next_cursor":null}`, fw.flags, fw.size)
 	})
 	mailbox.HandleFunc("GET /v1/mailboxes/mbx_1/messages/msg_1/raw", func(w http.ResponseWriter, r *http.Request) { fw.raw(w, r) })

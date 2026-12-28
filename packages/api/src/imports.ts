@@ -126,6 +126,8 @@ export interface ImportFolderProgress {
   total: number;
   /** Messages handled so far: imported, already there or skipped. */
   done: number;
+  /** Set when the provider refused to open the folder, with what it said. The folder was left out, and the import went on. */
+  error?: string;
 }
 
 export interface ImportJob {

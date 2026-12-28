@@ -101,6 +101,9 @@ async function run(env: Platform, body: EventsMessage, attempts: number): Promis
       await dropSearchIndex(env, body.index);
       return true;
     default:
+      // A kind this version does not know, such as one queued by a newer version before a
+      // rollback. Trying again would not help, so it is dropped, but not silently.
+      console.warn(`Dropped an events queue message of an unknown kind: ${String((body as { kind?: unknown }).kind)}`);
       return true;
   }
 }

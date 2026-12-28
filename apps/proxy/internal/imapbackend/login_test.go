@@ -1,6 +1,7 @@
 package imapbackend
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -41,6 +42,68 @@ func TestFailedLoginsAreSlowedAndCapped(t *testing.T) {
 	if n := fw.logins.Load(); n != maxFailedLogins {
 		t.Fatalf("%d logins reached the Worker", n)
 	}
+}
+
+// AUTHENTICATE PLAIN ends as LOGIN does. imapserver once held its response
+// lock while the session's Login ran, so the BYE of the third failure waited
+// on that lock forever: nothing was written, the connection never closed and
+// its place in the connection limit was never given back.
+func TestFailedAuthenticateIsCappedLikeLogin(t *testing.T) {
+	defer func(d time.Duration) { failedLoginDelay = d }(failedLoginDelay)
+	failedLoginDelay = 50 * time.Millisecond
+	plain := base64.StdEncoding.EncodeToString([]byte("\x00a@example.com\x00wrong"))
+
+	// attempt sends AUTHENTICATE PLAIN and returns the server's answer.
+	forms := map[string]func(c *imapClient, tag string) string{
+		"with an initial response": func(c *imapClient, tag string) string {
+			c.send("%s AUTHENTICATE PLAIN %s", tag, plain)
+			return c.line()
+		},
+		"after a continuation request": func(c *imapClient, tag string) string {
+			c.send("%s AUTHENTICATE PLAIN", tag)
+			if l := c.line(); !strings.HasPrefix(l, "+") {
+				c.t.Fatalf("continuation request: %q", l)
+			}
+			c.send("%s", plain)
+			return c.line()
+		},
+	}
+	for name, attempt := range forms {
+		t.Run(name, func(t *testing.T) {
+			fw := newFakeWorker()
+			fw.revoked.Store(true) // Every login is refused.
+			p := startProxy(t, fw)
+			c := p.dial(t)
+			for i := 1; i <= maxFailedLogins-1; i++ {
+				tag := fmt.Sprintf("a%d", i)
+				if l := attempt(c, tag); !strings.HasPrefix(l, tag+" NO [AUTHENTICATIONFAILED]") {
+					t.Fatalf("attempt %d: %q", i, l)
+				}
+			}
+			if l := attempt(c, fmt.Sprintf("a%d", maxFailedLogins)); !strings.HasPrefix(l, "* BYE Too many failed logins") {
+				t.Fatalf("attempt %d: %q", maxFailedLogins, l)
+			}
+			c.waitClosed()
+			if n := fw.logins.Load(); n != maxFailedLogins {
+				t.Fatalf("%d logins reached the Worker", n)
+			}
+		})
+	}
+}
+
+func TestAuthenticatePlainSignsIn(t *testing.T) {
+	fw := newFakeWorker()
+	p := startProxy(t, fw)
+	c := p.dial(t)
+	c.send("a AUTHENTICATE PLAIN")
+	if l := c.line(); !strings.HasPrefix(l, "+") {
+		t.Fatalf("continuation request: %q", l)
+	}
+	c.send("%s", base64.StdEncoding.EncodeToString([]byte("\x00a@example.com\x00good")))
+	if l := c.line(); !strings.HasPrefix(l, "a OK") {
+		t.Fatalf("AUTHENTICATE: %q", l)
+	}
+	c.ok("s", "SELECT INBOX")
 }
 
 // A login refused by something in front of the Worker, such as a WAF rule,

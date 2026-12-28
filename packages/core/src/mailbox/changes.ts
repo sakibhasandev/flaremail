@@ -34,6 +34,8 @@ interface BatchWork {
   touched: Set<number>;
   /** Mail marked as spam or as good mail. */
   examples: Map<string, SpamLabel>;
+  /** Whether a message stopped being a draft after the index for search by meaning passed it. */
+  embed?: boolean;
 }
 
 /** Checks that a batch request has what its action needs. */
@@ -116,8 +118,9 @@ export class Changes {
     if (work.keys.length) await this.removals.deleteFiles(work.keys);
     if (work.touched.size) this.store.notify(work.touched);
     if (toEmbed && opts.spam_examples_for) await this.examples.queue(opts.spam_examples_for);
-    // A copy needs a vector of its own, and a deleted message's vector goes.
-    if (result.items.length && (req.action === "copy" || req.action === "delete" || req.action === "expunge")) await this.meaning.queue();
+    // A copy needs a vector of its own, as does a draft that is one no longer, and a deleted message's vector goes.
+    const changesIndex = req.action === "copy" || req.action === "delete" || req.action === "expunge";
+    if (work.embed || (result.items.length && changesIndex)) await this.meaning.queue();
     return result;
   }
 
@@ -204,6 +207,7 @@ export class Changes {
         items.push({ id: r.id, folder_id: r.folder_id, uid: r.uid, modseq: r.modseq, flags: before });
       }
     }
+    if (this.meaning.leftDrafts(rows)) work.embed = true;
     return items;
   }
 
@@ -235,6 +239,7 @@ export class Changes {
       .set({ uid_next: dest.uid_next, highest_modseq: modseq })
       .where(eq(folders.id, dest.id))
       .run();
+    if (action === "move" && this.meaning.leftDrafts(rows)) work.embed = true;
     return items;
   }
 

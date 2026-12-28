@@ -12,11 +12,11 @@
 
 import type { MailboxRow } from "../directory/directory";
 import { getMailbox } from "../directory/directory";
-import { mailboxes } from "../directory/schema";
+import { mailboxes, settings } from "../directory/schema";
 import type { Platform } from "../platform";
 import type { SearchIndexItem, SearchIndexWork } from "../mailbox/types";
 import { parseSearchQuery } from "../mailbox/search-query";
-import { eq } from "drizzle-orm";
+import { and, eq, gte, lt } from "drizzle-orm";
 import { SEARCH_EMBEDDER } from "./models";
 import { embeddingVectors, runModel } from "./run";
 import { aiSettings } from "./settings";
@@ -28,6 +28,16 @@ const EMBED_BATCH = 50;
 /** Deleted messages' vectors a job deletes. */
 const DELETE_BATCH = 1000;
 const EMBED_TIMEOUT_MS = 30_000;
+/**
+ * Settings that name the indexes still to delete, one each, from the moment a mailbox stops
+ * using an index until Vectorize has deleted it. The queue gives a job only so many tries, and
+ * an index left behind counts against the account's limit, so the daily timer tries the rest.
+ */
+const DROP_SETTING = "search_index_drop:";
+/** The first key past those, in key order: `;` follows `:`. */
+const DROP_SETTING_END = "search_index_drop;";
+/** Indexes the daily timer tries to delete. */
+const DROP_BATCH = 50;
 /** A search waits this long for its words' vector, and as long again for the index. */
 const QUERY_TIMEOUT_MS = 5_000;
 /** Messages a search asks the index for: the most it returns without values. */
@@ -124,9 +134,18 @@ export async function createSearchIndex(env: Platform, mailboxId: string): Promi
 export async function searchIndexChanged(env: Platform, mailboxId: string, before: string | null, after: string | null): Promise<void> {
   if (before === after) return;
   const stub = env.mailboxes.get(mailboxId);
-  if (after) await stub.startSearchIndex(mailboxId);
+  if (after) await stub.startSearchIndex(mailboxId, after);
   else await stub.stopSearchIndex();
-  if (before) await env.jobs.send({ kind: "drop_search_index", index: before });
+  if (before) await queueIndexDrop(env, before);
+}
+
+/** Has the queue delete an index that a mailbox no longer uses, and notes it until it is gone. */
+export async function queueIndexDrop(env: Platform, index: string): Promise<void> {
+  await env.db
+    .insert(settings)
+    .values({ key: DROP_SETTING + index, value: String(Date.now()) })
+    .onConflictDoNothing();
+  await env.jobs.send({ kind: "drop_search_index", index });
 }
 
 // ---------------------------------------------------------------- the queue
@@ -149,7 +168,7 @@ export async function indexMailbox(env: Platform, mailboxId: string): Promise<"d
   const work = await stub.searchIndexWork(INDEX_BATCH, DELETE_BATCH);
   if (!work) {
     // The object missed being told: it starts now, and queues its own job.
-    await stub.startSearchIndex(mailboxId);
+    await stub.startSearchIndex(mailboxId, index);
     return "done";
   }
   try {
@@ -159,7 +178,8 @@ export async function indexMailbox(env: Platform, mailboxId: string): Promise<"d
     console.warn(`Search index job failed: ${err instanceof Error ? err.message : String(err)}`);
     return "failed";
   }
-  const more = await stub.searchIndexDone({ upto: work.upto, embedded: work.items.map((m) => m.id), deleted: work.deletes });
+  // The report names the index: the object ignores one about an index it no longer feeds.
+  const more = await stub.searchIndexDone({ index, upto: work.upto, embedded: work.items.map((m) => m.id), deleted: work.deletes });
   return more ? "more" : "done";
 }
 
@@ -203,11 +223,34 @@ async function replaceLostIndex(env: Platform, mailboxId: string, lost: string):
     return "failed";
   }
   await env.db.update(mailboxes).set({ search_index: name }).where(eq(mailboxes.id, mailboxId));
-  await env.mailboxes.get(mailboxId).startSearchIndex(mailboxId);
+  await env.mailboxes.get(mailboxId).startSearchIndex(mailboxId, name);
   return "done";
 }
 
-/** Deletes an index that a mailbox no longer uses. */
+/** Deletes an index that a mailbox no longer uses, and the note of it. */
 export async function dropSearchIndex(env: Platform, index: string): Promise<void> {
   await env.vectors.deleteIndex(index);
+  await env.db.delete(settings).where(eq(settings.key, DROP_SETTING + index));
+}
+
+/**
+ * Deletes the indexes still noted for deletion: those whose job on the queue ran out of tries,
+ * or never got there. Run daily. Returns how many are gone.
+ */
+export async function dropLeftoverIndexes(env: Platform): Promise<number> {
+  const noted = await env.db
+    .select({ key: settings.key })
+    .from(settings)
+    .where(and(gte(settings.key, DROP_SETTING), lt(settings.key, DROP_SETTING_END)))
+    .limit(DROP_BATCH);
+  let dropped = 0;
+  for (const { key } of noted) {
+    try {
+      await dropSearchIndex(env, key.slice(DROP_SETTING.length));
+      dropped++;
+    } catch (err) {
+      console.warn(`Could not delete a search index no mailbox uses: ${err instanceof Error ? err.message : String(err)}`);
+    }
+  }
+  return dropped;
 }

@@ -340,10 +340,10 @@ describe("the spam filter", () => {
     });
     expect((await json<AppendResult>(exports.default.fetch(append))).folder_id).toBeGreaterThan(0);
     await deliver(textMessage({ from: "dave@people.test", subject: "from dave" }), "dave@people.test", "alice@example.com", ai.bindings);
-    // A stranger replying to that message.
+    // A colleague of the person that message was sent to, replying to it.
     await deliver(
-      textMessage({ from: "new@stranger.test", subject: "Re: from my phone", headers: ["In-Reply-To: <phone-1@example.com>"] }),
-      "new@stranger.test",
+      textMessage({ from: "new@else.test", subject: "Re: from my phone", headers: ["In-Reply-To: <phone-1@example.com>"] }),
+      "new@else.test",
       "alice@example.com",
       ai.bindings,
     );
@@ -351,6 +351,29 @@ describe("the spam filter", () => {
     expect(await find("inbox", "from carol")).toBeDefined();
     expect(await find("inbox", "from dave")).toBeDefined();
     expect(await find("inbox", "Re: from my phone")).toBeDefined();
+
+    // Naming that message is not enough: a stranger who cites its Message-ID is still checked.
+    await deliver(
+      textMessage({ from: "new@stranger.test", subject: "Re: cited", headers: ["In-Reply-To: <phone-1@example.com>"] }),
+      "new@stranger.test",
+      "alice@example.com",
+      ai.bindings,
+    );
+    expect(ai.calls).toHaveLength(1);
+    ai.calls.length = 0;
+    // Nor is sharing a mail provider with the person written to.
+    const toGmail = mime(["From: alice@example.com", "To: pal@gmail.com", "Subject: to a pal", "Message-ID: <phone-2@example.com>", "", "hi", ""]);
+    await exports.default.fetch(
+      new Request(`${WEB}${mb()}/messages?folder=sent`, { method: "POST", headers: { Origin: WEB, "Content-Type": "message/rfc822" }, body: toGmail }),
+    );
+    await deliver(
+      textMessage({ from: "other@gmail.com", subject: "Re: to a pal", headers: ["References: <phone-2@example.com>"] }),
+      "other@gmail.com",
+      "alice@example.com",
+      ai.bindings,
+    );
+    expect(ai.calls).toHaveLength(1);
+    ai.calls.length = 0;
 
     // Someone whose address only contains Dave's is still a stranger.
     await deliver(textMessage({ from: "dave@people.test.evil.test", subject: "not dave" }), "x@evil.test", "alice@example.com", ai.bindings);

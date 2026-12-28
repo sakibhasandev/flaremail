@@ -62,6 +62,56 @@ describe("finding codes", () => {
   });
 });
 
+describe("the patterns on text made to be slow", () => {
+  // Each of these took from a tenth of a second to a minute before the patterns were bounded:
+  // they run as the message arrives, so a sender could make a delivery fail. The bound is far
+  // above what they take now (a few milliseconds), for a slow machine.
+  const BOUND_MS = 1500;
+  const long = 20_000;
+  const fill = (unit: string, length = long) => unit.repeat(Math.ceil(length / unit.length)).slice(0, length);
+  const timed = (work: () => unknown): number => {
+    const start = performance.now();
+    work();
+    return performance.now() - start;
+  };
+  const hostile: [string, DetailsSource][] = [
+    ["many code phrases, then capitals and hyphens without a digit", source("hi", "otp ".repeat(1000) + fill("A-", long - 4000))],
+    ["code phrases alone on one line", source("hi", fill("otp "))],
+    ["words for another kind of code before each phrase", source("hi", fill("promo code is "))],
+    ["capitals and hyphens after one phrase", source("hi", `Your code is ${fill("A-")}`)],
+    ["tracking labels over a long line", source("hi", `${fill("awb ", 8000)}\n${fill("A ", 11_000)}!`)],
+    ["digits in groups with no currency", source("hi", `total ${fill("1 111 ")}`)],
+    ["digits and separators", source("hi", `invoice ${fill("1,11.")}`)],
+    ["a long run of digits", source("hi", `payment code ${fill("7")}`)],
+  ];
+
+  it("takes time in proportion to the text, not to its square", () => {
+    for (const [name, text] of hostile) {
+      const ms = timed(() => {
+        const code = findCode(text);
+        const tracking = findTracking(text);
+        fieldsToAsk(text, { ...(code && { code: { value: code, source: "pattern" } }), ...(tracking && { tracking: { ...tracking, source: "pattern" } }) });
+      });
+      expect(ms, name).toBeLessThan(BOUND_MS);
+    }
+  });
+
+  it("still finds a code far along a long line, and next to its phrase only", () => {
+    const filler = fill("lorem ipsum dolor sit amet ", 6000);
+    expect(findCode(source("Sign in", `${filler}Your verification code is 482913. ${filler}`))).toBe("482913");
+    expect(findCode(source("Sign in", `${filler}482913 is your Acme verification code ${filler}`))).toBe("482913");
+    // Further than a code is looked for after its phrase.
+    expect(findCode(source("Sign in", `Your verification code is ${fill("lorem ", 120)} 482913`))).toBeNull();
+    expect(findCode(source("Sale", `${filler}Your promo code is SAVE20 ${filler}`))).toBeNull();
+  });
+
+  it("asks about an amount as before", () => {
+    expect(fieldsToAsk(source("Receipt", "Total paid: 1 234,50 EUR"), {})).toEqual(["total", "currency", "kind"]);
+    expect(fieldsToAsk(source("Receipt", "Total paid: $12"), {})).toEqual(["total", "currency", "kind"]);
+    expect(fieldsToAsk(source("Receipt", "Total paid: 12 items"), {})).toEqual([]);
+  });
+});
+
 describe("finding tracking numbers", () => {
   it("finds a number introduced as one, with its carrier from its format or the message", () => {
     expect(findTracking(source("Shipped", "Your package is on its way with UPS.\nTracking number: 1Z999AA10123456784"))).toEqual({

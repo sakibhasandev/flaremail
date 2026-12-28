@@ -98,8 +98,13 @@ describe("sending", () => {
     expect(notices[0]!.snippet).toContain("carol@sender.test");
   });
 
-  it("ignores events for messages it did not send", async () => {
-    const result = await consume([event("bounced", "unknown-id", "dave@sender.test")]);
+  it("ignores events for messages it did not send, once the send would have been recorded", async () => {
+    // Email Sending can report before the mailbox has recorded the send, so a new event that
+    // matches nothing comes back for a few minutes (test/mail-audit.test.ts).
+    const old = { ...event("bounced", "unknown-id", "dave@sender.test"), metadata: { eventTimestamp: new Date(Date.now() - 10 * 60 * 1000).toISOString() } };
+    const result = await consume([old]);
     expect(result.retryMessages).toEqual([]);
+    const fresh = { ...event("bounced", "unknown-id", "dave@sender.test"), metadata: { eventTimestamp: new Date().toISOString() } };
+    expect((await consume([fresh])).retryMessages).toHaveLength(1);
   });
 });

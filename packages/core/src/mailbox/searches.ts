@@ -9,7 +9,7 @@ import { decodeCursor, encodeCursor, pageSize } from "./paging";
 import { LIST, toListSummary } from "./rows";
 import { folders, messages } from "./schema";
 import { search } from "./search";
-import { buildFtsQuery, findSearchFolder, isNarrowed, parseSearchQuery, timeRange, type SearchQuery } from "./search-query";
+import { buildFtsQuery, findSearchFolder, hasWords, isNarrowed, parseSearchQuery, timeRange, type SearchQuery } from "./search-query";
 import type { MailboxStore } from "./store";
 import type { FolderRef, SearchOptions } from "./types";
 
@@ -37,6 +37,10 @@ export class Searches {
     const folderIds = this.folderIds(opts.folder, parsed.folders);
     if (!folderIds || folderIds.size > 1) return none;
     if (!query && folderIds.size === 0 && !isNarrowed(parsed)) return none;
+    const meaning = opts.sort === "relevance" ? (opts.meaning ?? []).filter((id) => typeof id === "string") : [];
+    // Words were asked for, but none that the index holds, such as `!!!`: nothing has them.
+    // Without this the search would list its whole folder, as one with no words does.
+    if (!query && hasWords(parsed.text) && meaning.length === 0) return none;
     const range = timeRange(parsed.times, Date.now(), opts.tz);
     if (range.since !== null && range.until !== null && range.since >= range.until) return none;
 
@@ -44,7 +48,6 @@ export class Searches {
     const offset = Number(decodeCursor(opts.cursor)?.[0] ?? 0);
     const [folderId] = folderIds;
     const where = this.conditions(parsed, folderId, range);
-    const meaning = opts.sort === "relevance" ? (opts.meaning ?? []).filter((id) => typeof id === "string") : [];
     if (opts.sort === "relevance" && (query || meaning.length)) return this.ranked(query, where, meaning, limit, offset);
     return this.newest(query, where, limit, offset);
   }

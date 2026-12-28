@@ -23,6 +23,7 @@ import { accessAuth, bearerAuth } from "../auth/context";
 import { hasSetupSession } from "../auth/setup-session";
 import { getConfig, type Config } from "../config";
 import { ApiError, forbidden, toApiError } from "../lib/errors";
+import { personTag } from "../lib/person";
 import type { Ctx, HonoEnv } from "./util";
 import { accountRoutes } from "./routes/account";
 import { assistantRoutes } from "./routes/assistant";
@@ -96,16 +97,6 @@ function isWebHost(config: Config, hostname: string): boolean {
 /** A mailbox's pages in the web inbox, such as /mbx_…/inbox and /mbx_…/settings/ai. */
 const MAILBOX_PAGE = /^\/mbx_[^/]+(\/|$)/;
 
-/**
- * Names the person Access signed in without saying who they are: a fingerprint of their address.
- * The inbox keeps the mail it saves in the browser under it (apps/web/src/lib/persist.ts), so a
- * second person who signs in on the same browser never sees the first one's.
- */
-export async function personTag(email: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(`flaremail-person:${email.trim().toLowerCase()}`));
-  return [...new Uint8Array(digest).slice(0, 16)].map((b) => b.toString(16).padStart(2, "0")).join("");
-}
-
 /** The request for a file, without what lets the browser keep its own copy of a page. */
 function withoutValidators(request: Request): Request {
   const headers = new Headers(request.headers);
@@ -116,8 +107,8 @@ function withoutValidators(request: Request): Request {
 
 /**
  * A file of the web inbox, with the headers every page of it gets. Given who is signed in, the
- * page names them to the inbox (see personTag). The page then differs from person to person,
- * so the browser fetches it whole each time rather than reusing a copy made for someone else.
+ * page names them to the inbox (personTag, lib/person.ts). The page then differs from person to
+ * person, so the browser fetches it whole each time rather than reusing a copy made for someone else.
  */
 async function serveAsset(env: HonoEnv["Bindings"], url: URL, request: Request, person?: string): Promise<Response> {
   // A mailbox's pages were once under /mail/, as in /mail/mbx_…/inbox: links to them still work.

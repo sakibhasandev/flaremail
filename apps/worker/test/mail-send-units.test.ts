@@ -138,7 +138,8 @@ describe("raw messages", () => {
     expect(text.startsWith(kept)).toBe(true);
     const tail = added.exec(text.slice(kept.length));
     expect(tail).not.toBeNull();
-    expect(prepared).toMatchObject({ from: "alice@example.com", messageId: tail![1], subject: "=?utf-8?q?h=C3=A9?=" });
+    // The subject is kept decoded, for the Outbound list, webhooks and notices; the wire keeps it as written.
+    expect(prepared).toMatchObject({ from: "alice@example.com", messageId: tail![1], subject: "hé" });
   });
 
   it("keep a Message-ID and Date that are there, and the body's bytes as they are", () => {

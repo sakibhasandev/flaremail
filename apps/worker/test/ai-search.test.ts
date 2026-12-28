@@ -7,14 +7,24 @@
 // stand-in `AI`, and answer the Cloudflare API, Vectorize's included, from memory. Storage is
 // shared by the tests in this file, so they build on each other.
 
-import { beforeAll, describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it, vi } from "vitest";
 import { createExecutionContext, createMessageBatch, getQueueResult, runInDurableObject } from "cloudflare:test";
 import { env } from "cloudflare:workers";
 import type { Mailbox, MessageSummary, Page, SearchIndexStatus } from "@flaremail/api";
 import type { Bindings } from "../src/cloudflare/bindings";
 import { SEARCH_EMBEDDER } from "@flaremail/core/ai/models";
-import { closeEnough, documentText, indexMailbox, INDEX_BATCH, MEANING_FLOOR, meaningWords, queryText, readVectors } from "@flaremail/core/ai/meaning";
-import { getMailbox } from "@flaremail/core/directory/directory";
+import {
+  closeEnough,
+  documentText,
+  dropLeftoverIndexes,
+  indexMailbox,
+  INDEX_BATCH,
+  MEANING_FLOOR,
+  meaningWords,
+  queryText,
+  readVectors,
+} from "@flaremail/core/ai/meaning";
+import { getMailbox, getSetting } from "@flaremail/core/directory/directory";
 import { invalidateConfig } from "@flaremail/core/config";
 import { handleEventsBatch, type EventsMessage } from "@flaremail/core/queues/events";
 import { cloudflarePlatform } from "../src/cloudflare/platform";
@@ -325,6 +335,34 @@ describe("search by meaning", () => {
     expect((await index()).has(copyId)).toBe(false);
   });
 
+  it("embeds a draft that stops being one after the index passed it", async () => {
+    const drafts = await json<Page<MessageSummary>>(web(`${mb()}/messages?folder=drafts`));
+    const draft = drafts.items.find((m) => m.subject === "Re: estimate")!;
+    const folders = (await json<Page<{ id: number; role: string | null }>>(web(`${mb()}/folders`))).items;
+    const archive = folders.find((f) => f.role === "archive")!.id;
+    const before = await status();
+    expect(before.state).toBe("ready");
+    expect((await index()).has(draft.id)).toBe(false);
+
+    // Out of Drafts but still flagged a draft: not yet mail to search.
+    await json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "move", ids: [draft.id], to_folder_id: archive } }));
+    expect(await status()).toEqual(before);
+    // No longer a draft at all: it waits for a vector, behind where the index has got to.
+    await json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "flags", ids: [draft.id], flags: { remove: ["\\Draft"] } } }));
+    expect(await status()).toEqual({ state: "indexing", indexed: before.total, total: before.total + 1 });
+    const work = await stub().searchIndexWork(10, 10);
+    expect(work!.items.map((m) => m.id)).toEqual([draft.id]);
+    await catchUp();
+    expect((await index()).has(draft.id)).toBe(true);
+    expect(await status()).toEqual({ state: "ready", indexed: before.total + 1, total: before.total + 1 });
+    expect(await stub().searchIndexWork(10, 10)).toMatchObject({ items: [] });
+
+    // Deleted again, so that the searches below find what they did.
+    await json(web(`${mb()}/messages/batch`, { method: "POST", body: { action: "delete", ids: [draft.id] } }));
+    await catchUp();
+    expect((await index()).has(draft.id)).toBe(false);
+  });
+
   it("deletes a deleted message's vector, including one deleted while it was being embedded", async () => {
     const found = await json<Page<MessageSummary>>(web(`${mb()}/messages?q=${encodeURIComponent("subject:second")}`));
     const id = found.items[0]!.id;
@@ -398,8 +436,21 @@ describe("search by meaning", () => {
     expect((await row()).search_index).toBeNull();
     expect(await status()).toEqual({ state: "off", indexed: 0, total: 0 });
     expect(sent).toEqual([{ kind: "drop_search_index", index: before }]);
-    expect((await consume(sent[0]!)).explicitAcks).toEqual(["m1"]);
+    // The index is noted until it is deleted, so that a job that runs out of tries is not the end of it.
+    const noted = () => getSetting(platform.db, `search_index_drop:${before}`);
+    expect(await noted()).not.toBeNull();
+    vectorizeDown = true;
+    expect((await consume(sent[0]!)).retryMessages).toHaveLength(1);
+    expect(await dropLeftoverIndexes(cloudflarePlatform(bindings))).toBe(0);
+    vectorizeDown = false;
+    expect(indexes.has(before)).toBe(true);
+    // The daily timer deletes it.
+    expect(await dropLeftoverIndexes(cloudflarePlatform(bindings))).toBe(1);
     expect(indexes.has(before)).toBe(false);
+    expect(await noted()).toBeNull();
+    // The job, when it comes again, finds the index gone, and that is all it wanted.
+    expect((await consume(sent[0]!)).explicitAcks).toEqual(["m1"]);
+    expect(await dropLeftoverIndexes(cloudflarePlatform(bindings))).toBe(0);
     // A search no longer asks Workers AI.
     const asked = aiCalls.length;
     expect(await searchFor("the plumber's quote")).toEqual([]);
@@ -410,8 +461,21 @@ describe("search by meaning", () => {
     await json(setOn(true));
     const after = (await row()).search_index!;
     expect(after).not.toBe(before);
+    // A job that was filling the old index when it was turned off reports late: the new index has none of that.
+    expect(await stub().searchIndexDone({ index: before, upto: 1000, embedded: [], deleted: [] })).toBe(false);
+    expect(await status()).toMatchObject({ state: "indexing", indexed: 0 });
     await catchUp();
-    expect(await status()).toMatchObject({ state: "ready" });
+    const ready = await status();
+    expect(ready).toMatchObject({ state: "ready" });
+    expect(indexes.get(after)!.size).toBe(ready.total);
+  });
+
+  it("drops a queue message of a kind it does not know, and says so", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const result = await consume({ kind: "from_a_newer_version" } as unknown as EventsMessage);
+    expect(result.explicitAcks).toEqual(["m1"]);
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("from_a_newer_version"));
+    warn.mockRestore();
   });
 
   it("deletes the index with the mailbox", async () => {

@@ -174,6 +174,8 @@ describe("IMAP commands", () => {
         "A4 NOOP": "A4 BAD Unknown\r\n",
         "A5 {1+}": [],
         x: "A5 BAD what\r\n",
+        "A6 LOGIN a b": "A6 NO [AUTHENTICATIONFAILED] Too many failed attempts, try again later\r\n",
+        "A7 LOGIN a b": "A7 NO [UNAVAILABLE] Temporary problem, try again later\r\n",
       }),
     );
     const client = await open(server.transport);
@@ -186,6 +188,10 @@ describe("IMAP commands", () => {
     await expect(client.command("NOOP")).rejects.toMatchObject({ kind: "protocol", message: "NOOP failed: Unknown" });
     // A command that starts with a literal is named "command".
     await expect(client.command({ literal: "x" })).rejects.toMatchObject({ kind: "protocol", message: "command failed: what" });
+    // The server's own code for a refused sign-in outranks wording that reads like a limit, which
+    // would have the import sign in again every hour. Without the code, the wording still decides.
+    await expect(client.command("LOGIN", "a", "b")).rejects.toMatchObject({ kind: "auth" });
+    await expect(client.command("LOGIN", "a", "b")).rejects.toMatchObject({ kind: "limit" });
   });
 
   it("reads capabilities from both kinds of answer, and passes over lines for no one", async () => {

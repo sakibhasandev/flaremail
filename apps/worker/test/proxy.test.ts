@@ -14,7 +14,7 @@ import { getSetting } from "@flaremail/core/directory/directory";
 import { settings } from "@flaremail/core/directory/schema";
 import type { ServerAddress, Transport } from "@flaremail/core/import/imap";
 import { testProxy } from "@flaremail/core/proxy/test";
-import { updaterScript } from "@flaremail/core/proxy/install";
+import { installCommand, updaterScript } from "@flaremail/core/proxy/install";
 import { latestProxyVersion } from "@flaremail/core/proxy/update";
 import { cloudflarePlatform } from "../src/cloudflare/platform";
 import { ACCOUNT, fetchApp, json, jsonBody, ok, stubCloudflare, type CloudflareCall, platform } from "./helpers";
@@ -162,7 +162,9 @@ describe("the install script", () => {
     const script = await res.text();
     expect(script).toMatch(/^#!\/bin\/sh\n/);
     expect(script).toContain("PROXY_HOSTNAME='mail.example.com'");
-    expect(script).toContain("FLAREMAIL_API_URL='http://api.test'");
+    // Asked over plain HTTP, as curl does for an address typed without a scheme, it still names HTTPS.
+    expect(script).toContain("FLAREMAIL_API_URL='https://api.test'");
+    expect(script).not.toContain("http://api.test");
     // It writes the updater, has it build and start the proxy, and installs the service that runs it.
     expect(script).toContain(`cat > "$UPDATER" <<'FLAREMAIL_UPDATER'\n${updaterScript("http://api.test")}FLAREMAIL_UPDATER\n`);
     expect(script).toContain('"$UPDATER" now </dev/null');
@@ -171,11 +173,15 @@ describe("the install script", () => {
 
   it("leaves an updater that changes only the proxy's container, built from this Worker's source", () => {
     const updater = updaterScript("http://api.test");
-    expect(updater).toContain("FLAREMAIL_API_URL='http://api.test'");
+    expect(updater).toContain("FLAREMAIL_API_URL='https://api.test'");
+    // Only this machine's own address keeps plain HTTP, for development.
+    expect(updaterScript("http://localhost:8787")).toContain("FLAREMAIL_API_URL='http://localhost:8787'");
+    expect(installCommand("http://api.test")).toBe("curl -fsSL https://api.test/proxy/install.sh | sudo sh");
     expect(updater).toContain('"$FLAREMAIL_API_URL/proxy/update"');
     expect(updater).toContain('curl -fsSL --max-time 300 -o "$tmp/source.tar.gz" "$FLAREMAIL_API_URL/proxy/source.tar.gz"');
     expect(updater).toContain('version=$(gzip -dc "$tmp/source.tar.gz" | sha256sum | cut -c1-12)');
-    expect(updater).toContain('docker build --build-arg VERSION="$version"');
+    // Built on the base images as they are now, so their security fixes come with every update.
+    expect(updater).toContain('docker build --pull --build-arg VERSION="$version"');
     // It never runs what it downloads as a script.
     expect(updater).not.toMatch(/\|\s*(sudo\s+)?(ba|da)?sh\b/);
   });

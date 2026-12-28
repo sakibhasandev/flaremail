@@ -109,19 +109,25 @@ function checkUrl(el: Element, attr: string, opts: SanitizeOptions, page: string
   return false;
 }
 
+/**
+ * Where CSS loads the message's own attachments from, as `checkUrl` has an attribute load them.
+ * With `noImages` they stay `cid:`, which loads nothing.
+ */
+const cssCidUrl = (opts: SanitizeOptions) => (opts.noImages ? undefined : opts.cidUrl);
+
 /** Cleans an element's style attribute, and says whether it refers to anything remote. */
-function cleanStyleAttribute(el: Element, page: string, remotePath: string | null): boolean {
+function cleanStyleAttribute(el: Element, page: string, opts: SanitizeOptions): boolean {
   const style = el.getAttribute("style");
   if (!style) return false;
-  const clean = cleanCss(style, page, remotePath ?? undefined);
+  const clean = cleanCss(style, page, opts.remotePath ?? undefined, cssCidUrl(opts));
   if (clean.css !== style) el.setAttribute("style", clean.css);
   return clean.remote;
 }
 
 /** Cleans a <style> block, and says whether it refers to anything remote. */
-function cleanStyleBlock(el: Element, page: string, remotePath: string | null): boolean {
+function cleanStyleBlock(el: Element, page: string, opts: SanitizeOptions): boolean {
   if (el.tagName !== "STYLE" || !el.textContent) return false;
-  const clean = cleanCss(el.textContent, page, remotePath ?? undefined);
+  const clean = cleanCss(el.textContent, page, opts.remotePath ?? undefined, cssCidUrl(opts));
   if (clean.css !== el.textContent) el.textContent = clean.css;
   return clean.remote;
 }
@@ -153,8 +159,8 @@ export function* sanitizeSteps(html: string, opts: SanitizeOptions): Generator<v
     // <style> blocks and style attributes are kept, because mail layouts depend on them,
     // without what they would load from this site. The frame's CSP stops their remote
     // url()s until the reader allows them; then they load through the Worker.
-    if (cleanStyleAttribute(el, page, opts.remotePath)) remoteCss = true;
-    if (cleanStyleBlock(el, page, opts.remotePath)) remoteCss = true;
+    if (cleanStyleAttribute(el, page, opts)) remoteCss = true;
+    if (cleanStyleBlock(el, page, opts)) remoteCss = true;
     if (dropSrcset(el, opts)) blocked++;
   });
   // Mail often keeps its <style> in <head>, which sanitizing the body alone would drop.

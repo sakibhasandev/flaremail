@@ -15,9 +15,23 @@
 // changes the updater itself. The proxy's certificate is kept in a Docker
 // volume throughout.
 
+/**
+ * The API's address as the server is to use it: over HTTPS, whatever the request that asked
+ * came over. The script is served to anyone who asks, so one fetched with \`http://\`, as curl
+ * does for an address typed without a scheme, would otherwise write that into the updater and
+ * the container, and app passwords, mail and the source that root builds would cross the
+ * internet in the clear. Only this machine's own address keeps plain HTTP, for development.
+ */
+function secureApiUrl(apiUrl: string): string {
+  const url = new URL(apiUrl);
+  const local = url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]";
+  if (url.protocol === "http:" && !local) url.protocol = "https:";
+  return url.origin;
+}
+
 /** The command the setup pages show. */
 export function installCommand(apiUrl: string): string {
-  return `curl -fsSL ${apiUrl}/proxy/install.sh | sudo sh`;
+  return `curl -fsSL ${secureApiUrl(apiUrl)}/proxy/install.sh | sudo sh`;
 }
 
 /** Where the install script puts the updater, and the systemd service that runs it. */
@@ -30,7 +44,8 @@ const quote = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
  * The updater. It reports to GET /proxy/update which update it last handled and how that went,
  * and is told the proxy's name and the latest update the owner asked for.
  */
-export function updaterScript(apiUrl: string): string {
+export function updaterScript(givenApiUrl: string): string {
+  const apiUrl = secureApiUrl(givenApiUrl);
   return `#!/bin/sh
 # Updates flaremail's proxy for mail apps on this server when you press Update
 # in flaremail, under Admin, Mail apps. Installed by ${apiUrl}/proxy/install.sh;
@@ -83,7 +98,8 @@ update() {
   # The version flaremail shows: the start of the SHA-256 of the source.
   version=$(gzip -dc "$tmp/source.tar.gz" | sha256sum | cut -c1-12)
   say "Building version $version (a minute or two)"
-  docker build --build-arg VERSION="$version" --label flaremail-proxy=1 -t "$IMAGE" - < "$tmp/source.tar.gz"
+  # --pull: the base images again, so that every build has their security fixes, the Go toolchain's among them.
+  docker build --pull --build-arg VERSION="$version" --label flaremail-proxy=1 -t "$IMAGE" - < "$tmp/source.tar.gz"
   say "Starting it as $hostname"
   docker rm -f "$CONTAINER" >/dev/null 2>&1 || true
   docker run -d --name "$CONTAINER" --restart unless-stopped \\
@@ -156,7 +172,8 @@ WantedBy=multi-user.target
 `;
 }
 
-export function installScript(opts: { hostname: string | null; apiUrl: string }): string {
+export function installScript(given: { hostname: string | null; apiUrl: string }): string {
+  const opts = { hostname: given.hostname, apiUrl: secureApiUrl(given.apiUrl) };
   if (!opts.hostname) {
     return `#!/bin/sh
 echo "flaremail does not know the mail server's name yet. Set it up first under Admin, Mail apps, then run this again." >&2

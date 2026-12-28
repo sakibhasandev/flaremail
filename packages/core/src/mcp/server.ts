@@ -149,7 +149,12 @@ async function respond(body: unknown, c: Call): Promise<Response> {
   // 2025-03-26 clients may send several messages in one array; later revisions send one.
   if (Array.isArray(body)) {
     if (body.length === 0) return jsonResponse(400, errorBody(null, INVALID_REQUEST, "The batch is empty."));
-    const answers = (await Promise.all(body.map((m) => answer(m, c)))).filter((a) => a !== null);
+    // One at a time: a batch of calls that each read mail would otherwise hold all of it at once.
+    const answers: NonNullable<Awaited<ReturnType<typeof answer>>>[] = [];
+    for (const m of body) {
+      const a = await answer(m, c);
+      if (a) answers.push(a);
+    }
     return answers.length ? jsonResponse(200, answers.map((a) => a.body)) : new Response(null, { status: 202 });
   }
   const a = await answer(body, c);

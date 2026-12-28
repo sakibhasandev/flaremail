@@ -5,6 +5,7 @@ import (
 	"net/mail"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/emersion/go-imap/v2"
 	"github.com/emersion/go-imap/v2/imapserver"
@@ -173,14 +174,26 @@ func ftsKeys(c *imap.SearchCriteria) []ftsKey {
 	return out
 }
 
+// hasWord reports whether a TEXT or BODY value has a letter, a digit or an
+// underscore. The Worker's search index keeps words of those and nothing
+// else, so a value without one, such as "!!!", is in no index entry.
+func hasWord(value string) bool {
+	return strings.ContainsFunc(value, func(r rune) bool {
+		return unicode.IsLetter(r) || unicode.IsNumber(r) || r == '_'
+	})
+}
+
 // ftsQuery writes a query for the Worker's search: one word is matched as a
 // prefix, several words as a phrase. A lone OR is quoted, because the Worker
-// reads it as its operator. An empty result matches everything.
+// reads it as its operator. It is empty for a value the Worker is not asked
+// about: an empty one, which matches every message, and one without a word,
+// which matches none (see matchFTS). The Worker would drop such a term and
+// answer with the whole folder.
 func ftsQuery(k ftsKey) string {
-	v := strings.TrimSpace(strings.ReplaceAll(k.value, `"`, " "))
-	if v == "" {
+	if !hasWord(k.value) {
 		return ""
 	}
+	v := strings.TrimSpace(strings.ReplaceAll(k.value, `"`, " "))
 	if strings.ContainsAny(v, " \t:") || v == "OR" && !k.body {
 		v = `"` + v + `"`
 	}
@@ -321,8 +334,12 @@ func (m *matcher) match(c *imap.SearchCriteria, cand *candidate) bool {
 
 func isRecent(f imap.Flag) bool { return strings.EqualFold(string(f), `\Recent`) }
 
+// matchFTS answers a TEXT or BODY key from the Worker's hits. An empty value
+// is in every message, as IMAP's substring matching has it. A value without
+// a word has no hits, because the Worker was not asked: it matches nothing,
+// and NOT of it everything.
 func (m *matcher) matchFTS(k ftsKey, uid uint32) bool {
-	if ftsQuery(k) == "" {
+	if strings.TrimSpace(k.value) == "" {
 		return true
 	}
 	return m.fts[k][uid]

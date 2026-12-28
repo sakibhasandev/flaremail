@@ -1,4 +1,5 @@
-// Preferences kept in this browser only.
+// Preferences kept in this browser only. Most say how the inbox looks on this device and stay
+// when the person signs out. A few are about the person, and go with them (`forgetPerson`).
 
 function stored<T extends string>(key: string) {
   return {
@@ -78,3 +79,43 @@ export const trustedImageSenders = {
     }
   },
 };
+
+/** How the keys start that remember how far a file's import got (lib/fileImport.ts); the file's name is in them. */
+export const IMPORT_PLACE_PREFIX = "flaremail.import.";
+
+/** What this browser keeps about the person rather than the device: the senders they trust, and the mailbox they last opened. */
+const PERSONAL_KEYS = ["flaremail:image-senders", "flaremail:last-mailbox"];
+/** Whose those are: the tag the inbox's page names its person by (lib/persist.ts). */
+const PERSON_KEY = "flaremail:person";
+
+/**
+ * Removes what this browser keeps about the person, so the next one to sign in here inherits
+ * none of it. How the inbox looks (theme, density, reading pane) is the device's, and stays.
+ */
+export function forgetPerson(): void {
+  try {
+    const keys: string[] = [];
+    for (let i = 0; i < localStorage.length; i++) {
+      const key = localStorage.key(i);
+      if (key !== null && (PERSONAL_KEYS.includes(key) || key.startsWith(IMPORT_PLACE_PREFIX))) keys.push(key);
+    }
+    for (const key of [...keys, PERSON_KEY]) localStorage.removeItem(key);
+  } catch {
+    // Storage can be unavailable; then nothing was kept either.
+  }
+}
+
+/**
+ * Notes that what is kept from now on is `tag`'s, first removing what was kept for someone else:
+ * a person who did not sign out before the next one signed in. What an earlier release kept,
+ * without saying whose, stays with the person who opens the inbox first.
+ */
+export function keepFor(tag: string): void {
+  try {
+    const owner = localStorage.getItem(PERSON_KEY);
+    if (owner !== null && owner !== tag) forgetPerson();
+    localStorage.setItem(PERSON_KEY, tag);
+  } catch {
+    // Optional, as the preferences are.
+  }
+}

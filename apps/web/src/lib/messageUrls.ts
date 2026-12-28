@@ -26,12 +26,33 @@ export function contentId(cid: string): string {
   return id.replace(/^<|>$/g, "").toLowerCase();
 }
 
+/**
+ * The content IDs HTML refers to through `cid:`, as `contentId` writes them: those it shows,
+ * as an image or a CSS background, and those it only links to. A link shows nothing, so the
+ * attachment it names is still one to list.
+ */
+function cidRefs(html: string): { shown: Set<string>; linked: Set<string> } {
+  // To the end of a quoted attribute, as an ID such as `scan (1).png` has spaces and brackets in it; or of a CSS url().
+  const refs = html.matchAll(/(\bhref\s*=\s*)?(?:"\s*cid:([^"]+)"|'\s*cid:([^']+)'|cid:([^"'\s)>]+))/gi);
+  const shown = new Set<string>();
+  const linked = new Set<string>();
+  for (const m of refs) {
+    // In a style attribute, a quote around the url() is written `&quot;`.
+    const id = contentId((m[2] ?? m[3] ?? m[4]!.replace(/&quot;.*$/, "")).trim().replace(/&amp;/g, "&"));
+    (m[1] ? linked : shown).add(id);
+  }
+  for (const id of shown) linked.delete(id);
+  return { shown, linked };
+}
+
 /** The content IDs of the attachments that HTML shows through `cid:`, as `contentId` writes them. */
 export function shownCids(html: string): Set<string> {
-  // To the end of a quoted attribute, as an ID such as `scan (1).png` has spaces and brackets in it; or of a CSS url().
-  const shown = [...html.matchAll(/(?:"\s*cid:([^"]+)"|'\s*cid:([^']+)'|cid:([^"'\s)>]+))/gi)];
-  // In a style attribute, a quote around the url() is written `&quot;`.
-  return new Set(shown.map((m) => contentId((m[1] ?? m[2] ?? m[3]!.replace(/&quot;.*$/, "")).trim().replace(/&amp;/g, "&"))));
+  return cidRefs(html).shown;
+}
+
+/** The content IDs of the attachments that HTML links to through `cid:` and does not show. */
+export function linkedCids(html: string): Set<string> {
+  return cidRefs(html).linked;
 }
 
 /** A hostname without the trailing dots that still name the same host. */
@@ -174,17 +195,19 @@ interface CleanCss {
  * CSS without the declarations, or rule preludes, that refer to a URL on this site. With
  * `remotePath`, once the reader allows remote content, remote URLs are rewritten to load
  * through the Worker there (see `remoteViaWorker`), but for fonts in @font-face, which load
- * directly; without it, they stay as written and the frame's CSP blocks them.
+ * directly; without it, they stay as written and the frame's CSP blocks them. With `cidUrl`,
+ * a `cid:` URL is rewritten to where it gives for that attachment, as the same URL in an
+ * <img> is: a background image the message carries shows like its other pictures.
  *
  * It reads the CSS as the browser does: comments, quoted strings, escapes (`u\72l(`,
  * `mail\2e example.com`), `url()`, and strings in `image-set()`. Where it cannot tell what a
  * URL would be, such as `image-set(var(--x))`, the declaration goes too: dropping a
  * declaration from hostile mail is better than loading something on this site.
  */
-export function cleanCss(css: string, pageUrl: string, remotePath?: string): CleanCss {
+export function cleanCss(css: string, pageUrl: string, remotePath?: string, cidUrl?: (cid: string) => string | null): CleanCss {
   // Every reference to a URL takes a parenthesis.
   if (!css.includes("(")) return { css, remote: false };
-  return new CssCleaner(css, pageUrl, remotePath).clean();
+  return new CssCleaner(css, pageUrl, remotePath, cidUrl).clean();
 }
 
 /** Whether `c` closes what `top` opened: "]" a "[", "}" a "{", and ")" a function or "(". */
@@ -202,7 +225,7 @@ class CssCleaner {
   // Open functions (by name) and brackets; ";", "{" and "}" end a declaration only outside them.
   private readonly open: string[] = [];
   private inUrlFunction = 0;
-  /** Remote URLs in the declaration being read, rewritten to load through the Worker: where each is, and what replaces it. */
+  /** URLs in the declaration being read that load from somewhere else than written, a remote one through the Worker: where each is, and what replaces it. */
   private edits: { from: number; to: number; text: string }[] = [];
   /** The at-keyword the declaration, or rule prelude, being read starts with, lowercased; "" when it starts with something else, and null before it starts. */
   private atRule: string | null = null;
@@ -213,6 +236,7 @@ class CssCleaner {
     private readonly css: string,
     private readonly pageUrl: string,
     private readonly remotePath: string | undefined,
+    private readonly cidUrl: ((cid: string) => string | null) | undefined,
   ) {}
 
   clean(): CleanCss {
@@ -221,7 +245,7 @@ class CssCleaner {
     return { css: this.out, remote: this.remote };
   }
 
-  /** The declaration being read, up to `to`, with its remote URLs rewritten. */
+  /** The declaration being read, up to `to`, with its URLs rewritten. */
   private edited(to: number): string {
     let text = "";
     let at = this.start;
@@ -341,9 +365,18 @@ class CssCleaner {
     else if (kind === "remote") {
       this.remote = true;
       if (!token || this.remotePath === undefined || this.blocks.at(-1) === true) return;
-      const text = cssString(remoteViaWorker(value, this.pageUrl, this.remotePath));
-      this.edits.push({ from: token.from, to: token.to, text: token.url ? `url(${text})` : text });
+      this.rewrite(token, remoteViaWorker(value, this.pageUrl, this.remotePath));
+    } else if (kind === "cid") {
+      // An attachment is served as a picture and as nothing else, so a font stays as written and loads nothing.
+      if (!token || !this.cidUrl || this.blocks.at(-1) === true) return;
+      const url = this.cidUrl(value.trim().slice(4));
+      if (url) this.rewrite(token, url);
     }
+  }
+
+  private rewrite(token: { from: number; to: number; url: boolean }, url: string): void {
+    const text = cssString(url);
+    this.edits.push({ from: token.from, to: token.to, text: token.url ? `url(${text})` : text });
   }
 
   private close(): void {

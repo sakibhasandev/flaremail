@@ -20,7 +20,7 @@
     "agents": "^0.36.2",
     "ai": "^7.1.5",
     "drizzle-orm": "^0.45.4",
-    "hono": "^4.13.23"
+    "hono": "^4.13.26"
   },
   "devDependencies": {
     "@cloudflare/vitest-plugin": "^1.10.4",

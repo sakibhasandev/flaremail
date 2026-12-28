@@ -19,9 +19,11 @@
 # of the copy. If both changed the same lines, it stops and names the files.
 #
 # In GitHub Actions it leaves .github/workflows as the copy has it, because
-# GitHub does not let a workflow's token change workflow files. The button
-# leaves .github out of its copy, so run from a clone of a GitHub copy that
-# has never had .github/workflows/update.yml, it adds the workflow.
+# GitHub does not let a workflow's token change workflow files. Lines that
+# both changed there do not stop the update either, since flaremail's side of
+# them is not taken. The button leaves .github out of its copy, so run from a
+# clone of a GitHub copy that has never had .github/workflows/update.yml, it
+# adds the workflow.
 #
 # Environment:
 #   UPSTREAM_URL     flaremail's repository.
@@ -127,15 +129,34 @@ if mb=$(git merge-base HEAD "$theirs"); then
   fi
 fi
 # A button copy's first update: the flaremail commit it was made from. The
-# button may have changed a few files, such as wrangler.jsonc.
+# button may have changed a few files, such as wrangler.jsonc, so several
+# commits can differ from the copy's first commit in as many files: the one
+# the copy was made from, and those around it that changed only those files.
+# Of these, the one with the fewest changed lines is the closest. .github is
+# not counted, as the button leaves it out whatever it held. If that is a tie
+# too, the oldest: starting from a commit that is too new would count its
+# change as one the copy already has, and the copy would never get it.
+changed_lines() {
+  git diff --numstat "$1" "$2" -- ':(top)' ':(top,exclude).github' |
+    awk '{ n += ($1 ~ /^[0-9]+$/ ? $1 + $2 : 1) } END { print n + 0 }'
+}
 if [ -z "$base" ]; then
   root=$(git rev-list --max-parents=0 HEAD | tail -n1)
   fewest=
+  fewest_lines=
+  # Newest first, so a tie goes to the commit looked at last.
   for c in $(git rev-list "$theirs" "refs/remotes/upstream/$UPSTREAM_BRANCH"); do
     n=$(git diff --name-only "$c" "$root" | wc -l | tr -d ' ')
     if [ -z "$fewest" ] || [ "$n" -lt "$fewest" ]; then
       base=$c
       fewest=$n
+      fewest_lines=$(changed_lines "$c" "$root")
+    elif [ "$n" -eq "$fewest" ]; then
+      lines=$(changed_lines "$c" "$root")
+      if [ "$lines" -le "$fewest_lines" ]; then
+        base=$c
+        fewest_lines=$lines
+      fi
     fi
     [ "$n" -eq 0 ] && break
   done
@@ -158,10 +179,21 @@ merged=$(git merge-tree --write-tree --name-only --merge-base="$base" HEAD "$the
 status=$?
 set -e
 tree=${merged%%$'\n'*}
+files=
 if [ "$status" -eq 1 ]; then
   # Conflicts: the tree's ID, then one conflicted file per line, then a blank
   # line. The tree has the conflicted files with conflict markers in them.
-  files=$(printf '%s\n' "$merged" | sed -n '2,/^$/p' | sed '/^$/d' | paste -sd ' ' -)
+  conflicted=$(printf '%s\n' "$merged" | sed -n '2,/^$/p' | sed '/^$/d')
+  if in_actions; then
+    # .github/workflows stays as the copy has it (below), so a conflict there
+    # changes nothing: the copy never gets a workflow that flaremail adds, and
+    # keeps its own update.yml, so flaremail's next change to either is one.
+    conflicted=$(printf '%s\n' "$conflicted" | grep -v '^\.github/workflows/' || true)
+  fi
+  files=$(printf '%s\n' "$conflicted" | paste -sd ' ' -)
+fi
+# From a clone every conflict stops the update, and is left to resolve.
+if [ "$status" -eq 1 ] && { ! in_actions || [ -n "$files" ]; }; then
   if in_actions; then
     say error "flaremail and this copy both changed the same lines in: $files. Update by hand instead (see Updating in flaremail's README)."
     exit 1
@@ -175,7 +207,7 @@ if [ "$status" -eq 1 ]; then
   echo
   echo "Keep the $TRAILER line: the next update starts from it."
   exit 1
-elif [ "$status" -ne 0 ]; then
+elif [ "$status" -gt 1 ]; then
   exit "$status"
 fi
 

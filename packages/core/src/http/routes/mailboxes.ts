@@ -24,7 +24,7 @@ import { randomId } from "../../lib/crypto";
 import { badRequest, forbidden, notFound } from "../../lib/errors";
 import { readAiChange, readJson, requireString, stringArray, type Ctx, type HonoEnv } from "../util";
 import { aiSettings } from "../../ai/settings";
-import { createSearchIndex, searchIndexChanged } from "../../ai/meaning";
+import { createSearchIndex, queueIndexDrop, searchIndexChanged } from "../../ai/meaning";
 import { newAddress } from "./admin-request";
 
 export const mailboxRoutes = new Hono<HonoEnv>();
@@ -119,9 +119,7 @@ async function clearAiData(env: Platform, mailboxId: string, ai: Partial<Mailbox
 }
 
 /** Sets who can open a mailbox, and forgets the conversations of those who no longer can. */
-async function replaceMailboxUsers(env: Platform, mailboxId: string, value: unknown): Promise<void> {
-  const userIds = stringArray(value, "user_ids");
-  await checkUsers(env, userIds);
+async function replaceMailboxUsers(env: Platform, mailboxId: string, userIds: string[]): Promise<void> {
   const before = await mailboxUserIds(env.db, mailboxId);
   await setMailboxUsers(env.db, mailboxId, userIds);
   await forgetConversations(env, [mailboxId], before.filter((u) => !userIds.includes(u)));
@@ -158,7 +156,7 @@ mailboxRoutes.post("/mailboxes", async (c) => {
   try {
     ruleId = await c.env.domains.addRoute(domain, `${local}@${domain.name}`);
   } catch (err) {
-    if (searchIndex) await c.env.jobs.send({ kind: "drop_search_index", index: searchIndex });
+    if (searchIndex) await queueIndexDrop(c.env, searchIndex);
     throw err;
   }
   await c.env.db.insert(mailboxes).values({
@@ -199,11 +197,15 @@ mailboxRoutes.patch("/mailboxes/:mailbox", async (c) => {
   const current = await managedMailbox(c);
   const id = current.id;
   const body = await readJson<UpdateMailboxRequest>(c);
+  // Checked before anything changes, so a request that is refused changes nothing: turning an
+  // AI feature off deletes what it kept.
+  const userIds = body.user_ids === undefined ? undefined : stringArray(body.user_ids, "user_ids");
+  if (userIds) await checkUsers(c.env, userIds);
   const set = await mailboxChanges(c.env, c.get("auth"), current, body);
   if (Object.keys(set).length) await c.env.db.update(mailboxes).set(set).where(eq(mailboxes.id, id));
   if (set.search_index !== undefined) await searchIndexChanged(c.env, id, current.search_index, set.search_index);
   if (set.ai) await clearAiData(c.env, id, set.ai);
-  if (body.user_ids !== undefined) await replaceMailboxUsers(c.env, id, body.user_ids);
+  if (userIds) await replaceMailboxUsers(c.env, id, userIds);
   return c.json((await listMailboxes(c.env.db, [id]))[0]);
 });
 
@@ -227,7 +229,7 @@ mailboxRoutes.delete("/mailboxes/:mailbox", async (c) => {
   // destroys the mailbox object, so if this request stops after the directory row is
   // deleted, nothing is left that no one can reach.
   await c.env.jobs.send({ kind: "purge_mailbox", mailbox_id: id }, { delaySeconds: PURGE_DELAY_SECONDS });
-  if (searchIndex) await c.env.jobs.send({ kind: "drop_search_index", index: searchIndex });
+  if (searchIndex) await queueIndexDrop(c.env, searchIndex);
   await c.env.db.delete(mailboxes).where(eq(mailboxes.id, id));
   try {
     await c.env.mailboxes.get(id).destroy();

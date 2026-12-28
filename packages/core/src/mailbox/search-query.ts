@@ -197,6 +197,11 @@ function ftsTerm({ op, value, phrase }: SearchTerm): string | null {
   return column ? `${column} : (${expr})` : `(${expr})`;
 }
 
+/** Whether a search's text asks for words at all: anything but the `OR`s left between narrowing operators. */
+export function hasWords(q: string): boolean {
+  return searchTerms(q).some((term) => term.raw !== "OR");
+}
+
 /**
  * Turns free text into an FTS5 query. Supports `from:`, `to:`, `subject:`, `body:`, quoted
  * phrases, and as in Gmail `OR` in capitals between two terms, for either: `rent invoice OR bill`

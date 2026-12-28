@@ -161,6 +161,8 @@ export interface ListOptions {
   /** A folder, or `all`: every folder but Junk and Trash, like Gmail's All Mail. */
   folder?: FolderRef | "all";
   thread?: string;
+  /** With `thread`: of a conversation with more messages than a page holds, the newest instead of the oldest. */
+  newest?: boolean;
   /** One row per conversation: its newest message in the list. */
   group?: "thread";
   is?: MessageFilter;

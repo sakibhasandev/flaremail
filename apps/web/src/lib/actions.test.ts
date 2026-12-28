@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { QueryClient, type InfiniteData } from "@tanstack/react-query";
 import type { ConversationSummary, Folder, MessageDetail, MessageSummary, Page } from "@flaremail/api";
-import { deletesForever, removeAfterAsking, showBatch, undoCategories, undoMoves, type BatchVars } from "./actions";
+import { beginBatch, deletesForever, endBatch, failBatch, removeAfterAsking, showBatch, undoCategories, undoMoves, type BatchVars } from "./actions";
 import { keys, type ListParams } from "./queries";
 
 const INBOX = 1;
@@ -77,7 +77,7 @@ describe("showBatch", () => {
       return Array.isArray(data) ? data : data?.pages.flatMap((p) => p.items);
     };
     const message = (id: string) => qc.getQueryData<MessageDetail>(keys.message(MB, id));
-    return { run, list, message };
+    return { qc, run, list, message };
   }
 
   describe("flags", () => {
@@ -167,6 +167,93 @@ describe("showBatch", () => {
       run({ ids: ["m1"], action: "delete" });
       expect(list(INBOX)).toEqual([row]);
       expect(list(INBOX)![0]).toBe(row);
+    });
+  });
+
+  describe("a change the server refuses", () => {
+    const STAR: BatchVars = { ids: ["m2"], action: "flags", flags: { add: ["\\Flagged"] } };
+    const ARCHIVE_M1: BatchVars = { ids: ["m1"], action: "move", toFolderId: 5 };
+    const rows = (list: MessageSummary[] | undefined) => list!.map((m) => [m.id, m.flags]);
+
+    it("is taken back, the lists and the open message as they were", () => {
+      const open = msg("m1") as MessageDetail;
+      const { qc, list, message } = cache([[INBOX, pages([msg("m1"), msg("m2")])]], [open]);
+      const read = beginBatch(qc, MB, { ids: ["m1"], action: "flags", flags: { add: ["\\Seen"] } });
+      expect(message("m1")!.flags).toEqual(["\\Seen"]);
+      failBatch(qc, read);
+      endBatch(qc, read);
+      expect(rows(list(INBOX))).toEqual([
+        ["m1", []],
+        ["m2", []],
+      ]);
+      expect(message("m1")).toEqual(open);
+    });
+
+    it("leaves a later change that is still on its way as shown", () => {
+      const { qc, list } = cache([[INBOX, pages([msg("m1"), msg("m2")])]]);
+      const archive = beginBatch(qc, MB, ARCHIVE_M1);
+      const star = beginBatch(qc, MB, STAR);
+      expect(rows(list(INBOX))).toEqual([["m2", ["\\Flagged"]]]);
+      failBatch(qc, archive);
+      endBatch(qc, archive);
+      expect(rows(list(INBOX))).toEqual([
+        ["m1", []],
+        ["m2", ["\\Flagged"]],
+      ]);
+      // The star is refused as well: the archive it was shown on top of does not come back.
+      failBatch(qc, star);
+      endBatch(qc, star);
+      expect(rows(list(INBOX))).toEqual([
+        ["m1", []],
+        ["m2", []],
+      ]);
+    });
+
+    it("leaves a later change the server already accepted as shown", () => {
+      const { qc, list } = cache([[INBOX, pages([msg("m1"), msg("m2")])]]);
+      const archive = beginBatch(qc, MB, ARCHIVE_M1);
+      const star = beginBatch(qc, MB, STAR);
+      endBatch(qc, star);
+      failBatch(qc, archive);
+      endBatch(qc, archive);
+      expect(rows(list(INBOX))).toEqual([
+        ["m1", []],
+        ["m2", ["\\Flagged"]],
+      ]);
+    });
+
+    it("leaves an earlier change alone, whether or not the server has answered it", () => {
+      const { qc, list } = cache([[INBOX, pages([msg("m1"), msg("m2")])]]);
+      const star = beginBatch(qc, MB, STAR);
+      const archive = beginBatch(qc, MB, ARCHIVE_M1);
+      failBatch(qc, archive);
+      endBatch(qc, archive);
+      expect(rows(list(INBOX))).toEqual([
+        ["m1", []],
+        ["m2", ["\\Flagged"]],
+      ]);
+      endBatch(qc, star);
+      // Nothing is kept once every change has its answer: a later failure goes back to the cache as it is then.
+      const again = beginBatch(qc, MB, ARCHIVE_M1);
+      failBatch(qc, again);
+      endBatch(qc, again);
+      expect(rows(list(INBOX))).toEqual([
+        ["m1", []],
+        ["m2", ["\\Flagged"]],
+      ]);
+    });
+
+    it("does not touch another mailbox's lists, or show its changes again", () => {
+      const { qc, list } = cache([[INBOX, pages([msg("m1"), msg("m2")])]]);
+      const other = [...keys.messages("mb2"), INBOX];
+      qc.setQueryData(other, [msg("m1"), msg("x1")]);
+      const archive = beginBatch(qc, MB, ARCHIVE_M1);
+      const elsewhere = beginBatch(qc, "mb2", { ids: ["m1"], action: "delete" });
+      failBatch(qc, archive);
+      expect(list(INBOX)!.map((m) => m.id)).toEqual(["m1", "m2"]);
+      expect(qc.getQueryData<MessageSummary[]>(other)!.map((m) => m.id)).toEqual(["x1"]);
+      failBatch(qc, elsewhere);
+      expect(qc.getQueryData<MessageSummary[]>(other)!.map((m) => m.id)).toEqual(["m1", "x1"]);
     });
   });
 

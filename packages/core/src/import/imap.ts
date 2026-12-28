@@ -444,10 +444,13 @@ export class ImapClient {
 
   private failure(res: ImapResponse, command: string): ImapError {
     const text = res.text.replace(/^(NO|BAD)\s*/i, "");
+    const refused = () => new ImapError("auth", text || "The server refused the username or password.");
+    // The response code is the server's own word (RFC 5530), so it outranks the wording after it:
+    // "[AUTHENTICATIONFAILED] Too many attempts, try again later" is a refused sign-in, which
+    // waiting an hour with the same password does not mend.
+    if (/\[(AUTHENTICATIONFAILED|AUTHORIZATIONFAILED)\]/i.test(res.text)) return refused();
     if (LIMIT_TEXT.test(res.text)) return new ImapError("limit", text);
-    if (/^(LOGIN|AUTHENTICATE)/i.test(command) || /\[(AUTHENTICATIONFAILED|AUTHORIZATIONFAILED)\]/i.test(res.text)) {
-      return new ImapError("auth", text || "The server refused the username or password.");
-    }
+    if (/^(LOGIN|AUTHENTICATE)/i.test(command)) return refused();
     return new ImapError("protocol", `${command.split(" ")[0]} failed: ${text}`);
   }
 

@@ -72,9 +72,10 @@ func (c *Conn) handleAuthenticate(tag string, dec *imapwire.Decoder) error {
 		})
 	}
 
-	enc := newResponseEncoder(c)
-	defer enc.end()
-
+	// The encoder is taken for each line written, never across saslServer.Next:
+	// that calls the session's Login, which may write to the connection itself,
+	// such as a BYE after too many failed logins, and the encoder's lock cannot
+	// be taken twice.
 	resp := initialResp
 	for {
 		challenge, done, err := saslServer.Next(resp)
@@ -88,7 +89,7 @@ func (c *Conn) handleAuthenticate(tag string, dec *imapwire.Decoder) error {
 		if challenge != nil {
 			challengeStr = internal.EncodeSASL(challenge)
 		}
-		if err := writeContReq(enc.Encoder, challengeStr); err != nil {
+		if err := c.writeContReq(challengeStr); err != nil {
 			return err
 		}
 
@@ -112,6 +113,8 @@ func (c *Conn) handleAuthenticate(tag string, dec *imapwire.Decoder) error {
 
 	c.state = imap.ConnStateAuthenticated
 	text := fmt.Sprintf("%v authentication successful", mech)
+	enc := newResponseEncoder(c)
+	defer enc.end()
 	return writeCapabilityOK(enc.Encoder, tag, c.availableCaps(), text)
 }
 

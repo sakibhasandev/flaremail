@@ -64,6 +64,12 @@ export interface Me {
    * Its API reference is at `{api_url}/docs/`. Null when it is not known yet.
    */
   api_url: string | null;
+  /**
+   * For a person signed in to the web inbox: a fingerprint of the address they signed in with,
+   * the same one the inbox's page carries. The inbox keeps its copy of their mail in the browser
+   * under it, and drops the copy when the two differ. Absent for API keys and proxy tokens.
+   */
+  person?: string;
 }
 
 export interface AppPassword {

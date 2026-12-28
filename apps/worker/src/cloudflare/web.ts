@@ -9,7 +9,7 @@ import type { HostnameCheck } from "@flaremail/api";
 import { getConfig, saveSettings, SETTING } from "@flaremail/core/config";
 import { listUserRows } from "@flaremail/core/directory/directory";
 import { ApiError, badRequest, notConfigured } from "@flaremail/core/lib/errors";
-import { accountId, cf, CloudflareApiError, findZone, withWorkerName, workerName, type Zone } from "./api";
+import { accountId, cf, CloudflareApiError, lookupZone, noZoneReason, withWorkerName, workerName, type Zone } from "./api";
 import { CF_SETTING, cloudflareConfig } from "./config";
 import type { CloudflarePlatform } from "./platform";
 
@@ -123,9 +123,9 @@ export async function hostnameZone(
   hostname: string,
   out: HostnameFindings,
 ): Promise<{ zone: Zone; served: WorkerDomain | undefined } | null> {
-  const zone = await findZone(env, hostname);
+  const { zone, elsewhere } = await lookupZone(env, hostname);
   if (!zone) {
-    out.problems.push(`No zone in this Cloudflare account contains ${hostname}.`);
+    out.problems.push(noZoneReason(hostname, elsewhere));
     return null;
   }
   out.zone_name = zone.name;
@@ -248,6 +248,9 @@ export async function setupAccess(env: CloudflarePlatform): Promise<AccessOutcom
     );
   }
   const policyId = await upsertPolicy(env, account, config.accessPolicyId);
+  // Kept at once: if a call for the application fails below, running this again finds the policy
+  // and does not make another.
+  if (policyId !== config.accessPolicyId) await saveSettings(env, { [CF_SETTING.accessPolicyId]: policyId });
   let app: { id: string; aud: string } | null = null;
   if (config.accessAppId) {
     try {
@@ -259,7 +262,6 @@ export async function setupAccess(env: CloudflarePlatform): Promise<AccessOutcom
   app ??= await cf<{ id: string; aud: string }>(env, "POST", `/accounts/${account}/access/apps`, appBody(webHostname, policyId));
   await saveSettings(env, {
     [CF_SETTING.accessAppId]: app.id,
-    [CF_SETTING.accessPolicyId]: policyId,
     [CF_SETTING.accessAud]: app.aud,
     [CF_SETTING.accessTeamDomain]: org.team_domain,
   });
@@ -273,13 +275,42 @@ export async function setupAccess(env: CloudflarePlatform): Promise<AccessOutcom
 }
 
 /**
+ * Puts a policy made anew on the application that onboarding created, when the application has
+ * no policy left and so lets nobody in. One that has policies of its own is left as it is: the
+ * owner decides there who gets in.
+ */
+async function attachNewPolicy(env: CloudflarePlatform, account: string, appId: string | null, policyId: string): Promise<void> {
+  const { webHostname } = await getConfig(env);
+  if (!appId || !webHostname) return;
+  const app = await cf<{ policies?: unknown[] }>(env, "GET", `/accounts/${account}/access/apps/${appId}`);
+  if (app.policies?.length) {
+    console.warn(
+      `The Access policy "${POLICY_NAME}" was gone and was made again, but the Access application has other policies, so it was not added to it. Add it in Zero Trust if flaremail's people should get in by it.`,
+    );
+    return;
+  }
+  await cf(env, "PUT", `/accounts/${account}/access/apps/${appId}`, appBody(webHostname, policyId));
+}
+
+/**
  * Lists every flaremail person in the Access policy that onboarding created, so adding
- * someone in flaremail also lets them past Access. Does nothing for an Access application
- * set up by hand.
+ * someone in flaremail also lets them past Access. A policy that was deleted in the dashboard
+ * is made again, or nobody added from then on could sign in. Does nothing for an Access
+ * application set up by hand.
  */
 export async function syncAccessPolicy(env: CloudflarePlatform): Promise<void> {
   const config = await cloudflareConfig(env);
   if (!config.accessPolicyId || !config.apiToken) return;
   const account = await requireAccount(env);
-  await cf(env, "PUT", `/accounts/${account}/access/policies/${config.accessPolicyId}`, await policyBody(env));
+  const policyId = await upsertPolicy(env, account, config.accessPolicyId);
+  if (policyId === config.accessPolicyId) return;
+  try {
+    await attachNewPolicy(env, account, config.accessAppId, policyId);
+  } catch (err) {
+    // The next change of people tries again from the start. The new policy goes, so that each
+    // try does not leave one more behind.
+    await cf(env, "DELETE", `/accounts/${account}/access/policies/${policyId}`).catch(() => {});
+    throw err;
+  }
+  await saveSettings(env, { [CF_SETTING.accessPolicyId]: policyId });
 }

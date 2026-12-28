@@ -138,7 +138,13 @@ export async function arrivalAnswers(
     classifyArrival(env, arriving, asking),
     search === "none"
       ? null
-      : findDetails(env, { from: formatAddress(arriving.index.from), subject: arriving.index.subject, body: arriving.search.body }, search === "model"),
+      : findDetails(env, { from: formatAddress(arriving.index.from), subject: arriving.index.subject, body: arriving.search.body }, search === "model").catch(
+          (err) => {
+            // A delivery never fails because of an AI feature: the message arrives without key details.
+            console.warn("Could not look for key details in a message", err);
+            return null;
+          },
+        ),
   ]);
   for (const w of wanted) {
     const details = found ? detailsFor(found, w.asking.details) : undefined;

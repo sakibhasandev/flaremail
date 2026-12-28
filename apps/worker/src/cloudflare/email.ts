@@ -108,18 +108,34 @@ function utf8Text(bytes: Uint8Array): string | null {
 }
 
 /**
+ * Whether the REST API turned the API token away, as against Email Sending refusing the
+ * message: the token expired, was rolled, or lacks Email Sending: Edit. Nothing was sent.
+ */
+function tokenRefused(err: unknown): boolean {
+  return err instanceof CloudflareApiError && (err.httpStatus === 401 || err.httpStatus === 403) && !/\bE_[A-Z_]+\b/.test(err.text);
+}
+
+/**
  * Sends raw MIME: in one REST call when there is an API token, otherwise
  * through the binding. The REST endpoint takes the message as JSON text,
  * which cannot carry bytes that are not UTF-8, such as an 8-bit body in
  * ISO-8859-1; such a message also goes through the binding, which takes
- * the bytes as they are. Throws only when no recipient got the message.
+ * the bytes as they are. So does every message while the API refuses the
+ * token: the binding needs none, and mail apps should not stop sending
+ * because of a token that only setup needs. Throws only when no recipient
+ * got the message.
  */
 async function sendRawMime(env: CloudflarePlatform, from: string, recipients: string[], outgoing: Uint8Array): Promise<SentMime> {
   const account = (await hasApiToken(env)) ? await accountId(env) : null;
   const mime = account ? utf8Text(outgoing) : null;
   if (account && mime !== null) {
-    const result = await sendRawRest(env, account, { from, recipients, mime });
-    return { ids: [result.message_id], dropped: result.suppressed_recipients ?? [], failed: [] };
+    try {
+      const result = await sendRawRest(env, account, { from, recipients, mime });
+      return { ids: [result.message_id], dropped: result.suppressed_recipients ?? [], failed: [] };
+    } catch (err) {
+      if (!tokenRefused(err)) throw err;
+      console.warn("The Cloudflare API refused FLAREMAIL_CF_API_TOKEN for sending; sending through the binding, one recipient at a time", err);
+    }
   }
   // The binding takes one recipient per call. Each is tried, so one that is refused does not keep the message from the rest.
   const sent: SentMime = { ids: [], dropped: [], failed: [] };

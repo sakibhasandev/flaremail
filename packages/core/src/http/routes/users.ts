@@ -7,16 +7,16 @@ import type { Platform } from "../../platform";
 import { requireOwner } from "../../auth/context";
 import {
   allDomainNames,
+  deleteUser,
   getDomain,
   getMailbox,
   getUser,
   getUserByEmail,
   listUserRows,
-  ownerCount,
   setUserAccess,
+  setUserRole,
   userMailboxIds,
   toUsers,
-  type UserRow,
 } from "../../directory/directory";
 import { users } from "../../directory/schema";
 import { splitAddress } from "../../lib/address";
@@ -35,21 +35,26 @@ async function userResponse(env: Platform, id: string) {
   return (await toUsers(env.db, [row], await allDomainNames(env.db)))[0]!;
 }
 
-/** Refuses to leave the deployment without an owner. */
-async function keepAnOwner(env: Platform): Promise<void> {
-  if ((await ownerCount(env.db)) <= 1) throw conflict("A deployment needs at least one owner.");
+const needsAnOwner = () => conflict("A deployment needs at least one owner.");
+
+function checkRole(role: unknown): Role {
+  if (!ROLES.includes(role as Role)) throw badRequest("role must be owner, domain_admin or member.");
+  return role as Role;
 }
 
-/** Changes a user's role, keeping at least one owner. */
-async function changeRole(env: Platform, row: UserRow, role: Role): Promise<void> {
-  if (!ROLES.includes(role)) throw badRequest("role must be owner, domain_admin or member.");
-  if (row.role === "owner" && role !== "owner") await keepAnOwner(env);
-  await env.db.update(users).set({ role }).where(eq(users.id, row.id));
-}
-
-async function checkAccessLists(env: Platform, mailboxIds: string[], domainIds: string[]): Promise<void> {
+/**
+ * Checks the mailboxes and domains a person is to get, and returns the domains' IDs: a domain
+ * may be given by name, as a key's or a webhook's may, and its ID is what is stored.
+ */
+async function checkAccessLists(env: Platform, mailboxIds: string[], domains: string[]): Promise<string[]> {
   for (const m of mailboxIds) if (!(await getMailbox(env.db, m))) throw badRequest(`Mailbox ${m} does not exist.`);
-  for (const d of domainIds) if (!(await getDomain(env.db, d))) throw badRequest(`Domain ${d} does not exist.`);
+  const domainIds: string[] = [];
+  for (const d of domains) {
+    const domain = await getDomain(env.db, d);
+    if (!domain) throw badRequest(`Domain ${d} does not exist.`);
+    domainIds.push(domain.id);
+  }
+  return domainIds;
 }
 
 userRoutes.get("/users", async (c) => {
@@ -63,14 +68,20 @@ userRoutes.post("/users", async (c) => {
   const body = await readJson<CreateUserRequest>(c);
   const email = requireString(body.email, "email", 320).toLowerCase();
   if (!splitAddress(email)) throw badRequest("Invalid email address.");
-  if (!ROLES.includes(body.role)) throw badRequest("role must be owner, domain_admin or member.");
+  const role = checkRole(body.role);
   if (await getUserByEmail(c.env.db, email)) throw conflict(`${email} is already a user.`);
   const mailboxIds = stringArray(body.mailbox_ids, "mailbox_ids");
-  const domainIds = stringArray(body.domain_ids, "domain_ids");
-  await checkAccessLists(c.env, mailboxIds, domainIds);
+  const domainIds = await checkAccessLists(c.env, mailboxIds, stringArray(body.domain_ids, "domain_ids"));
   const id = randomId("usr");
-  await c.env.db.insert(users).values({ id, email, role: body.role, created_at: Date.now() });
-  await setUserAccess(c.env.db, id, mailboxIds, body.role === "domain_admin" ? domainIds : []);
+  await c.env.db.insert(users).values({ id, email, role, created_at: Date.now() });
+  try {
+    await setUserAccess(c.env.db, id, mailboxIds, role === "domain_admin" ? domainIds : []);
+  } catch (err) {
+    // A person without the access asked for is not left behind, where a retry would find them
+    // "already a user": a mailbox or domain deleted since it was checked, for one.
+    await c.env.db.delete(users).where(eq(users.id, id));
+    throw err;
+  }
   await c.env.signIn.peopleChanged();
   return c.json(await userResponse(c.env, id), 201);
 });
@@ -81,11 +92,15 @@ userRoutes.patch("/users/:user", async (c) => {
   const row = await getUser(c.env.db, id);
   if (!row) throw notFound("User");
   const body = await readJson<UpdateUserRequest>(c);
+  const role = body.role === undefined ? row.role : checkRole(body.role);
   const mailboxIds = body.mailbox_ids === undefined ? undefined : stringArray(body.mailbox_ids, "mailbox_ids");
-  const domainIds = body.domain_ids === undefined ? undefined : stringArray(body.domain_ids, "domain_ids");
   // Checked before the role changes, so a request that is refused changes nothing.
-  await checkAccessLists(c.env, mailboxIds ?? [], domainIds ?? []);
-  if (body.role !== undefined) await changeRole(c.env, row, body.role);
+  const given = await checkAccessLists(c.env, mailboxIds ?? [], stringArray(body.domain_ids, "domain_ids"));
+  // Only a domain administrator has domains. Someone who stops being one loses them, so that
+  // making them one again later starts with the domains given then, not the old ones.
+  const domainIds = role !== "domain_admin" ? [] : body.domain_ids === undefined ? undefined : given;
+  // One statement that keeps at least one owner, however many such changes arrive at once.
+  if (role !== row.role && !(await setUserRole(c.env.db, id, role))) throw needsAnOwner();
   const before = mailboxIds === undefined ? [] : await userMailboxIds(c.env.db, id);
   await setUserAccess(c.env.db, id, mailboxIds, domainIds);
   if (mailboxIds !== undefined) await forgetConversations(c.env, before.filter((m) => !mailboxIds.includes(m)), [id]);
@@ -99,9 +114,8 @@ userRoutes.delete("/users/:user", async (c) => {
   const row = await getUser(c.env.db, id);
   if (!row) throw notFound("User");
   if (auth.kind === "access" && auth.user?.id === id) throw conflict("You cannot remove yourself.");
-  if (row.role === "owner") await keepAnOwner(c.env);
   const opened = await userMailboxIds(c.env.db, id);
-  await c.env.db.delete(users).where(eq(users.id, id));
+  if (!(await deleteUser(c.env.db, id))) throw needsAnOwner();
   await forgetConversations(c.env, opened, [id]);
   await c.env.signIn.peopleChanged();
   return c.body(null, 204);
