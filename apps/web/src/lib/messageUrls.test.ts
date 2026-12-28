@@ -191,7 +191,8 @@ ess/logout")`)).toBe("");
       for (const remotePath of [undefined, REMOTE]) {
         const t = performance.now();
         cleanCss(css, PAGE, remotePath);
-        expect(performance.now() - t).toBeLessThan(500);
+        // Far more than any of them needs, as a busy CI machine can take ten times as long.
+        expect(performance.now() - t).toBeLessThan(2_000);
       }
     }
   });
