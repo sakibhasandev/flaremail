@@ -6,6 +6,11 @@ minimumReleaseAgeExclude:
   - miniflare@5.20261203.0-beta
   - wrangler@4.171.1
   - "@cloudflare/vitest-plugin@1.10.4"
+# drizzle-kit still lists @esbuild-kit, which is discontinued and asks for an
+# esbuild with a known flaw (GHSA-67mh-4wv8-2f99). This gives it the esbuild
+# drizzle-kit itself uses. Remove it once drizzle-kit drops @esbuild-kit.
+overrides:
+  "@esbuild-kit/core-utils>esbuild": "^0.25.4"
 allowBuilds:
   core-js-pure: false
   esbuild: true
