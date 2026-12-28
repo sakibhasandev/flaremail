@@ -1,0 +1,33 @@
+name: Suggest a feature
+description: Something flaremail could do, or do better.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before you write any code, please wait for a reply here. flaremail has [a few hard rules](https://github.com/sakibhasandev/flaremail/blob/main/CONTRIBUTING.md#rules-every-change-follows), so it pays to agree on an approach first.
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem would it solve?
+      description: What you are trying to do, and what gets in the way today.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like flaremail to do?
+      description: If Gmail or another mail app does this well, say which one. Screenshots help.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: What have you tried instead?
+      description: Workarounds, or other ways to solve it.
+  - type: checkboxes
+    id: help
+    attributes:
+      label: Would you like to build it?
+      options:
+        - label: I'd like to send a pull request for this.

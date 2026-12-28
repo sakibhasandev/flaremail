@@ -1,0 +1,6 @@
+# Blank issues stay on, for questions and anything the two forms don't fit.
+blank_issues_enabled: true
+contact_links:
+  - name: Fix a common problem
+    url: https://github.com/sakibhasandev/flaremail#if-something-goes-wrong
+    about: Setup steps that fail, mail apps that can't connect, a lost token, and sign-in that doesn't work.

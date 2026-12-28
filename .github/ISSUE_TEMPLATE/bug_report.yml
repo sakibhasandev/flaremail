@@ -1,0 +1,70 @@
+name: Report a bug
+description: Something in flaremail doesn't work as it should.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Issues are public, so leave out tokens, app passwords, real addresses and the contents of your mail.
+
+        **Is it a security problem?** Don't open an issue. [Report it privately](https://github.com/sakibhasandev/flaremail/security/advisories/new) instead.
+
+        The README lists [common problems and their fixes](https://github.com/sakibhasandev/flaremail#if-something-goes-wrong).
+  - type: textarea
+    id: steps
+    attributes:
+      label: What did you do?
+      description: The steps that lead to the problem, so that someone else can repeat them.
+      placeholder: |
+        1. Open a conversation with an attachment
+        2. Click Forward
+        3. Send it
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What did you expect?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened instead?
+      description: Include the exact words of any error. You can drag screenshots in here.
+    validations:
+      required: true
+  - type: dropdown
+    id: part
+    attributes:
+      label: Where did it happen?
+      multiple: true
+      options:
+        - Web inbox
+        - Mail app, through the proxy
+        - API, webhooks or MCP server
+        - Setup
+        - Updates
+        - Somewhere else, or not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: flaremail version
+      description: It is under **Admin → Overview**. If you can't get there, give the release or commit you deployed, or write "not sure".
+      placeholder: 0.2.24
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Browser or mail app
+      description: Its name and version, and the device you use it on.
+      placeholder: Safari 26 on an iPhone
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: Anything useful from the browser's console, the Worker's logs or the proxy's logs. Remove tokens and addresses first.
+      render: text

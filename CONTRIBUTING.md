@@ -13,6 +13,8 @@ The [README](README.md) is the guide for people who run flaremail. [docs/system-
 
 **Security problems:** please don't open a public issue. Report them privately, as the [security policy](SECURITY.md) describes.
 
+Everyone who takes part follows the [code of conduct](CODE_OF_CONDUCT.md).
+
 ## Rules every change follows
 
 1. **Mail and user data stay in the owner's Cloudflare account.** flaremail is software, not a service. Don't add a central server, or a third-party service that mail, addresses or settings pass through. The one central service is the install counter ([apps/counter](apps/counter/README.md)), which receives a random ID and a version and nothing more. Ask in an issue before sending anything else from deployments.
