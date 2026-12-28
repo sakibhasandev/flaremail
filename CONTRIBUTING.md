@@ -29,7 +29,7 @@ The [README](README.md) is the guide for people who run flaremail. [docs/system-
 
 - Node.js 22 or later.
 - pnpm, the version under `devEngines` in [package.json](package.json).
-- Go 1.25 or later, for the proxy.
+- Go 1.27 or later, for the proxy.
 - Docker, only to build the proxy's image.
 
 A Cloudflare account is not needed for most work: `pnpm dev` runs everything locally, and the tests never reach Cloudflare.

@@ -1,7 +1,7 @@
 # Build from apps/proxy:  docker build -t flaremail/proxy .
 # From the repository root: docker build -t flaremail/proxy apps/proxy
 
-FROM --platform=$BUILDPLATFORM golang:1.25-alpine AS build
+FROM --platform=$BUILDPLATFORM golang:1.27-alpine AS build
 ARG TARGETOS
 ARG TARGETARCH
 ARG VERSION=dev
