@@ -11,7 +11,7 @@ The [README](README.md) is the guide for people who run flaremail. [docs/system-
 - **Fix something.** A small, clear fix can go straight to a pull request.
 - **Improve the docs.** The README is written for people who are not developers, so keep it plain. See [Writing docs](#writing-docs).
 
-**Security problems:** please don't put the details in a public issue. Open an issue that only says you found a security problem, and the maintainer will arrange a private way to send it.
+**Security problems:** please don't open a public issue. Report them privately, as the [security policy](SECURITY.md) describes.
 
 ## Rules every change follows
 
