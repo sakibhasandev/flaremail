@@ -1,0 +1,136 @@
+# Checks every pull request and every push to main: lint, types, tests, builds
+# and generated files. It deploys nothing and needs no secrets.
+#
+# Keep the name flaremail-ci.yml. An update merges flaremail's files into
+# people's copies of it, and one named ci.yml would stop the updates of every
+# copy whose owner added a ci.yml of their own.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A new push to a pull request replaces the run of the one before it. Every
+# commit on main keeps its own run.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+env:
+  TURBO_TELEMETRY_DISABLED: 1
+  WRANGLER_SEND_METRICS: false
+
+jobs:
+  check:
+    name: Lint, types and generated files
+    # Only in flaremail's own repository, not in copies of it.
+    if: github.repository == 'sakibhasandev/flaremail'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      # Installs the pnpm version package.json names, Node.js and the dependencies.
+      - uses: pnpm/setup@v3
+        with:
+          runtime: node@22
+          cache: true
+          require-lockfile: true
+
+      - name: Lint
+        run: pnpm lint
+
+      - name: Check types
+        if: ${{ !cancelled() }}
+        run: pnpm check-types
+
+      - name: Check that the two update workflows are the same
+        if: ${{ !cancelled() }}
+        run: diff .github/workflows/update.yml github/workflows/update.yml
+
+      - name: Check that generated files are up to date
+        if: ${{ !cancelled() }}
+        run: |
+          pnpm --filter @flaremail/worker types
+          pnpm --filter @flaremail/counter types
+          pnpm --filter @flaremail/core db:generate
+          if [ -n "$(git status --porcelain)" ]; then
+            git status --short
+            git diff
+            echo "::error::Generated files are out of date. Run the commands of this step and commit what they change."
+            exit 1
+          fi
+
+  test:
+    name: Build and test
+    if: github.repository == 'sakibhasandev/flaremail'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: pnpm/setup@v3
+        with:
+          runtime: node@22
+          cache: true
+          require-lockfile: true
+
+      - name: Build the web inbox
+        run: pnpm build
+
+      # The build writes the inbox's route tree.
+      - name: Check that the route tree is up to date
+        run: git diff --exit-code -- apps/web/src/routeTree.gen.ts
+
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: pnpm test
+
+      - name: Bundle the Worker, without deploying it
+        if: ${{ !cancelled() }}
+        run: pnpm exec wrangler deploy --dry-run
+
+  proxy:
+    name: Mail proxy
+    if: github.repository == 'sakibhasandev/flaremail'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/proxy
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          # The version the Dockerfile builds with.
+          go-version: "1.25"
+          cache-dependency-path: apps/proxy/go.sum
+
+      - name: Check formatting
+        run: |
+          files=$(gofmt -l .)
+          if [ -n "$files" ]; then
+            echo "$files"
+            echo "::error::Run gofmt -w on these files."
+            exit 1
+          fi
+
+      - name: Vet
+        if: ${{ !cancelled() }}
+        run: go vet ./...
+
+      - name: Test
+        if: ${{ !cancelled() }}
+        run: go test -race ./...
+
+      - name: Test the patched go-imap
+        if: ${{ !cancelled() }}
+        working-directory: apps/proxy/third_party/go-imap
+        run: go test ./...
+
+      - name: Build the image
+        if: ${{ !cancelled() }}
+        run: docker build .

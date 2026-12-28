@@ -567,6 +567,7 @@ docs/
 scripts/    pnpm dev:setup, pnpm release, and update-from-upstream.sh, which
             updates a copy of flaremail
 .github/workflows/update.yml   runs the update script in a copy once a day
+.github/workflows/flaremail-ci.yml   checks pull requests and main
 github/workflows/update.yml    the same file, which the Deploy button copies and Admin adds
 wrangler.jsonc   the Worker's configuration
 ```

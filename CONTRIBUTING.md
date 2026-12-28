@@ -132,6 +132,7 @@ scripts/
   check-d1-baseline.mjs               stops a deploy onto a database too old to upgrade
   update-from-upstream.sh             updates a copy of flaremail; .github/workflows/update.yml runs it daily
   release.mjs                         pnpm release: sets the version, commits and tags a release
+.github/workflows/flaremail-ci.yml   checks pull requests and main
 github/workflows/update.yml   the update workflow again, for copies: the Deploy button leaves .github out
 wrangler.jsonc       the Worker's configuration, at the root so the Deploy button can build the whole workspace
 ```
@@ -188,6 +189,7 @@ wrangler.jsonc       the Worker's configuration, at the root so the Deploy butto
 
 - [.github/workflows/update.yml](.github/workflows/update.yml) and [github/workflows/update.yml](github/workflows/update.yml) must be the same file: the Deploy button leaves `.github` out of the copies it makes, so Admin adds the second one. `pnpm release` refuses to release while they differ.
 - The workflow runs flaremail's latest [scripts/update-from-upstream.sh](scripts/update-from-upstream.sh), so a fix to the script reaches copies without changing the workflow. Prefer changing the script.
+- An update merges flaremail's files into copies, so a new file under `.github/workflows` needs a name no copy's owner would pick, such as `flaremail-ci.yml`. If a copy has a different file by that name, its updates stop on a conflict.
 
 ## Tests and checks
 
@@ -200,7 +202,7 @@ pnpm lint
 cd apps/proxy && go test ./...   # when you changed the proxy
 ```
 
-Pull requests have no CI yet, so these runs are the check.
+[CI](.github/workflows/flaremail-ci.yml) runs the same checks on every pull request and every push to `main`. It also checks that generated files are up to date (migrations, binding types and the route tree), and that the Worker and the proxy's image build. It deploys nothing.
 
 Match the formatting of the code around your change. Don't run `pnpm format` for a pull request: the repository isn't Prettier-formatted today, so it would rewrite most files.
 
@@ -250,7 +252,7 @@ To update: `git pull && pnpm install && pnpm run deploy`.
 
 For the maintainer. Copies update to releases only, never to `main` as it stands.
 
-1. On a clean `main`, run `pnpm release 1.2.0`. It sets `version` in the root `package.json`, which is how a deployment knows which release it runs, commits that, and tags the commit `v1.2.0`. It pushes nothing.
+1. On a clean `main` whose last commit passed CI, run `pnpm release 1.2.0`. It sets `version` in the root `package.json`, which is how a deployment knows which release it runs, commits that, and tags the commit `v1.2.0`. It pushes nothing.
 2. Push both, and publish the release with its notes:
 
    ```sh

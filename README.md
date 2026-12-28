@@ -265,7 +265,8 @@ git show FETCH_HEAD:scripts/update-from-upstream.sh | bash
 It pushes the latest release to your copy, and Cloudflare deploys it.
 
 - To update to something other than the latest release, put a tag or branch in `UPSTREAM_REF` before `bash`, such as `UPSTREAM_REF=main bash`.
-- On a GitHub copy that has never had the workflow, it adds the workflow too, even when the copy is already up to date. GitHub refuses that push from a login that may not change workflows; with the GitHub CLI, run `gh auth refresh -s workflow` first.
+- On a GitHub copy that has never had the workflow, it adds the workflow too, even when the copy is already up to date.
+- When an update adds or changes a workflow file, GitHub refuses the push from a login that may not change workflows. With the GitHub CLI, run `gh auth refresh -s workflow` first.
 - If flaremail and your copy changed the same lines, it leaves the update in your working folder with conflict markers in those files, and prints the command that commits and pushes it once you have fixed them.
 
 **Deployed from your machine** instead, from a clone of this repository: `git pull && pnpm install && pnpm run deploy`.
