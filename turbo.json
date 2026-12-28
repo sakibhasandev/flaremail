@@ -20,13 +20,15 @@
     // The web build also packs the proxy's source (apps/web/proxy-source.ts),
     // and builds the API reference from packages/api and docs/api.md
     // (apps/web/docs/openapi.ts). It records the branch Workers Builds builds
-    // (apps/web/github-copy.ts).
+    // (apps/web/github-copy.ts). The inbox carries flaremail's version, from the root
+    // package.json (apps/web/src/lib/persist.ts), so a release builds it again.
     "@flaremail/web#build": {
       "dependsOn": ["^build"],
       "env": ["WORKERS_CI_BRANCH"],
       "inputs": [
         "$TURBO_DEFAULT$",
         ".env*",
+        "$TURBO_ROOT$/package.json",
         "$TURBO_ROOT$/apps/proxy/**",
         "$TURBO_ROOT$/packages/api/src/**",
         "$TURBO_ROOT$/docs/api.md"
