@@ -18,12 +18,15 @@
 # button wrote into wrangler.jsonc, and pushes the result as one commit on top
 # of the copy. If both changed the same lines, it stops and names the files.
 #
-# In GitHub Actions it leaves .github/workflows as the copy has it, because
-# GitHub does not let a workflow's token change workflow files. Lines that
-# both changed there do not stop the update either, since flaremail's side of
-# them is not taken. The button leaves .github out of its copy, so run from a
-# clone of a GitHub copy that has never had .github/workflows/update.yml, it
-# adds the workflow.
+# In GitHub Actions it leaves .github as the copy has it: GitHub does not let a
+# workflow's token change workflow files, and the rest, such as issue forms, is
+# for flaremail's own repository. Lines that both changed there do not stop the
+# update either, since flaremail's side of them is not taken. The button leaves
+# .github out of its copy, so run from a clone of a GitHub copy that has never
+# had .github/workflows/update.yml, it adds the workflow. A clone also takes
+# flaremail's changes to .github, except to files the copy does not have.
+#
+# scripts/update-from-upstream.test.mjs tests it.
 #
 # Environment:
 #   UPSTREAM_URL     flaremail's repository.
@@ -132,10 +135,13 @@ fi
 # button may have changed a few files, such as wrangler.jsonc, so several
 # commits can differ from the copy's first commit in as many files: the one
 # the copy was made from, and those around it that changed only those files.
-# Of these, the one with the fewest changed lines is the closest. .github is
-# not counted, as the button leaves it out whatever it held. If that is a tie
-# too, the oldest: starting from a commit that is too new would count its
-# change as one the copy already has, and the copy would never get it.
+# Of these, the one with the fewest changed lines is the closest. If that is a
+# tie too, the oldest: starting from a commit that is too new would count its
+# change as one the copy already has, and the copy would never get it. Neither
+# count includes .github, as the button leaves it out whatever it held.
+changed_files() {
+  git diff --name-only "$1" "$2" -- ':(top)' ':(top,exclude).github' | wc -l | tr -d ' '
+}
 changed_lines() {
   git diff --numstat "$1" "$2" -- ':(top)' ':(top,exclude).github' |
     awk '{ n += ($1 ~ /^[0-9]+$/ ? $1 + $2 : 1) } END { print n + 0 }'
@@ -146,7 +152,7 @@ if [ -z "$base" ]; then
   fewest_lines=
   # Newest first, so a tie goes to the commit looked at last.
   for c in $(git rev-list "$theirs" "refs/remotes/upstream/$UPSTREAM_BRANCH"); do
-    n=$(git diff --name-only "$c" "$root" | wc -l | tr -d ' ')
+    n=$(changed_files "$c" "$root")
     if [ -z "$fewest" ] || [ "$n" -lt "$fewest" ]; then
       base=$c
       fewest=$n
@@ -178,26 +184,59 @@ set +e
 merged=$(git merge-tree --write-tree --name-only --merge-base="$base" HEAD "$theirs")
 status=$?
 set -e
+if [ "$status" -gt 1 ]; then
+  exit "$status"
+fi
 tree=${merged%%$'\n'*}
-files=
+conflicted=
 if [ "$status" -eq 1 ]; then
   # Conflicts: the tree's ID, then one conflicted file per line, then a blank
   # line. The tree has the conflicted files with conflict markers in them.
   conflicted=$(printf '%s\n' "$merged" | sed -n '2,/^$/p' | sed '/^$/d')
-  if in_actions; then
-    # .github/workflows stays as the copy has it (below), so a conflict there
-    # changes nothing: the copy never gets a workflow that flaremail adds, and
-    # keeps its own update.yml, so flaremail's next change to either is one.
-    conflicted=$(printf '%s\n' "$conflicted" | grep -v '^\.github/workflows/' || true)
-  fi
-  files=$(printf '%s\n' "$conflicted" | paste -sd ' ' -)
 fi
-# From a clone every conflict stops the update, and is left to resolve.
-if [ "$status" -eq 1 ] && { ! in_actions || [ -n "$files" ]; }; then
+
+# as_in_copy <path>: puts a file or folder of $tree back as the copy has it, or
+# takes it out if the copy has none.
+as_in_copy() {
+  tmp=$(mktemp -d)
+  export GIT_INDEX_FILE=$tmp/index
+  git read-tree "$tree"
+  git rm -r -q -f --cached --ignore-unmatch -- ":(top)$1"
+  git ls-tree -r --full-tree HEAD -- "$1" | git update-index --index-info
+  tree=$(git write-tree)
+  unset GIT_INDEX_FILE
+  rm -rf "$tmp"
+}
+
+if in_actions; then
+  # .github stays as the copy has it, so a conflict there changes nothing.
+  as_in_copy .github
+  conflicted=$(printf '%s\n' "$conflicted" | grep -v '^\.github/' || true)
+
+  ours=$(git rev-parse -q --verify HEAD:.github/workflows/update.yml || true)
+  new=$(git rev-parse -q --verify "$theirs:.github/workflows/update.yml" || true)
+  if [ -n "$ours" ] && [ "$ours" != "$new" ]; then
+    say warning "flaremail's .github/workflows/update.yml differs from this copy's, and a workflow cannot change it. Copy github/workflows/update.yml, which has flaremail's, over it by hand."
+  fi
+else
+  # The button left .github out, so a file there that flaremail has changed
+  # since looks like one the copy deleted, which git calls a conflict. The copy
+  # goes on without it.
+  for file in $(printf '%s\n' "$conflicted" | grep '^\.github/' || true); do
+    if ! git cat-file -e "HEAD:$file" 2>/dev/null; then
+      as_in_copy "$file"
+      conflicted=$(printf '%s\n' "$conflicted" | grep -vxF "$file" || true)
+    fi
+  done
+fi
+
+if [ -n "$conflicted" ]; then
+  files=$(printf '%s\n' "$conflicted" | paste -sd ' ' -)
   if in_actions; then
     say error "flaremail and this copy both changed the same lines in: $files. Update by hand instead (see Updating in flaremail's README)."
     exit 1
   fi
+  # From a clone, the conflicts are left to resolve.
   git read-tree -u -m HEAD "$tree"
   echo "flaremail and this copy both changed the same lines in: $files."
   echo "The update is in your working tree. In those files, keep what you want between"
@@ -207,27 +246,6 @@ if [ "$status" -eq 1 ] && { ! in_actions || [ -n "$files" ]; }; then
   echo
   echo "Keep the $TRAILER line: the next update starts from it."
   exit 1
-elif [ "$status" -gt 1 ]; then
-  exit "$status"
-fi
-
-if in_actions; then
-  tmp=$(mktemp -d)
-  export GIT_INDEX_FILE=$tmp/index
-  git read-tree "$tree"
-  git rm -r -q -f --cached --ignore-unmatch .github/workflows
-  if git cat-file -e HEAD:.github/workflows 2>/dev/null; then
-    git read-tree --prefix=.github/workflows/ HEAD:.github/workflows
-  fi
-  tree=$(git write-tree)
-  unset GIT_INDEX_FILE
-  rm -rf "$tmp"
-
-  ours=$(git rev-parse -q --verify HEAD:.github/workflows/update.yml || true)
-  new=$(git rev-parse -q --verify "$theirs:.github/workflows/update.yml" || true)
-  if [ -n "$ours" ] && [ "$ours" != "$new" ]; then
-    say warning "flaremail's .github/workflows/update.yml differs from this copy's, and a workflow cannot change it. Copy github/workflows/update.yml, which has flaremail's, over it by hand."
-  fi
 fi
 
 if [ "$tree" = "$(git rev-parse 'HEAD^{tree}')" ]; then

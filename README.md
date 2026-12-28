@@ -243,7 +243,7 @@ New versions of flaremail come out as releases, such as `v1.2.0`. Once your copy
 
 - flaremail learns your copy's GitHub address when Cloudflare builds it. If it couldn't, Admin asks you to paste it.
 - The **Add the update workflow** button writes the same file as `github/workflows/update.yml`, which the Deploy button does copy.
-- The workflow can't change its own file. When flaremail changes it, the run says so; copy `github/workflows/update.yml`, which the update brings, over `.github/workflows/update.yml`.
+- The workflow leaves everything in your copy's `.github` folder as it is, its own file included. When flaremail changes that file, the run says so; copy `github/workflows/update.yml`, which the update brings, over `.github/workflows/update.yml`.
 - The Deploy button's copy is not a GitHub fork, so GitHub's **Sync fork** and `git pull` don't work on it.
 - **Deployments made before 2026-12-08** can't take later versions, because that version changed how mail and settings are stored. The deploy stops with an explanation and changes nothing. Stay on the version you have, or deploy flaremail again into a new database and mailboxes; mail is not carried over.
 

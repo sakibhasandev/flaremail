@@ -82,7 +82,7 @@ Search by meaning also needs `FLAREMAIL_CF_API_TOKEN` in `.dev.vars`, with **Vec
 | --- | --- |
 | `pnpm dev` | The Worker on :8787 and the web inbox on :5173. |
 | `pnpm dev:setup` | A fresh local Worker on :8788 for trying setup, with a stand-in Cloudflare API. |
-| `pnpm test` | Worker tests in the Workers runtime (`apps/worker/test`), flaremail in Node (`packages/core/test`), and the web inbox's unit tests. |
+| `pnpm test` | Worker tests in the Workers runtime (`apps/worker/test`), flaremail in Node (`packages/core/test`), the web inbox's unit tests, and the update script's tests (`scripts`). |
 | `pnpm check-types` | Type-checks every package. |
 | `pnpm lint` | Lints every package with oxlint ([.oxlintrc.json](.oxlintrc.json)). |
 | `pnpm build` | Builds the web inbox into `apps/web/dist`, which the Worker serves, and the API reference into `apps/web/dist/docs`. |
@@ -131,6 +131,7 @@ scripts/
   dev-setup.mjs, dev-cloudflare.mjs   pnpm dev:setup and its stand-in Cloudflare API
   check-d1-baseline.mjs               stops a deploy onto a database too old to upgrade
   update-from-upstream.sh             updates a copy of flaremail; .github/workflows/update.yml runs it daily
+  update-from-upstream.test.mjs       its tests, on small stand-in repositories
   release.mjs                         pnpm release: sets the version, commits and tags a release
 .github/workflows/flaremail-ci.yml   checks pull requests and main
 github/workflows/update.yml   the update workflow again, for copies: the Deploy button leaves .github out
@@ -188,8 +189,8 @@ wrangler.jsonc       the Worker's configuration, at the root so the Deploy butto
 ### The update workflow
 
 - [.github/workflows/update.yml](.github/workflows/update.yml) and [github/workflows/update.yml](github/workflows/update.yml) must be the same file: the Deploy button leaves `.github` out of the copies it makes, so Admin adds the second one. `pnpm release` refuses to release while they differ.
-- The workflow runs flaremail's latest [scripts/update-from-upstream.sh](scripts/update-from-upstream.sh), so a fix to the script reaches copies without changing the workflow. Prefer changing the script.
-- An update merges flaremail's files into copies, so a new file under `.github/workflows` needs a name no copy's owner would pick, such as `flaremail-ci.yml`. If a copy has a different file by that name, its updates stop on a conflict.
+- The workflow runs flaremail's latest [scripts/update-from-upstream.sh](scripts/update-from-upstream.sh), so a fix to the script reaches copies without changing the workflow. Prefer changing the script, and run its tests: `node --test scripts/update-from-upstream.test.mjs`.
+- An update merges flaremail's files into copies, so a new file under `.github/workflows` needs a name no copy's owner would pick, such as `flaremail-ci.yml`. If a copy has a different file by that name, updating it from a clone stops on a conflict. The workflow leaves all of `.github` as the copy has it, so issue forms and the like stay in this repository.
 
 ## Tests and checks
 

@@ -8,7 +8,7 @@
     "build": "turbo run build",
     "dev": "turbo run dev",
     "dev:setup": "node scripts/dev-setup.mjs",
-    "test": "turbo run test",
+    "test": "node --test \"scripts/*.test.mjs\" && turbo run test",
     "coverage": "node scripts/coverage.mjs",
     "lint": "turbo run lint",
     "check-types": "turbo run check-types",
