@@ -49,7 +49,7 @@ function MailboxPages({ mailboxId }: { mailboxId: string }) {
         Mail apps
       </NavLink>
       <NavLink to="/$mailboxId/settings/filters" params={params} icon={Filter}>
-        Sender lists
+        Filters
       </NavLink>
       <NavLink to="/$mailboxId/settings/ai" params={params} icon={Sparkles}>
         AI

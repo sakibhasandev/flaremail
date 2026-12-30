@@ -3,13 +3,14 @@
 import { useMemo, useState, useTransition } from "react";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { useMutation, useQuery } from "@tanstack/react-query";
-import { ChevronUp, Ban, Download, MoreVertical, Reply, ShieldAlert, Star } from "../icons";
+import { ChevronUp, Ban, Download, Filter, MoreVertical, Reply, ShieldAlert, Star } from "../icons";
 import type { Folder, MessageDetail } from "@flaremail/api";
 import { mbPath, sendersQuery } from "../../lib/queries";
 import { useMessageActions } from "../../lib/actions";
 import { api } from "../../lib/api";
 import { displayName, fullDate, hasFlag, listDate } from "../../lib/format";
 import { showImagesByDefault, trustedImageSenders } from "../../lib/prefs";
+import { FilterDialog } from "../filters/FilterDialog";
 import { HtmlBody, TextBody, RemoteImagesBanner, cidResolver } from "../MessageBody";
 import { KeyDetailsCard, showsDetails } from "../KeyDetails";
 import { Marked } from "../../lib/highlight";
@@ -170,8 +171,9 @@ function MessageHeader({
   );
 }
 
-export function MoreMenu({ mailboxId, message: m }: { mailboxId: string; message: MessageDetail }) {
+export function MoreMenu({ mailboxId, message: m, folders }: { mailboxId: string; message: MessageDetail; folders: Folder[] }) {
   const toast = useToast();
+  const [filtering, setFiltering] = useState(false);
   const senders = useQuery({ ...sendersQuery(mailboxId), enabled: false });
   const block = useMutation({
     mutationFn: (pattern: string) => api(`${mbPath(mailboxId)}/senders`, { method: "POST", body: { pattern, action: "block" } }),
@@ -184,30 +186,38 @@ export function MoreMenu({ mailboxId, message: m }: { mailboxId: string; message
   const address = m.from?.address;
   const domain = address?.split("@")[1];
   return (
-    <Menu
-      align="end"
-      trigger={
-        <IconButton round label="More" render={<MenuTrigger />}>
-          <MoreVertical className="size-5" />
-        </IconButton>
-      }
-    >
-      <MenuLinkItem href={`${mbPath(mailboxId)}/messages/${m.id}/raw`}>
-        <Download className="size-4 text-muted" /> Download original (.eml)
-      </MenuLinkItem>
-      {address && (
-        <MenuItem onClick={() => block.mutate(address)}>
-          <Ban className="size-4 text-muted" /> Send mail from {address} to Junk
-        </MenuItem>
-      )}
-      {domain && (
-        <MenuItem onClick={() => block.mutate(`@${domain}`)}>
-          <Ban className="size-4 text-muted" /> Send mail from @{domain} to Junk
-        </MenuItem>
-      )}
-      <MenuLinkItem render={<Link to="/$mailboxId/settings/filters" params={{ mailboxId }} />} className="text-muted">
-        Manage sender lists…
-      </MenuLinkItem>
-    </Menu>
+    <>
+      <Menu
+        align="end"
+        trigger={
+          <IconButton round label="More" render={<MenuTrigger />}>
+            <MoreVertical className="size-5" />
+          </IconButton>
+        }
+      >
+        <MenuLinkItem href={`${mbPath(mailboxId)}/messages/${m.id}/raw`}>
+          <Download className="size-4 text-muted" /> Download original (.eml)
+        </MenuLinkItem>
+        {address && (
+          <MenuItem onClick={() => setFiltering(true)}>
+            <Filter className="size-4 text-muted" /> Filter messages like this
+          </MenuItem>
+        )}
+        {address && (
+          <MenuItem onClick={() => block.mutate(address)}>
+            <Ban className="size-4 text-muted" /> Send mail from {address} to Junk
+          </MenuItem>
+        )}
+        {domain && (
+          <MenuItem onClick={() => block.mutate(`@${domain}`)}>
+            <Ban className="size-4 text-muted" /> Send mail from @{domain} to Junk
+          </MenuItem>
+        )}
+        <MenuLinkItem render={<Link to="/$mailboxId/settings/filters" params={{ mailboxId }} />} className="text-muted">
+          Manage filters and sender lists…
+        </MenuLinkItem>
+      </Menu>
+      <FilterDialog mailboxId={mailboxId} folders={folders} like={{ from: address ?? "" }} open={filtering} onClose={() => setFiltering(false)} />
+    </>
   );
 }

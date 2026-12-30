@@ -30,6 +30,7 @@ import { assistantRoutes } from "./routes/assistant";
 import { addressRoutes } from "./routes/addresses";
 import { contactRoutes } from "./routes/contacts";
 import { domainRoutes } from "./routes/domains";
+import { filterRoutes } from "./routes/filters";
 import { folderRoutes } from "./routes/folders";
 import { credentialRoutes } from "./routes/credentials";
 import { importRoutes } from "./routes/imports";
@@ -310,6 +311,7 @@ export function createApp<E extends Env>(platformRoutes: Hono<E>): Hono<HonoEnv>
   app.route("/v1", messageRoutes);
   app.route("/v1", sendingRoutes);
   app.route("/v1", contactRoutes);
+  app.route("/v1", filterRoutes);
   app.route("/v1", mailboxAiRoutes);
   app.route("/v1", assistantRoutes);
   app.route("/v1", importRoutes);

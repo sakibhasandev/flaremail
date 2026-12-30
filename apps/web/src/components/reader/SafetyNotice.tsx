@@ -61,7 +61,7 @@ export function SafetyNotice({
         info={
           byFilter
             ? { label: `Spam filter: ${spamScores(spam)}. Open AI settings.`, to: "/$mailboxId/settings/ai" }
-            : { label: "Sender lists decide whose mail always or never goes to Junk. Open sender lists.", to: "/$mailboxId/settings/filters" }
+            : { label: "Sender lists decide whose mail always or never goes to Junk. Open sender lists.", to: "/$mailboxId/settings/filters", hash: "senders" }
         }
         mailboxId={mailboxId}
       >
@@ -106,7 +106,7 @@ function Banner({
   tone: keyof typeof BANNER_TONES;
   lead: string;
   text: string;
-  info: { label: string; to: "/$mailboxId/settings/ai" | "/$mailboxId/settings/filters" };
+  info: { label: string; to: "/$mailboxId/settings/ai" | "/$mailboxId/settings/filters"; hash?: string };
   mailboxId: string;
   children: ReactNode;
 }) {
@@ -121,7 +121,7 @@ function Banner({
           round
           label={info.label}
           className="ml-auto text-fg"
-          render={<Link to={info.to} params={{ mailboxId }} />}
+          render={<Link to={info.to} params={{ mailboxId }} hash={info.hash} />}
         >
           <Info className="size-5" />
         </IconButton>

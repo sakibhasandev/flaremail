@@ -10,6 +10,7 @@ import { AI_ROUTES } from "./routes/ai";
 import { CONTACT_ROUTES } from "./routes/contacts";
 import { CREDENTIAL_ROUTES } from "./routes/credentials";
 import { DOMAIN_ROUTES } from "./routes/domains";
+import { FILTER_ROUTES } from "./routes/filters";
 import { FOLDER_ROUTES } from "./routes/folders";
 import { IMPORT_ROUTES } from "./routes/imports";
 import { MESSAGE_ROUTES } from "./routes/messages";
@@ -43,6 +44,7 @@ export const ROUTE_TAGS: readonly { name: string; description: string }[] = [
   { name: "Messages", description: "Listing, searching, syncing, reading, changing and storing a mailbox's messages." },
   { name: "Drafts and sending", description: "Saving drafts, sending mail, and each sent message's delivery status." },
   { name: "Live updates", description: "A WebSocket that tells a client when a mailbox changes." },
+  { name: "Filters", description: "What happens to mail that matches, as it arrives: which folder or inbox tab it goes to, and whether it is marked read or starred." },
   { name: "Sender lists", description: "Senders whose mail always goes to Junk, or always skips it." },
   { name: "Contacts", description: "People a mailbox wrote to or heard from, to suggest as recipients." },
   { name: "AI", description: "A mailbox's AI features, which run on Workers AI in the deployment's own Cloudflare account. Each is off until an admin turns it on with Update a mailbox (`ai`)." },
@@ -70,6 +72,7 @@ export const API_ROUTES: readonly RouteDoc[] = [
   ...FOLDER_ROUTES,
   ...MESSAGE_ROUTES,
   ...SENDING_ROUTES,
+  ...FILTER_ROUTES,
   ...CONTACT_ROUTES,
   ...AI_ROUTES,
   ...IMPORT_ROUTES,

@@ -183,18 +183,33 @@ const FTS_COLUMNS = new Map([
   ["body", "body"],
 ]);
 
+/** How words are matched. By default each also matches the longer words it starts, as suits a search still being typed. */
+interface WordMatch {
+  /** Whole words only, as filters match them. */
+  whole?: boolean;
+  /** Look in this column of the index alone, and read `from:` and the like as words. */
+  column?: "sender" | "recipients" | "subject";
+}
+
 /** One term of a search as an FTS5 expression: a quoted phrase, or words that each match as a prefix; null when it has no word. */
-function ftsTerm({ op, value, phrase }: SearchTerm): string | null {
-  const column = op && FTS_COLUMNS.get(op);
-  const text = op && !column ? `${op}:${value}` : value;
+function ftsTerm({ op, value, phrase }: Omit<SearchTerm, "raw">, match: WordMatch = {}): string | null {
+  const named = match.column ? undefined : op && FTS_COLUMNS.get(op);
+  const column = match.column ?? named;
+  const text = op && !named ? `${op}:${value}` : value;
   // Keep only characters the tokenizer indexes; the rest separate words.
   const tokens = text
     .split(/[^\p{L}\p{N}_]+/u)
     .filter(Boolean)
     .map((t) => `"${t.replace(/"/g, '""')}"`);
   if (tokens.length === 0) return null;
-  const expr = phrase ? tokens.join(" + ") : tokens.map((t) => `${t}*`).join(" ");
+  // A whole term, such as an address, is written without spaces, so its words follow each other.
+  const expr = phrase || match.whole ? tokens.join(" + ") : tokens.map((t) => `${t}*`).join(" ");
   return column ? `${column} : (${expr})` : `(${expr})`;
+}
+
+/** Words that follow each other in one column of the index, as an FTS5 query; null when there are none. */
+export function ftsPhrase(text: string, column: NonNullable<WordMatch["column"]>): string | null {
+  return ftsTerm({ value: text, phrase: true }, { column });
 }
 
 /** Whether a search's text asks for words at all: anything but the `OR`s left between narrowing operators. */
@@ -207,7 +222,7 @@ export function hasWords(q: string): boolean {
  * phrases, and as in Gmail `OR` in capitals between two terms, for either: `rent invoice OR bill`
  * is rent and either invoice or bill.
  */
-export function buildFtsQuery(q: string): string | null {
+export function buildFtsQuery(q: string, match: WordMatch = {}): string | null {
   // Terms that must all match, each one term or several of which one will do.
   const groups: string[][] = [];
   let or = false;
@@ -216,7 +231,7 @@ export function buildFtsQuery(q: string): string | null {
       or = groups.length > 0;
       continue;
     }
-    const expr = ftsTerm(term);
+    const expr = ftsTerm(term, match);
     if (expr === null) continue;
     if (or) groups.at(-1)!.push(expr);
     else groups.push([expr]);

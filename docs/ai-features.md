@@ -1,6 +1,6 @@
 # flaremail AI features: research and plan
 
-**Status:** plan, written 2026-12-09. Steps 1 and 2 of the [order of work](#5-order-of-work) are built: the groundwork and the spam filter (4.1) with its webhook field (4.13). Step 3 is built in part (2026-12-11): smart inbox tabs (4.3), and the half of learning (4.2) that keeps and embeds examples; the filter does not use them yet. Step 4, key details (4.4), is built (2026-12-12): codes, tracking numbers and amounts, but not dates. Step 5 is built in part (2026-12-11): thread summaries (4.5) and reply help (4.6); the daily digest and translation are not. Step 6 is built in part (2026-12-15): search by meaning (4.9) with the background work it needs (3.4); reading attachments (4.8) is not. Step 7, Ask your inbox (4.10), is built (2026-12-16). Step 8, the MCP server (4.12), is built (2026-12-13). The rest is not built yet.
+**Status:** plan, written 2026-12-09. Steps 1 and 2 of the [order of work](#5-order-of-work) are built: the groundwork and the spam filter (4.1) with its webhook field (4.13). Step 3 is built in part (2026-12-11): smart inbox tabs (4.3), and the half of learning (4.2) that keeps and embeds examples; the filter does not use them yet. Step 4, key details (4.4), is built (2026-12-12): codes, tracking numbers and amounts, but not dates. Step 5 is built in part (2026-12-11): thread summaries (4.5) and reply help (4.6); the daily digest and translation are not. Step 6 is built in part (2026-12-15): search by meaning (4.9) with the background work it needs (3.4); reading attachments (4.8) is not. Step 7, Ask your inbox (4.10), is built (2026-12-16). Step 8, the MCP server (4.12), is built (2026-12-13). Of step 9, the rules engine is built (2026-12-30), as filters; plain-English rules are not. The rest is not built yet.
 
 flaremail can use [Workers AI](https://developers.cloudflare.com/workers-ai/) to sort, explain and search mail. This document sets out thirteen planned features, the shared groundwork they need, what testing the models on 2026-12-09 showed, and an order to build them in. [docs/system-design.md](system-design.md) describes the rest of the system. File paths below are where the work would go in this repository.
 
@@ -231,7 +231,7 @@ Setting `assistant`, a switch of its own; it uses search by meaning when that is
 
 ### 4.11 Filter rules in plain English
 
-flaremail has sender lists but no rules yet, so this needs a rules engine first, without any AI: a `rules` table in the mailbox object (conditions on sender, recipients, subject, words, category; actions such as move, mark read, star, change tab), applied in `deliver()` after sender lists, with a settings page. The AI part then turns "move anything from my bank except statements to Finance" into that rule's JSON with a JSON-answer model, shows it back in plain terms, and saves it only when the person confirms. The rule runs without a model afterwards.
+The rules themselves are built (2026-12-30), without any AI: filters, with conditions on sender, recipients, subject, words and attachments, and actions to move, mark read, star and choose the tab, applied in `deliver()` after sender lists and the spam filter ([system design, section 5.6](system-design.md#56-filters)). They have no condition that leaves mail out yet, which the example here needs. The AI part, not built, turns "move anything from my bank except statements to Finance" into that rule's JSON with a JSON-answer model, shows it back in plain terms, and saves it only when the person confirms. The rule runs without a model afterwards.
 
 ### 4.12 MCP server
 
@@ -275,7 +275,7 @@ No setting of its own: `message.received` carries what the mailbox's features wo
 | 6 | Background work (3.4), then search by meaning (4.9) and attachments (4.8) | Needs the queue jobs and the backfill. Background work and search by meaning are built; attachments are not. |
 | 7 | Ask your inbox (4.10) | Builds on 4.9. Built. |
 | 8 | MCP server (4.12) | Independent of the rest; can move earlier. Built. |
-| 9 | Rules engine, then plain-English rules (4.11) | Needs a rules engine that does not exist yet. |
+| 9 | Rules engine, then plain-English rules (4.11) | The rules engine is built, as filters. Plain-English rules are not. |
 
 ## 6. Open questions
 

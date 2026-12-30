@@ -1,8 +1,10 @@
-// Mail coming in: deliveries, which go to Inbox or Junk, and what is appended to a folder.
+// Mail coming in: deliveries, which go to Junk, or to the Inbox and wherever the filters send
+// them from there, and what is appended to a folder.
 
 import { and, eq, inArray, lt, sql } from "drizzle-orm";
 import type { AppendResult, MessageAi, SenderAction } from "@flaremail/api";
 import { ApiError } from "../lib/errors";
+import type { FilterRules } from "./filter-rules";
 import { applyFlagChange } from "./flags";
 import type { Folders } from "./folders";
 import { deliveries, messages, outboundRecipients, outboundRefs } from "./schema";
@@ -79,6 +81,7 @@ export class Arrivals {
     private readonly store: MailboxStore,
     private readonly folders: Folders,
     private readonly senders: SenderRules,
+    private readonly filters: FilterRules,
     private readonly writer: MessageWriter,
     private readonly meaning: SearchIndexFeed,
   ) {
@@ -179,7 +182,10 @@ export class Arrivals {
     return (!!from && this.hasWrittenTo(from)) || this.repliesToOwnMail(from, refs);
   }
 
-  /** Stores an incoming message in Inbox or Junk, or a delivery-failure notice. Called once per mailbox for each delivery. */
+  /**
+   * Stores an incoming message in Junk, or in the Inbox unless a filter files it elsewhere.
+   * Called once per mailbox for each delivery.
+   */
   async deliver(input: DeliverInput): Promise<DeliverResult> {
     const result = this.store.transaction((): DeliverResult => {
       if (this.hasDelivery(input.dedupe_key)) return { status: "duplicate" };
@@ -189,9 +195,11 @@ export class Arrivals {
       const { junk, flags, ai } = deliveryPlacement(this.senders.ruleFor(input.sender), input);
       const folder = this.folders.row(junk ? "junk" : "inbox");
       const modseq = this.store.nextModseq();
-      const { id, uid } = this.writer.insert(folder, input, flags, modseq, ai);
+      const { id, uid, seq } = this.writer.insert(folder, input, flags, modseq, ai);
+      // Junk is decided first: a filter never takes mail out of it.
+      const placed = junk ? { folder_id: folder.id, uid } : this.filters.place({ seq, uid }, folder, modseq);
       this.db.insert(deliveries).values({ key: input.dedupe_key, message_id: id, created_at: Date.now() }).run();
-      return { status: "stored", id, folder_id: folder.id, uid, junk, ...(ai && { ai }) };
+      return { status: "stored", id, ...placed, junk, ...(ai && { ai }) };
     });
     if (result.status === "stored") {
       this.store.notify([result.folder_id]);

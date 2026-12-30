@@ -24,6 +24,9 @@ import type {
   BatchRequest,
   BatchResult,
   Contact,
+  FilterActions,
+  FilterConditions,
+  FilterRule,
   Folder,
   FolderUids,
   MailboxUsage,
@@ -36,6 +39,7 @@ import type {
   SenderAction,
   SenderRule,
   SendResult,
+  UpdateFilterRequest,
 } from "@flaremail/api";
 import type { HostedObject, MailboxHost, Platform } from "../platform";
 import { AiAnswers } from "./ai-answers";
@@ -44,6 +48,7 @@ import { AssistantHistory } from "./assistant";
 import { Changes } from "./changes";
 import { ContactBook } from "./contacts";
 import { Drafts } from "./drafts";
+import { FilterRules } from "./filter-rules";
 import { Folders } from "./folders";
 import { Imports } from "./imports";
 import { MessageLists } from "./lists";
@@ -101,12 +106,13 @@ export class Mailbox implements HostedObject {
   private readonly answers: AiAnswers;
   private readonly assistant: AssistantHistory;
   private readonly removals: Removals;
+  private readonly index: MessageIndex;
+  private readonly changes: Changes;
+  private readonly filters: FilterRules;
   private readonly arrivals: Arrivals;
   private readonly imports: Imports;
   private readonly lists: MessageLists;
   private readonly searches: Searches;
-  private readonly index: MessageIndex;
-  private readonly changes: Changes;
   private readonly drafts: Drafts;
   private readonly outbound: Outbound;
 
@@ -124,13 +130,14 @@ export class Mailbox implements HostedObject {
     this.answers = new AiAnswers(store, this.folders);
     this.assistant = new AssistantHistory(store);
     this.removals = new Removals(store, this.answers, this.meaning, env.files);
+    this.index = new MessageIndex(store, this.folders, this.removals);
+    this.changes = new Changes(store, this.folders, this.index, this.removals, this.examples, this.meaning);
+    this.filters = new FilterRules(store, this.folders, this.changes);
     const writer = new MessageWriter(store, this.people);
-    this.arrivals = new Arrivals(store, this.folders, this.senders, writer, this.meaning);
+    this.arrivals = new Arrivals(store, this.folders, this.senders, this.filters, writer, this.meaning);
     this.imports = new Imports(store, this.folders, writer, this.meaning);
     this.lists = new MessageLists(store, this.folders);
     this.searches = new Searches(store, this.folders);
-    this.index = new MessageIndex(store, this.folders, this.removals);
-    this.changes = new Changes(store, this.folders, this.index, this.removals, this.examples, this.meaning);
     this.drafts = new Drafts(store, this.folders, this.changes);
     this.outbound = new Outbound(store, this.arrivals);
   }
@@ -321,6 +328,32 @@ export class Mailbox implements HostedObject {
 
   deleteSenderRule(pattern: string): boolean {
     return this.senders.delete(pattern);
+  }
+
+  // ---------------------------------------------------------------- filters
+
+  listFilters(): FilterRule[] {
+    return this.filters.list();
+  }
+
+  createFilter(conditions: FilterConditions, actions: FilterActions): FilterRule {
+    return this.filters.create(conditions, actions);
+  }
+
+  updateFilter(id: string, change: UpdateFilterRequest): FilterRule {
+    return this.filters.update(id, change);
+  }
+
+  deleteFilter(id: string): boolean {
+    return this.filters.delete(id);
+  }
+
+  filterMatches(conditions: FilterConditions): number {
+    return this.filters.matches(conditions);
+  }
+
+  applyFilter(id: string): Promise<number> {
+    return this.filters.apply(id);
   }
 
   // ---------------------------------------------------------------- AI features: spam examples

@@ -1,31 +1,48 @@
-import { useState } from "react";
-import { createFileRoute } from "@tanstack/react-router";
+import { useEffect, useRef, useState } from "react";
+import { createFileRoute, useLocation } from "@tanstack/react-router";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { Ban, Filter, ShieldCheck } from "../../../components/icons";
+import { Ban, ShieldCheck } from "../../../components/icons";
 import type { SenderAction, SenderRule } from "@flaremail/api";
 import { api } from "../../../lib/api";
-import { mbPath, sendersQuery } from "../../../lib/queries";
+import { filtersQuery, mbPath, sendersQuery } from "../../../lib/queries";
 import { relativeTime } from "../../../lib/format";
-import { Button, Card, EmptyState, ErrorBox, Field, Form, IconTile, Input, Item, ItemList, PageHeader, QueryList, Select, useToast } from "../../../components/ui";
+import { FilterList } from "../../../components/filters/FilterList";
+import { Button, Card, EmptyState, ErrorBox, Field, Form, IconTile, Input, Item, ItemList, PageHeader, QueryList, Section, Select, useToast } from "../../../components/ui";
 
 export const Route = createFileRoute("/$mailboxId/settings/filters")({
-  component: SenderLists,
+  component: FiltersAndSenders,
 });
 
-function SenderLists() {
+function FiltersAndSenders() {
   const { mailboxId } = Route.useParams();
+  const toSenders = useLocation({ select: (l) => l.hash === "senders" });
+  const senders = useRef<HTMLDivElement>(null);
+  const filtersLoaded = !useQuery(filtersQuery(mailboxId)).isPending;
+  const loaded = !useQuery(sendersQuery(mailboxId)).isPending && filtersLoaded;
+  // The router goes to the link's section as the page opens, and the filters that load after push it away.
+  useEffect(() => {
+    if (toSenders && loaded) senders.current?.scrollIntoView();
+  }, [toSenders, loaded]);
   return (
     <>
       <PageHeader
-        title="Sender lists"
-        description="Mail from blocked senders goes to Junk. Mail from allowed senders always reaches the Inbox, even when it fails sender checks. Use a whole domain as @example.com."
+        title="Filters and sender lists"
+        description="What happens to mail as it arrives. Sender lists decide first whether it goes to Junk; filters sort the rest."
       />
-      <Rules key={mailboxId} mailboxId={mailboxId} />
+      <FilterList key={`filters ${mailboxId}`} mailboxId={mailboxId} />
+      <div ref={senders} id="senders" className="scroll-mt-4">
+        <Section
+          title="Sender lists"
+          description="Mail from blocked senders goes to Junk. Mail from allowed senders skips Junk, unless it was forged. Use a whole domain as @example.com."
+        >
+          <SenderLists key={mailboxId} mailboxId={mailboxId} />
+        </Section>
+      </div>
     </>
   );
 }
 
-function Rules({ mailboxId }: { mailboxId: string }) {
+function SenderLists({ mailboxId }: { mailboxId: string }) {
   const list = useQuery(sendersQuery(mailboxId));
   const [pattern, setPattern] = useState("");
   const [action, setAction] = useState<SenderAction>("block");
@@ -79,7 +96,7 @@ function Rules({ mailboxId }: { mailboxId: string }) {
       <QueryList
         query={list}
         empty={
-          <EmptyState icon={<Filter className="size-8" />} title="No senders listed">
+          <EmptyState icon={<Ban className="size-8" />} title="No senders listed">
             You can also block a sender from a message's menu, or allow one with Not junk.
           </EmptyState>
         }

@@ -25,9 +25,9 @@ On the web hostname, requests that change something and WebSocket upgrades must 
 
 | Permission | Allows |
 | --- | --- |
-| `read` | Folders, messages, raw messages, attachments, delivery status, sender lists, live updates. |
+| `read` | Folders, messages, raw messages, attachments, delivery status, filters, sender lists, live updates. |
 | `send` | `POST …/send` from the mailbox's own addresses. |
-| `manage` | Everything that changes a mailbox: flags, moves, deletes, folders, drafts, appends, sender lists, imports; webhooks within the key's scope; admin endpoints within the key's scope. |
+| `manage` | Everything that changes a mailbox: flags, moves, deletes, folders, drafts, appends, filters, sender lists, imports; webhooks within the key's scope; admin endpoints within the key's scope. |
 
 A deployment-scoped key with `manage` acts as the owner.
 
@@ -130,6 +130,45 @@ Send the text `ping` to get `pong` back; do so about every 30 seconds. After a `
 | `GET …/senders` | read | `Page<SenderRule>`. |
 | `POST …/senders` | manage | `{ "pattern": "someone@example.com" \| "@example.com", "action": "block" \| "allow" }`. Blocked senders go to Junk; allowed senders skip Junk, except mail that fails DMARC. |
 | `DELETE …/senders/{pattern}` | manage | Removes a rule. URL-encode the pattern. |
+
+### Filters
+
+| Method and path | Needs | Purpose |
+| --- | --- | --- |
+| `GET …/filters` | read | `Page<FilterRule>`, in the order they apply. |
+| `POST …/filters` | manage | `{ "conditions": {…}, "actions": {…} }` → `FilterRule`, last in the list. Applies to mail that arrives from now on. `409` when the mailbox has 200. |
+| `PATCH …/filters/{filter}` | manage | `{ "conditions"?, "actions"?, "position"? }`. `conditions` and `actions` are each replaced whole; `position` moves the filter in the list, from 0. |
+| `DELETE …/filters/{filter}` | manage | Deletes it. Mail it was applied to stays as it is. |
+| `POST …/filters/matches` | read | `{ "conditions": {…} }` → `{ "count": n }`: how many messages in the Inbox and Archive match. Changes nothing. |
+| `POST …/filters/{filter}/apply` | manage | Applies it to the messages in the Inbox and Archive that match → `{ "applied": n }`. Mail in other folders is left alone. `409` when the filter's folder no longer exists. |
+
+```json
+{
+  "conditions": { "from": ["alerts@bank.com", "@shop.com"], "subject": "statement OR invoice", "has_attachment": true },
+  "actions": { "folder_id": 9, "mark_read": true }
+}
+```
+
+A message must match every condition given, and a filter needs at least one:
+
+| Condition | Matches when |
+| --- | --- |
+| `from` | The sender is any of these: an address, `@example.com` for that domain (not its subdomains), or words that follow each other in the sender's name or address. |
+| `to` | Someone in To or Cc is any of these, written as in `from`. |
+| `subject` | The subject has these words. |
+| `words` | The message has these words anywhere: sender, recipients, subject or text. `from:`, `to:`, `subject:` and `body:` work as in search; its other operators, such as `is:unread`, are `400`. |
+| `has_attachment` | `true`: it has an attachment. |
+
+`subject` and `words` match whole words, ignoring case and accents, where search also matches the longer words a word starts. `"a phrase"` and `OR` work as in search. A word to leave out, such as `-statement`, is `400`.
+
+| Action | Does |
+| --- | --- |
+| `folder_id` | Stores the message in this folder instead of the Inbox: Archive, Trash or one the person made. |
+| `category` | Puts it in this inbox tab, whatever its sender and headers say; `primary` for none. |
+| `mark_read` | `true`: marks it read. |
+| `star` | `true`: stars it. |
+
+Every filter that matches applies. Where two choose different folders or categories, the first in the list decides. Junk is decided first, by sender lists, authentication and the spam filter, and mail that goes to Junk is not filtered. When a filter's folder has been deleted, mail stays in the Inbox and its other actions still apply. Imported mail and mail stored through the API are not filtered. A field that filters do not know is `400`, so that a misspelled condition does not make one match more than was meant.
 
 ### Contacts
 
@@ -322,7 +361,7 @@ claude mcp add --transport http flaremail https://flaremail.example.workers.dev/
 | `create_draft` | manage | Saves a message in Drafts, for a person to check and send. |
 | `send_message` | send | Sends a message and keeps a copy in Sent. The same call repeated within the hour sends nothing more. |
 
-`create_draft` and `send_message` take `to`, `cc`, `bcc`, `subject`, `text` and `from` (one of the mailbox's addresses), and `reply_to_message_id`, which threads the message as a reply, sends it from the address the original came to and, unless `to` says otherwise, to its sender. Nothing deletes mail, and imports, sender lists, attachments and raw messages are not offered. Each key may make 60 tool calls a minute; past that, a call answers with an error asking the agent to wait.
+`create_draft` and `send_message` take `to`, `cc`, `bcc`, `subject`, `text` and `from` (one of the mailbox's addresses), and `reply_to_message_id`, which threads the message as a reply, sends it from the address the original came to and, unless `to` says otherwise, to its sender. Nothing deletes mail, and imports, filters, sender lists, attachments and raw messages are not offered. Each key may make 60 tool calls a minute; past that, a call answers with an error asking the agent to wait.
 
 ## Webhooks
 

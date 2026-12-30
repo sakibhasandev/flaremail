@@ -62,7 +62,7 @@ Non-goals:
 | Mailbox object | Durable Objects, one per mailbox              | Holds one mailbox's folders, message index and search index, and notifies connected clients.                                |
 | Message store  | R2                                            | Holds every message as the exact bytes received or sent.                                                                    |
 | Queues         | Cloudflare Queues                             | Carry webhook deliveries and the delivery events that Email Sending reports.                                                |
-| Import object  | Durable Objects, one per import               | Signs in to an old account at another provider over IMAP and copies its mail into a mailbox ([section 5.6](#56-importing-mail)). |
+| Import object  | Durable Objects, one per import               | Signs in to an old account at another provider over IMAP and copies its mail into a mailbox ([section 5.7](#57-importing-mail)). |
 | Web inbox      | Static files served by the Worker             | A browser client of the HTTP API.                                                                                           |
 | Access         | Cloudflare Zero Trust                         | Signs people in to the web inbox. flaremail keeps no passwords.                                                             |
 | Proxy          | A Docker container on a server the owner runs | Translates IMAP, POP3 and SMTP into HTTP API calls. Stores nothing.                                                         |
@@ -124,6 +124,7 @@ Cloudflare's [agentic-inbox](https://github.com/cloudflare/agentic-inbox) refere
 | `outbound`   | Messages sent from this mailbox: Cloudflare's message ID, recipients, delivery status.                                                                        |
 | `deliveries` | Keys of incoming messages already stored, so a retried delivery is not stored twice.                                                                          |
 | `imported`   | Keys of imported messages (account, folder and UID; Gmail's message ID; or a hash of a file's message), kept for good, so an import run again copies only what is new. |
+| `filter_rules` | The mailbox's filters, in the order they apply: what each matches and does.                                                                                  |
 | `meta`       | The mailbox's change counter, storage used, sends counted today.                                                                                              |
 
 **Message IDs.** Every message has an ID such as `msg_3k9…`, random, like mailbox and domain IDs. It is what the API, the web inbox's addresses and webhooks use, and it stays the same when the message moves between folders. A conversation's `thread_id` is the ID of the message that started it.
@@ -154,7 +155,7 @@ The same bucket holds mailboxes' pictures, under `pictures/<mailbox_id>/<picture
 2. The domain's routing rule hands the message to the Worker's `email()` handler. The handler runs once for each recipient, so a message to three flaremail addresses arrives as three calls.
 3. The Worker lowercases the recipient, ignores a `+tag` suffix, and looks the address up in the directory. If the address is unknown, the message goes to the domain's catch-all mailbox when one is set. Otherwise the Worker calls `setReject`, and the sender gets a permanent failure.
 4. The Worker reads the raw message once (the stream can be read only once), extracts the header block, MIME structure and search text, and writes the raw message to R2 for each target mailbox.
-5. The Worker calls `deliver()` on each target mailbox object. In one transaction the object assigns the next UID in the inbox or junk folder, writes the index row and updates its counters. The call is keyed on the mailbox and a hash of the message's `Message-ID`, `From`, `Date` and `Subject` fields and its body, so a delivery that the sending server retries, or a message addressed to two of a mailbox's addresses, is stored once; the trace fields that Email Routing adds differ between such deliveries and are left out. The `Message-ID` alone is not enough: anyone who can guess one, such as a notification's, could send their own message under it first, and the real one would be dropped as a duplicate. A message without a `Message-ID` is keyed on a hash of all its bytes instead, trace fields included, so a device that sends the same alert again, with nothing else to tell the two apart, is not dropped. Keys are kept for 14 days.
+5. The Worker calls `deliver()` on each target mailbox object. In one transaction the object assigns the next UID in the inbox or junk folder, writes the index row, applies the mailbox's filters to mail that is not junk ([section 5.6](#56-filters)) and updates its counters. The call is keyed on the mailbox and a hash of the message's `Message-ID`, `From`, `Date` and `Subject` fields and its body, so a delivery that the sending server retries, or a message addressed to two of a mailbox's addresses, is stored once; the trace fields that Email Routing adds differ between such deliveries and are left out. The `Message-ID` alone is not enough: anyone who can guess one, such as a notification's, could send their own message under it first, and the real one would be dropped as a duplicate. A message without a `Message-ID` is keyed on a hash of all its bytes instead, trace fields included, so a device that sends the same alert again, with nothing else to tell the two apart, is not dropped. Keys are kept for 14 days.
 6. If anything fails before the index row is written, the handler throws. Cloudflare then answers with a temporary failure, and the sending server retries later. When the address feeds several mailboxes, each is tried before the handler throws, so one that keeps failing does not keep the message from the others. An R2 object with no index row is harmless and is removed by a periodic sweep.
 7. The mailbox object tells connected clients about the new message, and the Worker puts a `message.received` event on a queue for webhooks. This work goes through a queue and not `ctx.waitUntil()`, because Cloudflare's documentation warns that `waitUntil` work can delay the reply to the sending server.
 
@@ -196,7 +197,20 @@ Smart tabs, a second switch, ask the same call a second question when the header
 
 Key details, a third, look for a sign-in code, a tracking number and an amount as the message arrives: with patterns, and for mail from strangers that the patterns leave short, with `@cf/cloudflare/clairic-flash` beside the classifier's call. What is found is kept in the message's `ai` column, unless the message goes to Junk or gets a warning ([section 4.4](ai-features.md#44-key-details)).
 
-### 5.6 Importing mail
+### 5.6 Filters
+
+Each mailbox has a list of filters: conditions on the sender, recipients, subject, words and attachments, and what to do with mail that matches, which is to store it in another folder, choose its inbox tab, mark it read or star it (`packages/core/src/mailbox/filter-rules.ts`, **Settings → Filters**). They run in `deliver()`, for mail that Junk's rules and the spam filter let into the Inbox. They use no AI and are always on.
+
+- **One meaning.** A filter's conditions become one SQL condition over the message's index row and its full-text entry. The same condition is asked of a message that just arrived, of the mail already here to count what a filter would match, and of that mail again when the person applies the filter to it.
+- **On arrival.** The message is stored in the Inbox first, since the condition needs its full-text entry, and moved in the same transaction. No client can see it in the Inbox, so no removal record is written; the Inbox only skips one UID, which IMAP allows.
+- **Several that match.** All of them apply, in list order. A message is in one folder, unlike a Gmail message with its labels, so where filters disagree the first decides.
+- **Exact where it matters.** Addresses and domains are compared whole, and words match whole words, not the start of longer ones as in search: a search shows a wrong match, but a filter acts on it.
+- **Failing open.** A filter that cannot be read is skipped and logged, and one whose folder was deleted leaves mail in the Inbox. Neither stops a delivery.
+- **Mail already here.** Applying a filter covers the Inbox and Archive. Mail in other folders was put there by someone, so it stays.
+
+Filters cannot forward mail to outside addresses ([open question 12](#12-open-questions)).
+
+### 5.7 Importing mail
 
 People moving to flaremail bring their old mail in one of two ways. Both run inside the owner's Cloudflare account, so the old account's password and mail pass through no other service.
 
@@ -207,7 +221,7 @@ People moving to flaremail bring their old mail in one of two ways. Both run ins
 3. The first run decides which folders to read. Gmail is read from All Mail only, with each message's labels (`X-GM-LABELS`), because its label folders would repeat the same mail; the labels choose the one flaremail folder each message goes to (Spam, Trash, Drafts, Sent, Inbox, the first label of the person's own, otherwise Archive). Other providers' folders are matched to flaremail's role folders by their `SPECIAL-USE` attributes, then by common names, and the rest keep their names. Virtual folders (`\All`, `\Flagged`) are skipped; Spam and Trash are skipped, with the folders inside them, unless the person asks for them. A folder the provider refuses to open is left out and named in the import's summary, and the import goes on.
 4. In each folder the object reads read-only (`EXAMINE`, `BODY.PEEK`), so nothing changes at the old provider. It asks for UIDs above the last one it finished, fetches flags, dates and `Message-ID` for 200 at a time, and asks the mailbox object which of them it already has. It downloads the rest in groups of up to 25 messages or 8 MB, parses them, writes them to R2, and stores each group in one mailbox transaction (`importMessages`) that assigns UIDs, keeps the read, answered, starred and draft flags, checks the quota and notifies connected clients once. If a group cannot be stored, its messages are stored one at a time, and one that fails alone while the mailbox otherwise answers is skipped and counted. The R2 objects of messages that were not stored are deleted only when no message points at them: a group whose answer was lost may have been stored, and then its messages come back as duplicates.
 
-Imported mail is stored quietly: no webhooks, no Junk check, no sender lists. Messages keep the date the old provider received them. Messages over 25 MiB, and any that cannot be read as a message, are skipped and counted.
+Imported mail is stored quietly: no webhooks, no Junk check, no sender lists, no filters. Messages keep the date the old provider received them. Messages over 25 MiB, and any that cannot be read as a message, are skipped and counted.
 
 **From a file.** The web inbox reads an `.mbox` export (Google Takeout, Apple Mail, Thunderbird) or `.eml` files in the browser, one message at a time, so a file of many gigabytes is never held in memory. It undoes mboxrd's `>From` escaping, takes each message's date from its `From ` line, and uploads four messages at a time to `POST …/imports/messages`. Messages from Takeout carry their Gmail labels (`X-Gmail-Labels`) and are placed by them as above; read and starred state come from those labels or from Thunderbird's and mbox's status headers. The browser remembers how far it got in each file, so an interrupted upload continues where it stopped.
 
@@ -386,7 +400,7 @@ Access signs people in. flaremail decides what each of them can open.
 |              | `GET /v1/mailboxes/{mailbox}/messages/{message}`                       | Headers, text, HTML and attachment list. Adding `/raw` returns the original bytes, and `/attachments/{n}` returns one attachment. |
 |              | `PATCH`, `DELETE /v1/mailboxes/{mailbox}/messages/{message}`           | Change flags, move to another folder, delete.                                                                                     |
 |              | `POST /v1/mailboxes/{mailbox}/messages`                                | Store a raw message in a folder. Used for drafts and IMAP `APPEND`.                                                               |
-| Imports      | `GET`, `POST /v1/mailboxes/{mailbox}/imports`; `GET`, `DELETE …/imports/{import}` | Copy mail from another provider's account over IMAP, and follow or stop the import ([section 5.6](#56-importing-mail)). |
+| Imports      | `GET`, `POST /v1/mailboxes/{mailbox}/imports`; `GET`, `DELETE …/imports/{import}` | Copy mail from another provider's account over IMAP, and follow or stop the import ([section 5.7](#57-importing-mail)). |
 |              | `POST /v1/mailboxes/{mailbox}/imports/messages`                        | Store one message from an export file, recognizing one already imported.                                                          |
 | Sending      | `POST /v1/mailboxes/{mailbox}/send`                                    | Send as one of the mailbox's addresses, from JSON fields or raw MIME.                                                             |
 | Live updates | `GET /v1/mailboxes/{mailbox}/events`                                   | A WebSocket that reports changes as they happen.                                                                                  |
@@ -541,7 +555,7 @@ The design rests on these, and the documentation does not settle them.
 12. **Forwarding to outside addresses.** `message.forward()` reaches only verified destination addresses, 200 per account. Re-sending through Email Sending is the alternative. It counts as outgoing mail, and the From address has to be rewritten for the forwarded message to pass DMARC.
 13. **Mail app auto-configuration.** flaremail could publish per-domain records so that mail apps find the server without the user typing it. *As built so far:* the proxy defaults to `mail.<domain>`, which many mail apps try on their own; no SRV or autoconfig records are published.
 14. **Caching parsed messages.** See [section 4.4](#44-message-store-r2).
-15. **Importing from Microsoft accounts.** It needs OAuth: an application registered with Microsoft, either by each owner in their own tenant (more setup, but nothing shared) or once by the project (simpler, but a shared registration that every deployment depends on). See [section 5.6](#56-importing-mail).
+15. **Importing from Microsoft accounts.** It needs OAuth: an application registered with Microsoft, either by each owner in their own tenant (more setup, but nothing shared) or once by the project (simpler, but a shared registration that every deployment depends on). See [section 5.7](#57-importing-mail).
 
 ## 13. Repository layout
 

@@ -64,7 +64,7 @@ export function ReaderToolbar({
       >
         <Mail className="size-5" />
       </IconButton>
-      <MoreMenu mailboxId={mailboxId} message={m} />
+      <MoreMenu mailboxId={mailboxId} message={m} folders={folders} />
       {children}
     </div>
   );

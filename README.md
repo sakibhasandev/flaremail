@@ -27,6 +27,7 @@ flaremail gives you an inbox like Gmail's for addresses on domains you own, such
 - **Your usual mail apps, if you want them.** Apple Mail, Outlook, Thunderbird and your phone's mail app work too, through a small helper you run on a server of your own ([Mail apps](#mail-apps)).
 - **Room for family or a team.** Any number of domains and mailboxes, at no cost per mailbox. Shared addresses such as `hello@` that several people read, a catch-all that takes mail for any address on a domain, and `you+anything@` addresses for sign-ups.
 - **Your old mail, brought along.** Import from Gmail, Yahoo, iCloud, AOL, Fastmail, Zoho or any other account that offers IMAP, or from a file such as a Google Takeout export. Folders, labels, dates, and read and starred marks come with it.
+- **Filters that sort for you.** Pick mail by its sender, recipient, subject, words or attachments, and have it go into a label or skip the Inbox, arrive already read, or get a star.
 - **Control over junk.** Mail that fails Cloudflare's sender checks goes to Junk, and each mailbox keeps lists of senders to always or never accept.
 - **Optional AI helpers.** Each is off until an admin turns it on for a mailbox: a spam and phishing filter, smarter inbox tabs, key details picked out of mail (sign-in codes, tracking numbers, amounts), conversation summaries, help writing replies, search by meaning, and **Ask your inbox**, which answers questions about your mail and points to the messages it used. They run on Cloudflare's Workers AI, inside your own account ([how they work](docs/ai-features.md)).
 - **Tools for developers and AI agents.** An HTTP API, webhooks, and an MCP server through which an admin can connect Claude or another AI agent to a mailbox. The mail such an agent reads goes to that agent's service ([API reference](docs/api.md)).
@@ -180,7 +181,8 @@ Your copy now updates itself once a day ([Updating](#updating)). On GitLab, use 
 | Choose what new mailboxes start with, and the theme | **Admin → Defaults** |
 | Connect an AI agent to a mailbox | **Admin → AI agents** |
 | Bring in mail from another account or a file | **Settings → Import** |
-| Always or never accept mail from a sender | **Settings → Sender lists** |
+| Sort mail as it arrives, into labels or out of the Inbox | **Settings → Filters**, or **More → Filter messages like this** on a message |
+| Always or never accept mail from a sender | **Settings → Filters → Sender lists** |
 | Set up a mail app | **Settings → Mail apps** |
 
 When you add people, flaremail updates who may sign in to match.

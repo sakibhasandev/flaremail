@@ -69,6 +69,10 @@ export class Folders {
     return row;
   }
 
+  byId(id: number): FolderRow | undefined {
+    return this.db.select().from(folders).where(eq(folders.id, id)).get();
+  }
+
   byName(name: string): FolderRow | undefined {
     return this.db.select().from(folders).where(eq(folders.name, name)).get();
   }

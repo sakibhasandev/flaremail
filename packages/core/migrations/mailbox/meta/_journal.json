@@ -64,6 +64,13 @@
       "when": 1797848007951,
       "tag": "0008_message_lookups",
       "breakpoints": true
+    },
+    {
+      "idx": 9,
+      "version": "6",
+      "when": 1798615004751,
+      "tag": "0009_filter_rules",
+      "breakpoints": true
     }
   ]
 }

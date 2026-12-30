@@ -80,14 +80,14 @@ export class MessageWriter {
     return null;
   }
 
-  /** Inserts a message row and its search entry. Call inside a transaction. */
+  /** Inserts a message row and its search entry, and returns its ID, UID and `seq`. Call inside a transaction. */
   insert(
     folder: FolderRow,
     obj: StoredObject,
     flags: string[],
     modseq: number,
     ai: MessageAi | null = null,
-  ): { id: string; uid: number } {
+  ): { id: string; uid: number; seq: number } {
     const uid = folder.uid_next;
     const subjectKey = threadSubject(obj.index.subject);
     const id = randomId("msg");
@@ -136,6 +136,6 @@ export class MessageWriter {
     this.store.addStorage(obj.size);
     const { from, to, cc, envelope } = obj.index;
     this.people.note(contactSightings(folder.role, { from, to, cc, bcc: flattenAddresses(envelope.bcc) }), obj.received_at);
-    return { id, uid };
+    return { id, uid, seq };
   }
 }

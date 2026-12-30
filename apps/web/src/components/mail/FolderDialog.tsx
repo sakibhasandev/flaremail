@@ -15,12 +15,15 @@ export function FolderDialog({
   folder,
   open,
   onClose,
+  onCreated,
 }: {
   mailboxId: string;
   folders: Folder[];
   folder?: Folder | null;
   open: boolean;
   onClose: () => void;
+  /** Given a new label once it is made. */
+  onCreated?: (folder: Folder) => void;
 }) {
   const [name, setName] = useState("");
   const [deleteBlocked, setDeleteBlocked] = useState(false);
@@ -72,6 +75,7 @@ export function FolderDialog({
         : api<Folder>(`${mbPath(mailboxId)}/folders`, { method: "POST", body: { name: name.trim() } }),
     onSuccess: (saved) => {
       if (folder && saved.name !== folder.name) renamed(folder.name, saved.name);
+      if (!folder) onCreated?.(saved);
       done();
     },
   });

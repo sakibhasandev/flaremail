@@ -7,7 +7,7 @@
 
 import { sql } from "drizzle-orm";
 import { customType, index, integer, primaryKey, sqliteTable, text, unique } from "drizzle-orm/sqlite-core";
-import type { AssistantStep, Category, DeliveryStatus, FolderRole, MessageAi, SenderAction } from "@flaremail/api";
+import type { AssistantStep, Category, DeliveryStatus, FilterActions, FilterConditions, FolderRole, MessageAi, SenderAction } from "@flaremail/api";
 import type { AiAnswerContent } from "./types";
 
 /** Counters and markers: modseq, storage_bytes, tombstone_floor and the like. */
@@ -224,6 +224,16 @@ export const senderRules = sqliteTable("sender_rules", {
   pattern: text().primaryKey(),
   action: text().$type<SenderAction>().notNull(),
   created_at: integer().notNull(),
+});
+
+/** Filters, which file mail as it arrives (`FilterRule` in the API). They apply in the order of `position`. */
+export const filterRules = sqliteTable("filter_rules", {
+  id: text().primaryKey(),
+  position: integer().notNull(),
+  conditions: text({ mode: "json" }).$type<FilterConditions>().notNull(),
+  actions: text({ mode: "json" }).$type<FilterActions>().notNull(),
+  created_at: integer().notNull(),
+  updated_at: integer().notNull(),
 });
 
 export const outbound = sqliteTable("outbound", {

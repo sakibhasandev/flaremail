@@ -13,6 +13,9 @@ import type {
   Contact,
   DeploymentDefaults,
   Domain,
+  FilterConditions,
+  FilterMatches,
+  FilterRule,
   Folder,
   ImportJob,
   InstallCountStatus,
@@ -274,6 +277,22 @@ export const sendersQuery = (mb: string) =>
   queryOptions({
     queryKey: [...keys.mailbox(mb), "senders"] as const,
     queryFn: async () => (await api<Page<SenderRule>>(`${mbPath(mb)}/senders`)).items,
+  });
+
+export const filtersQuery = (mb: string) =>
+  queryOptions({
+    queryKey: [...keys.mailbox(mb), "filters"] as const,
+    queryFn: async () => (await api<Page<FilterRule>>(`${mbPath(mb)}/filters`)).items,
+  });
+
+/** How many messages in the Inbox and Archive a filter's conditions match, while it is being written. */
+export const filterMatchesQuery = (mb: string, conditions: FilterConditions | null) =>
+  queryOptions({
+    queryKey: [...keys.mailbox(mb), "filter-matches", conditions] as const,
+    queryFn: async ({ signal }) =>
+      (await api<FilterMatches>(`${mbPath(mb)}/filters/matches`, { method: "POST", body: { conditions }, signal })).count,
+    gcTime: 60_000,
+    retry: false,
   });
 
 /** The best recipients to suggest, read once when compose opens and filtered as one types. */

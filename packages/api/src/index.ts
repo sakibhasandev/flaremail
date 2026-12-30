@@ -11,6 +11,7 @@ export * from "./folders";
 export * from "./messages";
 export * from "./sending";
 export * from "./senders";
+export * from "./filters";
 export * from "./contacts";
 export * from "./search";
 export * from "./ai";

@@ -37,7 +37,7 @@ function Features({ mailboxId }: { mailboxId: string }) {
         <p>
           Checks new mail from senders you have not written to for spam, phishing and scams. Clear junk goes to Junk; doubtful mail stays in
           your Inbox with a warning. Mail from{" "}
-          <Link to="/$mailboxId/settings/filters" params={{ mailboxId }} className="text-accent hover:underline">
+          <Link to="/$mailboxId/settings/filters" params={{ mailboxId }} hash="senders" className="text-accent hover:underline">
             allowed senders
           </Link>
           , from people you have written to, and replies to your own mail are never checked. If it gets one wrong, Not junk moves the message
